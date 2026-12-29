@@ -20,11 +20,8 @@ func stageManagedContextCerts(name, caPEM, certPEM, keyPEM string) (Context, err
 	if err != nil {
 		return Context{}, err
 	}
-	if err := os.MkdirAll(baseDir, 0700); err != nil {
+	if err := ensureManagedCertDirectory(baseDir); err != nil {
 		return Context{}, err
-	}
-	if err := os.Chmod(baseDir, 0700); err != nil {
-		return Context{}, fmt.Errorf("restrict managed certificate directory permissions: %w", err)
 	}
 	if err := secureLegacyManagedCertFiles(baseDir); err != nil {
 		return Context{}, err
