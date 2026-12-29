@@ -140,8 +140,8 @@ func loadEnrollmentCA(tlsCfg config.TLSConfig) (*rsa.PrivateKey, *x509.Certifica
 		}
 		return nil, nil, nil, err
 	}
-	keyBlock, _ := pem.Decode(caKeyPEM)
-	if keyBlock == nil || keyBlock.Type != "RSA PRIVATE KEY" || len(strings.TrimSpace(string(mustPEMRest(caKeyPEM)))) != 0 {
+	keyBlock, keyRest := pem.Decode(caKeyPEM)
+	if keyBlock == nil || keyBlock.Type != "RSA PRIVATE KEY" || len(strings.TrimSpace(string(keyRest))) != 0 {
 		return nil, nil, nil, fmt.Errorf("enrollment CA key must contain exactly one PKCS#1 RSA private key")
 	}
 	caKey, err := x509.ParsePKCS1PrivateKey(keyBlock.Bytes)
@@ -155,10 +155,6 @@ func loadEnrollmentCA(tlsCfg config.TLSConfig) (*rsa.PrivateKey, *x509.Certifica
 	return caKey, caCert, trustPEM, nil
 }
 
-func mustPEMRest(data []byte) []byte {
-	_, rest := pem.Decode(data)
-	return rest
-}
 // validateEnrollmentCSRPublicKey restricts issued client identities to key
 // types and sizes supported by Iket's TLS client-certificate profile.
 func validateEnrollmentCSRPublicKey(publicKey any) (x509.KeyUsage, error) {
