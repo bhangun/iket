@@ -140,3 +140,12 @@ Avoid:
 - Reject a symlink/non-directory config directory and reject a symlink or non-regular config file.
 - Treat only a missing config file as first-run state; surface other filesystem read errors.
 - Atomic publication prevents partial YAML files but does not serialize concurrent cross-process read/modify/write operations. Do not claim lost-update protection.
+
+
+## Managed certificate storage paths
+
+- Before creating managed client certificate generations, validate every path component below the user's home directory with `Lstat`; create missing components one at a time.
+- Reject symlinked or non-directory components under `~/.iket/certs/contexts`; do not rely on `MkdirAll` because it follows symlinked parents.
+- Restrict managed directories to mode `0700` and keep private key files at `0600`.
+- Test symlinks at each parent level (`.iket`, `certs`, and `contexts`) and verify no certificate files are written outside the managed root.
+- Document that path validation does not eliminate hostile concurrent path-replacement races; do not claim full directory-handle-relative filesystem safety.
