@@ -298,3 +298,33 @@ security:
 The HTTPS server now uses the same constructed TLS configuration whether TLS
 shares the HTTP port or runs on a separate port. HTTP/3 is built from that same
 TLS policy (with TLS 1.3 as required by QUIC).
+
+
+## CA trust overlap and enrollment issuer rotation
+
+Iket separates the client CA trust bundle from the CA used to issue new enrollment certificates. `security.tls.clientCAFile` remains the trust bundle used by TLS client-certificate verification and must contain every CA that should remain trusted during a rotation.
+
+To select the CA that signs newly enrolled clients, configure both `security.tls.enrollmentCAFile` and `security.tls.enrollmentCAKeyFile`. The issuer certificate must also appear in `clientCAFile` as an exact certificate entry; the private key is validated against that certificate and secured as an owner-only regular file. The explicit issuer is intentionally constrained to a CA already trusted by the gateway, avoiding a configuration where Iket issues certificates that its own TLS listener will not trust.
+
+For a staged rotation:
+
+1. Add the replacement CA certificate to the `clientCAFile` bundle while retaining the current CA certificate.
+2. Deploy the expanded trust bundle to every gateway and client that must accept certificates from either CA.
+3. Configure `enrollmentCAFile` and `enrollmentCAKeyFile` to select the replacement issuer. New enrollments are now issued by that CA; existing certificates issued by the previous CA remain trusted while its certificate remains in the bundle.
+4. Re-enroll or otherwise migrate clients, verify that the new identities authenticate successfully, and monitor the remaining old-CA population.
+5. Remove the previous CA from the trust bundle only after no active client certificate depends on it. Ensure any applicable CRLs are refreshed and the TLS listener is restarted/reloaded after trust or CRL file changes.
+
+When the explicit issuer fields are omitted, Iket preserves the legacy behavior: the first CA certificate in `clientCAFile` is used for enrollment signing and `ca.key` is read from the same directory. This compatibility mode makes bundle order operationally significant. Prefer the explicit issuer fields for all new deployments and during CA rotation. Explicit mode requires both fields; configuring only one fails closed.
+
+Example:
+
+```yaml
+security:
+  tls:
+    clientCAFile: "/app/certs/client-trust-bundle.pem"
+    enrollmentCAFile: "/app/certs/issuer-2027.crt"
+    enrollmentCAKeyFile: "/app/certs/issuer-2027.key"
+    clientAuthType: "RequireAndVerifyClientCert"
+```
+
+The CA trust bundle is returned to enrolling clients so they receive the complete configured trust set, not just the active signing certificate. CA rotation remains an operator-managed rollout: Iket does not automatically distribute trust bundles, reissue existing identities, remove old roots, or reload files dynamically.
