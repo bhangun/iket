@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -51,61 +52,113 @@ func randomHex(n int) (string, error) {
 
 func loadEnrollmentCA(tlsCfg config.TLSConfig) (*rsa.PrivateKey, *x509.Certificate, []byte, error) {
 	if tlsCfg.ClientCAFile == "" {
-		return nil, nil, nil, fmt.Errorf("client CA is not configured")
+		return nil, nil, nil, fmt.Errorf("client CA trust bundle is not configured")
 	}
-	caPEM, err := os.ReadFile(tlsCfg.ClientCAFile)
+	trustPEM, err := os.ReadFile(tlsCfg.ClientCAFile)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	caBlock, _ := pem.Decode(caPEM)
-	if caBlock == nil {
-		return nil, nil, nil, fmt.Errorf("invalid client CA certificate")
+
+	var trustedCAs []*x509.Certificate
+	remaining := trustPEM
+	for len(strings.TrimSpace(string(remaining))) > 0 {
+		block, rest := pem.Decode(remaining)
+		if block == nil {
+			return nil, nil, nil, fmt.Errorf("client CA trust bundle contains invalid PEM data")
+		}
+		remaining = rest
+		if block.Type != "CERTIFICATE" {
+			return nil, nil, nil, fmt.Errorf("client CA trust bundle contains unexpected PEM block %q", block.Type)
+		}
+		cert, parseErr := x509.ParseCertificate(block.Bytes)
+		if parseErr != nil {
+			return nil, nil, nil, fmt.Errorf("parse client CA trust certificate: %w", parseErr)
+		}
+		if cert.IsCA {
+			trustedCAs = append(trustedCAs, cert)
+		}
 	}
-	caCert, err := x509.ParseCertificate(caBlock.Bytes)
-	if err != nil {
-		return nil, nil, nil, err
+	if len(trustedCAs) == 0 {
+		return nil, nil, nil, fmt.Errorf("client CA trust bundle contains no CA certificates")
+	}
+
+	explicitIssuer := tlsCfg.EnrollmentCAFile != "" || tlsCfg.EnrollmentCAKeyFile != ""
+	if explicitIssuer && (tlsCfg.EnrollmentCAFile == "" || tlsCfg.EnrollmentCAKeyFile == "") {
+		return nil, nil, nil, fmt.Errorf("enrollmentCAFile and enrollmentCAKeyFile must be configured together")
+	}
+
+	var caCert *x509.Certificate
+	caKeyPath := filepath.Join(filepath.Dir(tlsCfg.ClientCAFile), "ca.key")
+	if explicitIssuer {
+		issuerPEM, readErr := os.ReadFile(tlsCfg.EnrollmentCAFile)
+		if readErr != nil {
+			return nil, nil, nil, fmt.Errorf("read enrollment CA certificate: %w", readErr)
+		}
+		issuerBlock, rest := pem.Decode(issuerPEM)
+		if issuerBlock == nil || issuerBlock.Type != "CERTIFICATE" || len(strings.TrimSpace(string(rest))) != 0 {
+			return nil, nil, nil, fmt.Errorf("enrollmentCAFile must contain exactly one PEM certificate")
+		}
+		caCert, err = x509.ParseCertificate(issuerBlock.Bytes)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("parse enrollment CA certificate: %w", err)
+		}
+		trusted := false
+		for _, trustedCA := range trustedCAs {
+			if bytes.Equal(caCert.Raw, trustedCA.Raw) {
+				trusted = true
+				break
+			}
+		}
+		if !trusted {
+			return nil, nil, nil, fmt.Errorf("enrollment CA certificate must also be present in the client CA trust bundle")
+		}
+		caKeyPath = tlsCfg.EnrollmentCAKeyFile
+	} else {
+		// Backward-compatible behavior: the first CA certificate in the trust
+		// bundle is the issuer and ca.key beside the bundle is its private key.
+		caCert = trustedCAs[0]
 	}
 
 	if !caCert.IsCA {
-		return nil, nil, nil, fmt.Errorf("configured client CA certificate is not a CA")
+		return nil, nil, nil, fmt.Errorf("configured enrollment certificate is not a CA")
 	}
 	if caCert.KeyUsage != 0 && caCert.KeyUsage&x509.KeyUsageCertSign == 0 {
-		return nil, nil, nil, fmt.Errorf("configured client CA certificate is not permitted to sign certificates")
+		return nil, nil, nil, fmt.Errorf("configured enrollment CA is not permitted to sign certificates")
 	}
 	now := time.Now()
 	if now.Before(caCert.NotBefore) || !now.Before(caCert.NotAfter) {
-		return nil, nil, nil, fmt.Errorf("configured client CA certificate is not currently valid")
+		return nil, nil, nil, fmt.Errorf("configured enrollment CA certificate is not currently valid")
 	}
 
-	caKeyPath := filepath.Join(filepath.Dir(tlsCfg.ClientCAFile), "ca.key")
 	if err := secureSnapshotFile(caKeyPath); err != nil {
 		return nil, nil, nil, fmt.Errorf("secure enrollment CA private key: %w", err)
 	}
 	caKeyPEM, err := os.ReadFile(caKeyPath)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil, nil, fmt.Errorf("ca.key not found next to %s; enrollment requires a locally managed CA", tlsCfg.ClientCAFile)
+			return nil, nil, nil, fmt.Errorf("enrollment CA private key not found at %s", caKeyPath)
 		}
 		return nil, nil, nil, err
 	}
 	keyBlock, _ := pem.Decode(caKeyPEM)
-	if keyBlock == nil {
-		return nil, nil, nil, fmt.Errorf("invalid ca private key")
-	}
-	if keyBlock.Type != "RSA PRIVATE KEY" {
-		return nil, nil, nil, fmt.Errorf("unsupported enrollment CA private key type %q", keyBlock.Type)
+	if keyBlock == nil || keyBlock.Type != "RSA PRIVATE KEY" || len(strings.TrimSpace(string(mustPEMRest(caKeyPEM)))) != 0 {
+		return nil, nil, nil, fmt.Errorf("enrollment CA key must contain exactly one PKCS#1 RSA private key")
 	}
 	caKey, err := x509.ParsePKCS1PrivateKey(keyBlock.Bytes)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, fmt.Errorf("parse enrollment CA private key: %w", err)
 	}
 	caPublicKey, ok := caCert.PublicKey.(*rsa.PublicKey)
 	if !ok || caPublicKey.N.Cmp(caKey.N) != 0 || caPublicKey.E != caKey.E {
-		return nil, nil, nil, fmt.Errorf("enrollment CA certificate does not match ca.key")
+		return nil, nil, nil, fmt.Errorf("enrollment CA certificate does not match its private key")
 	}
-	return caKey, caCert, caPEM, nil
+	return caKey, caCert, trustPEM, nil
 }
 
+func mustPEMRest(data []byte) []byte {
+	_, rest := pem.Decode(data)
+	return rest
+}
 // validateEnrollmentCSRPublicKey restricts issued client identities to key
 // types and sizes supported by Iket's TLS client-certificate profile.
 func validateEnrollmentCSRPublicKey(publicKey any) (x509.KeyUsage, error) {
