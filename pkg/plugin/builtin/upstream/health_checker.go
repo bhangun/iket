@@ -22,6 +22,11 @@ type backendHealthProbeState struct {
 	config      backendpool.HealthCheckConfig
 	nextProbe   time.Time
 	lastChecked time.Time
+	lastSuccess time.Time
+	lastFailure time.Time
+	lastTransition time.Time
+	consecutiveFailures uint64
+	consecutiveSuccesses uint64
 	inFlight    int
 	generation  uint64
 	known       bool
@@ -82,6 +87,11 @@ func (c *activeHealthChecker) Register(backend backendpool.Backend) error {
 			existing.known = false
 			existing.healthy = false
 			existing.lastChecked = time.Time{}
+			existing.lastSuccess = time.Time{}
+			existing.lastFailure = time.Time{}
+			existing.lastTransition = time.Now()
+			existing.consecutiveFailures = 0
+			existing.consecutiveSuccesses = 0
 			existing.nextProbe = time.Time{}
 			existing.lastError = ""
 		}
@@ -179,9 +189,22 @@ func (c *activeHealthChecker) executeProbe(backend backendpool.Backend, config b
 		if state.generation != generation {
 			return
 		}
+		previousKnown, previousHealthy := state.known, state.healthy
 		state.known = true
 		state.healthy = err == nil
 		state.lastChecked = now
+		if !previousKnown || previousHealthy != state.healthy {
+			state.lastTransition = now
+		}
+		if err == nil {
+			state.lastSuccess = now
+			state.consecutiveSuccesses++
+			state.consecutiveFailures = 0
+		} else {
+			state.lastFailure = now
+			state.consecutiveFailures++
+			state.consecutiveSuccesses = 0
+		}
 		state.nextProbe = now.Add(state.config.Interval)
 		state.lastError = ""
 		if err != nil {
@@ -223,12 +246,17 @@ func (c *activeHealthChecker) Close() {
 }
 
 type backendHealthProbeSnapshot struct {
-	BackendID   string
-	Healthy     bool
-	Known       bool
-	InFlight    bool
-	LastChecked time.Time
-	LastError   string
+	BackendID string `json:"backend_id"`
+	Healthy bool `json:"healthy"`
+	Known bool `json:"known"`
+	InFlight bool `json:"in_flight"`
+	LastChecked time.Time `json:"last_checked,omitempty"`
+	LastSuccess time.Time `json:"last_success,omitempty"`
+	LastFailure time.Time `json:"last_failure,omitempty"`
+	LastTransition time.Time `json:"last_transition,omitempty"`
+	ConsecutiveFailures uint64 `json:"consecutive_failures"`
+	ConsecutiveSuccesses uint64 `json:"consecutive_successes"`
+	LastError string `json:"last_error,omitempty"`
 }
 
 func (c *activeHealthChecker) Snapshot() []backendHealthProbeSnapshot {
@@ -245,6 +273,11 @@ func (c *activeHealthChecker) Snapshot() []backendHealthProbeSnapshot {
 			Known: state.known,
 			InFlight: state.inFlight > 0,
 			LastChecked: state.lastChecked,
+			LastSuccess: state.lastSuccess,
+			LastFailure: state.lastFailure,
+			LastTransition: state.lastTransition,
+			ConsecutiveFailures: state.consecutiveFailures,
+			ConsecutiveSuccesses: state.consecutiveSuccesses,
 			LastError: state.lastError,
 		})
 	}
