@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 )
 
 type renderedScaffoldFile struct {
@@ -50,9 +51,9 @@ func renderHostScaffold(layout serverScaffoldLayout, options serverScaffoldOptio
 		options.httpsPort,
 		options.httpsPort,
 		options.enrollmentPort,
-		layout.certsDir+"/server.crt",
-		layout.certsDir+"/server.key",
-		layout.certsDir+"/ca.crt",
+		filepath.Join(layout.certsDir, "server.crt"),
+		filepath.Join(layout.certsDir, "server.key"),
+		filepath.Join(layout.certsDir, "ca.crt"),
 		quotedAdminPassword,
 	)
 	files := []renderedScaffoldFile{
