@@ -113,3 +113,15 @@ admission, and are cancelled and joined during plugin shutdown. Reusing a
 backend ID across routes requires identical endpoint and active probe settings.
 Backend health and probe observations are process-local and are not persisted or
 distributed. Outlier latency detection remains unimplemented.
+
+
+## Backend health diagnostics
+
+The upstream plugin's management diagnostics expose active-probe and request-driven circuit signals independently. Each configured backend entry is keyed by its stable logical backend ID and contains:
+
+- Probe state (`unknown`, `healthy`, or `unhealthy`), in-flight status, last check/success/failure timestamps, last state-transition timestamp, and consecutive success/failure counts.
+- Circuit state (`closed`, `open`, or `half_open`), consecutive outcome counts, half-open in-flight count, and the circuit cooldown deadline.
+
+A successful active probe does not close an open request circuit. The circuit must still pass its own cooldown and half-open recovery policy. Conversely, a healthy request circuit does not override a failed active probe. Consumers must not collapse these signals into one health boolean.
+
+Diagnostics contain stable backend IDs and fixed error codes only. They never include endpoint authorities, credentials, or raw network errors. Aggregate counts are provided separately from per-backend details. Probe and circuit observations remain process-local and are not durable history.
