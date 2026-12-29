@@ -337,3 +337,14 @@ Use this when changing context storage or `saveCLIConfig`.
 - Missing config is a valid first-run state; permission and other read errors must be surfaced.
 - Test round-trip, modes, symlink rejection, invalid path handling, and preservation of the old config when publication fails.
 - Atomic file replacement is not a cross-process read/modify/write lock; document this limitation.
+
+
+### Managed certificate path creation
+
+Use this when changing managed certificate import, enrollment, generation staging, or rollback storage paths.
+
+- Create `~/.iket/certs/contexts/<context>` one component at a time; do not use `MkdirAll` across untrusted existing parents.
+- Use `Lstat` to reject symlinked and non-directory components below the trusted home directory.
+- Apply directory mode `0700`; keep private key files at `0600`.
+- Test symlink redirection at each managed parent component and verify no writes escape the intended root.
+- Be explicit that path checks are not a complete defense against hostile concurrent filesystem replacement.
