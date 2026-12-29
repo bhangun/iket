@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -14,15 +15,16 @@ func TestStageManagedContextCertsRejectsSymlinkedParentComponents(t *testing.T) 
 			outside := t.TempDir()
 			t.Setenv("HOME", home)
 
-			parts := filepath.SplitList(component)
-			_ = parts
+			parts := strings.Split(component, string(os.PathSeparator))
 			parent := home
-			for _, part := range splitManagedPath(component) {
-				target := filepath.Join(parent, part)
-				if err := os.Symlink(outside, target); err != nil {
-					t.Skipf("symlink unavailable: %v", err)
+			for _, part := range parts[:len(parts)-1] {
+				parent = filepath.Join(parent, part)
+				if err := os.Mkdir(parent, 0700); err != nil {
+					t.Fatal(err)
 				}
-				break
+			}
+			if err := os.Symlink(outside, filepath.Join(parent, parts[len(parts)-1])); err != nil {
+				t.Skipf("symlink unavailable: %v", err)
 			}
 
 			now := time.Now()
