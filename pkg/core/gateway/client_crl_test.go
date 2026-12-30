@@ -21,6 +21,11 @@ func writeTestCAAndCRL(t *testing.T, revokedSerial *big.Int, nextUpdate time.Tim
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil { t.Fatal(err) }
 	now := time.Now().UTC()
+	thisUpdate := now.Add(-time.Minute)
+	if !nextUpdate.After(thisUpdate) {
+		// Keep the generated CRL structurally valid while making it expired.
+		thisUpdate = nextUpdate.Add(-time.Minute)
+	}
 	caTemplate := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
 		Subject: pkix.Name{CommonName: "Iket test CA"},
@@ -42,9 +47,13 @@ func writeTestCAAndCRL(t *testing.T, revokedSerial *big.Int, nextUpdate time.Tim
 	if revokedSerial != nil {
 		entries = append(entries, x509.RevocationListEntry{SerialNumber: revokedSerial, RevocationTime: now.Add(-time.Minute)})
 	}
+	thisUpdate := now.Add(-time.Minute)
+	if !nextUpdate.After(thisUpdate) {
+		thisUpdate = nextUpdate.Add(-time.Hour)
+	}
 	crlTemplate := &x509.RevocationList{
 		Number: big.NewInt(1),
-		ThisUpdate: now.Add(-time.Minute),
+		ThisUpdate: thisUpdate,
 		NextUpdate: nextUpdate,
 		RevokedCertificateEntries: entries,
 	}
@@ -64,7 +73,8 @@ func TestLoadClientRevocationListRejectsRevokedSerial(t *testing.T) {
 }
 
 func TestLoadClientRevocationListRejectsExpiredCRL(t *testing.T) {
-	caPath, crlPath, _ := writeTestCAAndCRL(t, nil, time.Now().Add(-2*time.Minute))
+	// Keep NextUpdate after ThisUpdate while ensuring it is already expired.
+	caPath, crlPath, _ := writeTestCAAndCRL(t, nil, time.Now().Add(-30*time.Second))
 	if _, err := loadClientRevocationList(crlPath, caPath); err == nil {
 		t.Fatal("expected expired CRL to be rejected")
 	}
