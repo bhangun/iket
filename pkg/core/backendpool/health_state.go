@@ -37,7 +37,8 @@ type HealthState struct {
 	OpenUntil            time.Time
 }
 
-// HealthRegistry owns independent circuit state keyed by stable backend ID.
+// HealthRegistry owns independent circuit state keyed only by stable backend ID.
+// It performs no network probes and has no dependency on gateway/config packages.
 // Reconciliation is optional until a runtime publishes its first complete set.
 type HealthRegistry struct {
 	mu             sync.Mutex
