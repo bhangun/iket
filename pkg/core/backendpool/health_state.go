@@ -81,9 +81,10 @@ func (r *HealthRegistry) ensureEntryLocked(id, endpoint string) healthEntry {
 		entry.generation = r.nextGenerationLocked()
 	}
 	if exists && endpoint != "" && entry.endpoint == "" {
-		// The prior ID-only state cannot be proven to describe this endpoint.
-		// Reset it and fence any permit issued before the definition was bound.
-		entry = healthEntry{generation: r.nextGenerationLocked(), endpoint: endpoint}
+		// Bind the endpoint while preserving the stable-ID circuit state.
+		// Advance the generation to fence permits issued before that binding.
+		entry.generation = r.nextGenerationLocked()
+		entry.endpoint = endpoint
 	}
 	r.states[id] = entry
 	return entry
