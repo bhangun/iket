@@ -120,12 +120,16 @@ func validateManagedClientIdentity(ctx Context, now time.Time) error {
 // beneath this context's managed certificate root.
 func discardStagedManagedContextCerts(name string, ctx Context) {
 	baseDir, err := managedCertDirForContext(name)
-	if err != nil {
+	if err != nil || validateManagedCertDirectory(baseDir) != nil {
 		return
 	}
 	certDir := filepath.Dir(ctx.CertFile)
 	rel, err := filepath.Rel(baseDir, certDir)
-	if err != nil || rel == "." || filepath.Dir(rel) != "." || strings.HasPrefix(rel, "..") || !strings.HasPrefix(filepath.Base(certDir), "v-") {
+	if err != nil || rel == "." || filepath.Dir(rel) != "." || !managedGenerationNamePattern.MatchString(filepath.Base(certDir)) {
+		return
+	}
+	info, err := os.Lstat(certDir)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return
 	}
 	_ = os.RemoveAll(certDir)
