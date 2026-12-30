@@ -216,3 +216,54 @@ func TestHealthRegistryRejectsIDOnlyOperationsAfterReconciliation(t *testing.T) 
 		t.Fatalf("ID-only success error = %v, want ErrBackendDefinitionRequired", err)
 	}
 }
+
+func TestHealthRegistryEndpointBindingClearsRetiredHalfOpenPermits(t *testing.T) {
+	clock := &fakeClock{now: time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)}
+	registry := NewHealthRegistry(clock)
+	policy := HealthPolicy{
+		FailureThreshold: 1,
+		Cooldown: time.Second,
+		HalfOpenMaxRequests: 1,
+		RecoverySuccessThreshold: 1,
+	}
+	backend := Backend{ID: "catalog", Endpoint: "http://catalog.internal"}
+	if _, err := registry.RecordFailure(backend.ID, policy); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(time.Second)
+	oldPermit, _, err := registry.AcquirePermit(backend.ID, policy)
+	if err != nil || oldPermit == nil {
+		t.Fatalf("acquire ID-only half-open permit: permit=%v err=%v", oldPermit, err)
+	}
+	if err := registry.Reconcile([]Backend{backend}); err != nil {
+		t.Fatal(err)
+	}
+
+	newPermit, state, err := registry.AcquirePermitForBackend(backend, policy)
+	if err != nil || newPermit == nil {
+		t.Fatalf("acquire endpoint-bound half-open permit: permit=%v err=%v", newPermit, err)
+	}
+	if state.HalfOpenInFlight != 1 {
+		t.Fatalf("new half-open in-flight count = %d, want 1", state.HalfOpenInFlight)
+	}
+	if _, err := oldPermit.Success(); err != nil {
+		t.Fatal(err)
+	}
+	state, err = registry.Snapshot(backend.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.HalfOpenInFlight != 1 {
+		t.Fatalf("stale permit changed replacement half-open count to %d, want 1", state.HalfOpenInFlight)
+	}
+	if _, err := newPermit.Success(); err != nil {
+		t.Fatal(err)
+	}
+	state, err = registry.Snapshot(backend.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Circuit != "closed" || state.HalfOpenInFlight != 0 {
+		t.Fatalf("replacement circuit did not recover cleanly: %#v", state)
+	}
+}
