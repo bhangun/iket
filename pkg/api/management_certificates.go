@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -66,7 +65,7 @@ func (api *ManagementAPI) createEnrollmentToken(w http.ResponseWriter, r *http.R
 		ClientCN  string `json:"client_cn"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxEnrollmentRequestBytes)
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeSingleJSON(r.Body, &req); err != nil {
 		api.writeManagedError(w, managedError(coreerrors.CodeEnrollmentTokenInvalidPayload, "Invalid enrollment token payload", err), http.StatusBadRequest)
 		return
 	}
@@ -175,7 +174,7 @@ func (api *ManagementAPI) enrollClientCertificate(w http.ResponseWriter, r *http
 		ServerURL string `json:"server_url"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxEnrollmentRequestBytes)
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeSingleJSON(r.Body, &req); err != nil {
 		api.writeManagedError(w, managedError(coreerrors.CodeEnrollmentRequestInvalid, "Invalid enrollment request", err), http.StatusBadRequest)
 		return
 	}
