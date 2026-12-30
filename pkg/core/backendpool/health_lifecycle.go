@@ -10,7 +10,7 @@ import (
 const MaxTrackedBackendHealthStates = 4096
 
 var (
-	ErrBackendNotRegistered = errors.New("backend is not in the active configuration")
+	ErrBackendNotRegistered      = errors.New("backend is not in the active configuration")
 	ErrBackendDefinitionMismatch = errors.New("backend definition does not match the active configuration")
 )
 
@@ -40,7 +40,9 @@ func normalizedBackendSet(backends []Backend) (map[string]string, error) {
 // ValidateReconcile checks a complete compiled backend set without changing
 // registry state. Call before reconciling other health subsystems.
 func (r *HealthRegistry) ValidateReconcile(backends []Backend) error {
-	if r == nil { return fmt.Errorf("backend health registry is not initialized") }
+	if r == nil {
+		return fmt.Errorf("backend health registry is not initialized")
+	}
 	_, err := normalizedBackendSet(backends)
 	return err
 }
@@ -50,14 +52,21 @@ func (r *HealthRegistry) ValidateReconcile(backends []Backend) error {
 // rotated entries are retired; registry-wide generations fence late permits
 // even if a retired ID is subsequently re-added.
 func (r *HealthRegistry) Reconcile(backends []Backend) error {
-	if r == nil { return fmt.Errorf("backend health registry is not initialized") }
+	if r == nil {
+		return fmt.Errorf("backend health registry is not initialized")
+	}
 	desired, err := normalizedBackendSet(backends)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
 	for id := range r.states {
-		if _, keep := desired[id]; !keep { delete(r.states, id) }
+		if _, keep := desired[id]; !keep {
+			delete(r.states, id)
+		}
 	}
 	for id, endpoint := range desired {
 		entry, exists := r.states[id]
@@ -69,8 +78,15 @@ func (r *HealthRegistry) Reconcile(backends []Backend) error {
 			r.states[id] = healthEntry{generation: r.nextGenerationLocked(), endpoint: endpoint}
 			continue
 		}
+		if entry.endpoint == "" {
+			// An ID-only permit may have been issued before the first managed
+			// configuration was reconciled. Fence it when binding the endpoint.
+			entry.generation = r.nextGenerationLocked()
+		}
 		entry.endpoint = endpoint
-		if entry.generation == 0 { entry.generation = r.nextGenerationLocked() }
+		if entry.generation == 0 {
+			entry.generation = r.nextGenerationLocked()
+		}
 		r.states[id] = entry
 	}
 	r.desired = desired
