@@ -102,7 +102,7 @@ func initContextCertificateGenerationCmd(contextCmd *cobra.Command) {
 				if !exists {
 					return fmt.Errorf("context %q was removed while certificate rollback was being verified", name)
 				}
-				if latest.CAFile != original.CAFile || latest.CertFile != original.CertFile || latest.KeyFile != original.KeyFile {
+				if latest.ServerURL != original.ServerURL || latest.SkipVerify != original.SkipVerify || latest.CAFile != original.CAFile || latest.CertFile != original.CertFile || latest.KeyFile != original.KeyFile {
 					return fmt.Errorf("context %q certificate identity changed during rollback verification; retry the command", name)
 				}
 				latest.CAFile = candidate.CAFile
