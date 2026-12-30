@@ -1,6 +1,7 @@
 package backendpool
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -9,14 +10,11 @@ import (
 const MaxTrackedBackendHealthStates = 4096
 
 var (
-	ErrBackendNotRegistered = fmt.Errorf("backend is not in the active configuration")
-	ErrBackendDefinitionMismatch = fmt.Errorf("backend definition does not match the active configuration")
+	ErrBackendNotRegistered = errors.New("backend is not in the active configuration")
+	ErrBackendDefinitionMismatch = errors.New("backend definition does not match the active configuration")
 )
 
 func normalizedBackendSet(backends []Backend) (map[string]string, error) {
-	if len(backends) > MaxTrackedBackendHealthStates {
-		return nil, fmt.Errorf("backend health registry requires %d entries; limit is %d", len(backends), MaxTrackedBackendHealthStates)
-	}
 	desired := make(map[string]string, len(backends))
 	for _, backend := range backends {
 		id := strings.TrimSpace(backend.ID)
@@ -32,6 +30,9 @@ func normalizedBackendSet(backends []Backend) (map[string]string, error) {
 			return nil, fmt.Errorf("%w: conflicting endpoints for backend %q", ErrInvalidBackend, id)
 		}
 		desired[id] = endpoint
+		if len(desired) > MaxTrackedBackendHealthStates {
+			return nil, fmt.Errorf("backend health registry exceeds its limit of %d unique backends", MaxTrackedBackendHealthStates)
+		}
 	}
 	return desired, nil
 }
