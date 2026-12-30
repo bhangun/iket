@@ -68,7 +68,8 @@ func TestLoadClientRevocationListRejectsRevokedSerial(t *testing.T) {
 }
 
 func TestLoadClientRevocationListRejectsExpiredCRL(t *testing.T) {
-	caPath, crlPath, _ := writeTestCAAndCRL(t, nil, time.Now().Add(-2*time.Minute))
+	// Keep NextUpdate after ThisUpdate while ensuring it is already expired.
+	caPath, crlPath, _ := writeTestCAAndCRL(t, nil, time.Now().Add(-30*time.Second))
 	if _, err := loadClientRevocationList(crlPath, caPath); err == nil {
 		t.Fatal("expected expired CRL to be rejected")
 	}
