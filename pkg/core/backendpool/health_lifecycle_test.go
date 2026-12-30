@@ -89,7 +89,11 @@ func TestHealthRegistryReconcilePreservesUnchangedCircuitState(t *testing.T) {
 	if err := registry.Reconcile([]Backend{backend}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := registry.RecordFailure(backend.ID, policy); err != nil {
+	permit, _, err := registry.AcquirePermitForBackend(backend, policy)
+	if err != nil || permit == nil {
+		t.Fatalf("acquire backend permit: permit=%v err=%v", permit, err)
+	}
+	if _, err := permit.Failure(); err != nil {
 		t.Fatal(err)
 	}
 	if err := registry.Reconcile([]Backend{backend}); err != nil {
@@ -188,5 +192,27 @@ func TestHealthRegistryReconcilePreservesIDOnlyCircuitStateWhenBindingEndpoint(t
 	}
 	if state.Circuit != "open" || state.ConsecutiveFailures != 1 {
 		t.Fatalf("ID-only circuit state was not preserved during endpoint binding: %#v", state)
+	}
+}
+
+func TestHealthRegistryRejectsIDOnlyOperationsAfterReconciliation(t *testing.T) {
+	registry := NewHealthRegistry(nil)
+	backend := Backend{ID: "catalog", Endpoint: "http://catalog.internal"}
+	if err := registry.Reconcile([]Backend{backend}); err != nil {
+		t.Fatal(err)
+	}
+	policy := HealthPolicy{FailureThreshold: 1, Cooldown: time.Minute}
+
+	if _, _, err := registry.AcquirePermit(backend.ID, policy); !errors.Is(err, ErrBackendDefinitionRequired) {
+		t.Fatalf("ID-only permit error = %v, want ErrBackendDefinitionRequired", err)
+	}
+	if _, _, err := registry.Acquire(backend.ID, policy); !errors.Is(err, ErrBackendDefinitionRequired) {
+		t.Fatalf("ID-only acquire error = %v, want ErrBackendDefinitionRequired", err)
+	}
+	if _, err := registry.RecordFailure(backend.ID, policy); !errors.Is(err, ErrBackendDefinitionRequired) {
+		t.Fatalf("ID-only failure error = %v, want ErrBackendDefinitionRequired", err)
+	}
+	if _, err := registry.RecordSuccess(backend.ID, policy); !errors.Is(err, ErrBackendDefinitionRequired) {
+		t.Fatalf("ID-only success error = %v, want ErrBackendDefinitionRequired", err)
 	}
 }
