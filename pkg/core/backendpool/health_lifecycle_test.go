@@ -1,0 +1,95 @@
+package backendpool
+
+import (
+	"errors"
+	"testing"
+	"time"
+)
+
+func TestHealthRegistryReconcileFencesPermitAfterRemovalAndReaddition(t *testing.T) {
+	clock := &fakeClock{now: time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)}
+	registry := NewHealthRegistry(clock)
+	policy := HealthPolicy{FailureThreshold: 1, Cooldown: time.Minute}
+	backend := Backend{ID: "catalog", Endpoint: "http://catalog-a.internal"}
+
+	if err := registry.Reconcile([]Backend{backend}); err != nil { t.Fatal(err) }
+	oldPermit, _, err := registry.AcquirePermitForBackend(backend, policy)
+	if err != nil || oldPermit == nil { t.Fatalf("acquire old permit: permit=%v err=%v", oldPermit, err) }
+	if err := registry.Reconcile(nil); err != nil { t.Fatal(err) }
+	if err := registry.Reconcile([]Backend{backend}); err != nil { t.Fatal(err) }
+
+	newPermit, _, err := registry.AcquirePermitForBackend(backend, policy)
+	if err != nil || newPermit == nil { t.Fatalf("acquire replacement permit: permit=%v err=%v", newPermit, err) }
+	if _, err := newPermit.Success(); err != nil { t.Fatal(err) }
+	if _, err := oldPermit.Failure(); err != nil { t.Fatal(err) }
+
+	state, err := registry.Snapshot(backend.ID)
+	if err != nil { t.Fatal(err) }
+	if state.Circuit != "closed" || state.ConsecutiveFailures != 0 {
+		t.Fatalf("stale permit mutated replacement state: %#v", state)
+	}
+}
+
+func TestHealthRegistryReconcileFencesPermitAfterEndpointRotation(t *testing.T) {
+	registry := NewHealthRegistry(nil)
+	policy := HealthPolicy{FailureThreshold: 1, Cooldown: time.Minute}
+	oldBackend := Backend{ID: "catalog", Endpoint: "http://catalog-a.internal"}
+	newBackend := Backend{ID: "catalog", Endpoint: "http://catalog-b.internal"}
+
+	if err := registry.Reconcile([]Backend{oldBackend}); err != nil { t.Fatal(err) }
+	oldPermit, _, err := registry.AcquirePermitForBackend(oldBackend, policy)
+	if err != nil || oldPermit == nil { t.Fatalf("acquire old permit: permit=%v err=%v", oldPermit, err) }
+	if err := registry.Reconcile([]Backend{newBackend}); err != nil { t.Fatal(err) }
+	newPermit, _, err := registry.AcquirePermitForBackend(newBackend, policy)
+	if err != nil || newPermit == nil { t.Fatalf("acquire rotated permit: permit=%v err=%v", newPermit, err) }
+
+	if _, err := oldPermit.Failure(); err != nil { t.Fatal(err) }
+	if _, err := newPermit.Success(); err != nil { t.Fatal(err) }
+	state, err := registry.Snapshot(newBackend.ID)
+	if err != nil { t.Fatal(err) }
+	if state.Circuit != "closed" || state.ConsecutiveFailures != 0 {
+		t.Fatalf("old endpoint permit mutated rotated backend: %#v", state)
+	}
+}
+
+func TestHealthRegistryReconcilePreservesUnchangedCircuitState(t *testing.T) {
+	registry := NewHealthRegistry(nil)
+	policy := HealthPolicy{FailureThreshold: 1, Cooldown: time.Minute}
+	backend := Backend{ID: "catalog", Endpoint: "https://catalog.internal"}
+	if err := registry.Reconcile([]Backend{backend}); err != nil { t.Fatal(err) }
+	if _, err := registry.RecordFailure(backend.ID, policy); err != nil { t.Fatal(err) }
+	if err := registry.Reconcile([]Backend{backend}); err != nil { t.Fatal(err) }
+	state, err := registry.Snapshot(backend.ID)
+	if err != nil { t.Fatal(err) }
+	if state.Circuit != "open" { t.Fatalf("unchanged backend circuit state was not preserved: %#v", state) }
+}
+
+func TestHealthRegistryManagedSetRejectsRetiredAndMismatchedBackends(t *testing.T) {
+	registry := NewHealthRegistry(nil)
+	active := Backend{ID: "active", Endpoint: "http://active.internal"}
+	if err := registry.Reconcile([]Backend{active}); err != nil { t.Fatal(err) }
+
+	if _, _, err := registry.AcquirePermitForBackend(Backend{ID: "retired", Endpoint: "http://retired.internal"}, HealthPolicy{}); !errors.Is(err, ErrBackendNotRegistered) {
+		t.Fatalf("retired backend error = %v, want ErrBackendNotRegistered", err)
+	}
+	if _, _, err := registry.AcquirePermitForBackend(Backend{ID: "active", Endpoint: "http://stale.internal"}, HealthPolicy{}); !errors.Is(err, ErrBackendDefinitionMismatch) {
+		t.Fatalf("stale endpoint error = %v, want ErrBackendDefinitionMismatch", err)
+	}
+}
+
+func TestHealthRegistryReconcileRejectsConflictingIdentityWithoutMutation(t *testing.T) {
+	registry := NewHealthRegistry(nil)
+	original := Backend{ID: "catalog", Endpoint: "http://catalog-a.internal"}
+	if err := registry.Reconcile([]Backend{original}); err != nil { t.Fatal(err) }
+	_, _, err := registry.AcquirePermitForBackend(original, HealthPolicy{})
+	if err != nil { t.Fatal(err) }
+
+	err = registry.Reconcile([]Backend{
+		original,
+		{ID: "catalog", Endpoint: "http://catalog-b.internal"},
+	})
+	if err == nil { t.Fatal("expected conflicting backend definitions to be rejected") }
+	if _, _, err := registry.AcquirePermitForBackend(original, HealthPolicy{}); err != nil {
+		t.Fatalf("failed reconciliation mutated active backend membership: %v", err)
+	}
+}
