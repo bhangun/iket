@@ -15,17 +15,29 @@ var (
 	ErrBackendDefinitionRequired = errors.New("endpoint-aware backend definition is required after reconciliation")
 )
 
+func normalizeBackendDefinition(backend Backend) (string, string, error) {
+	id := strings.TrimSpace(backend.ID)
+	endpoint := strings.TrimSpace(backend.Endpoint)
+	if id == "" || endpoint == "" {
+		return "", "", fmt.Errorf("%w: backend ID and endpoint are required", ErrInvalidBackend)
+	}
+	parsed, err := url.Parse(endpoint)
+	if err != nil || parsed == nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return "", "", fmt.Errorf("%w: backend %q has an invalid HTTP endpoint", ErrInvalidBackend, id)
+	}
+	return id, endpoint, nil
+}
+
 func normalizedBackendSet(backends []Backend) (map[string]string, error) {
-	desired := make(map[string]string, len(backends))
+	capacity := len(backends)
+	if capacity > MaxTrackedBackendHealthStates {
+		capacity = MaxTrackedBackendHealthStates
+	}
+	desired := make(map[string]string, capacity)
 	for _, backend := range backends {
-		id := strings.TrimSpace(backend.ID)
-		endpoint := strings.TrimSpace(backend.Endpoint)
-		if id == "" || endpoint == "" {
-			return nil, fmt.Errorf("%w: backend ID and endpoint are required", ErrInvalidBackend)
-		}
-		parsed, err := url.Parse(endpoint)
-		if err != nil || parsed == nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-			return nil, fmt.Errorf("%w: backend %q has an invalid HTTP endpoint", ErrInvalidBackend, id)
+		id, endpoint, err := normalizeBackendDefinition(backend)
+		if err != nil {
+			return nil, err
 		}
 		if existing, ok := desired[id]; ok && existing != endpoint {
 			return nil, fmt.Errorf("%w: conflicting endpoints for backend %q", ErrInvalidBackend, id)
