@@ -171,3 +171,22 @@ func TestHealthRegistryReconcileFencesIDOnlyPermitWhenBindingEndpoint(t *testing
 		t.Fatalf("ID-only permit mutated endpoint-bound state: %#v", state)
 	}
 }
+
+func TestHealthRegistryReconcilePreservesIDOnlyCircuitStateWhenBindingEndpoint(t *testing.T) {
+	registry := NewHealthRegistry(nil)
+	policy := HealthPolicy{FailureThreshold: 1, Cooldown: time.Minute}
+	backend := Backend{ID: "catalog", Endpoint: "http://catalog.internal"}
+	if _, err := registry.RecordFailure(backend.ID, policy); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.Reconcile([]Backend{backend}); err != nil {
+		t.Fatal(err)
+	}
+	state, err := registry.Snapshot(backend.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Circuit != "open" || state.ConsecutiveFailures != 1 {
+		t.Fatalf("ID-only circuit state was not preserved during endpoint binding: %#v", state)
+	}
+}
