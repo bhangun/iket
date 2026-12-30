@@ -102,9 +102,7 @@ func (r *HealthRegistry) Acquire(backendID string, policy HealthPolicy) (bool, H
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.managed {
-		if _, ok := r.desired[id]; !ok {
-			return false, HealthState{}, fmt.Errorf("%w: %s", ErrBackendNotRegistered, id)
-		}
+		return false, HealthState{}, ErrBackendDefinitionRequired
 	}
 	entry := r.ensureEntryLocked(id, "")
 	circuit := circuitFor(entry, now)
@@ -133,9 +131,7 @@ func (r *HealthRegistry) RecordFailure(backendID string, policy HealthPolicy) (H
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.managed {
-		if _, ok := r.desired[id]; !ok {
-			return HealthState{}, fmt.Errorf("%w: %s", ErrBackendNotRegistered, id)
-		}
+		return HealthState{}, ErrBackendDefinitionRequired
 	}
 	entry := r.ensureEntryLocked(id, "")
 	if circuitFor(entry, now) == "open" {
