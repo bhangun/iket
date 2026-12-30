@@ -79,10 +79,10 @@ func (r *HealthRegistry) Reconcile(backends []Backend) error {
 			continue
 		}
 		if entry.endpoint == "" {
-			// The prior ID-only state cannot be proven to describe this endpoint.
-			// Reset it and fence any permit issued before the definition was bound.
-			r.states[id] = healthEntry{generation: r.nextGenerationLocked(), endpoint: endpoint}
-			continue
+			// Bind the endpoint while preserving the stable-ID circuit state.
+			// Advance the generation to fence permits issued before that binding.
+			entry.generation = r.nextGenerationLocked()
+			entry.endpoint = endpoint
 		}
 		if entry.generation == 0 {
 			entry.generation = r.nextGenerationLocked()
