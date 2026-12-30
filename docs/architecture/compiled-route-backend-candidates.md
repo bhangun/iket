@@ -94,8 +94,17 @@ host, query, or fragment. `healthInterval` defaults to `10s` and must be at
 least `1s`; `healthTimeout` defaults to `2s` and must be positive and shorter
 than the interval. Supplying an interval or timeout without a path is rejected.
 
-Probe registration is lazy: the first request that reaches a configured route
-registers its backends and starts the plugin scheduler. A configured backend is
+Probe registrations are reconciled from the compiled active configuration before
+that configuration is atomically published. The runtime invokes the upstream
+plugin through a narrow optional reconciliation contract; it does not import
+upstream implementation types or create a plugin solely for reconciliation.
+Removed backends are evicted, freeing the bounded registry. Stale requests that
+attempt to register a backend removed by the active configuration are rejected.
+Endpoint or probe-definition changes reset eligibility and use generation
+fencing so an old in-flight probe cannot update the replacement backend.
+Probe registration remains lazy when the upstream plugin has not yet been
+created: the first request that reaches a configured route registers its
+backends and starts the plugin scheduler. A configured backend is
 not eligible for traffic until its first successful probe, so that first request
 may receive 503 while the initial probes complete. Probes use GET, accept only
 2xx responses, and do not follow redirects. The probe sends no application
@@ -125,3 +134,6 @@ The upstream plugin's management diagnostics expose active-probe and request-dri
 A successful active probe does not close an open request circuit. The circuit must still pass its own cooldown and half-open recovery policy. Conversely, a healthy request circuit does not override a failed active probe. Consumers must not collapse these signals into one health boolean.
 
 Diagnostics contain stable backend IDs and fixed error codes only. They never include endpoint authorities, credentials, or raw network errors. Aggregate counts are provided separately from per-backend details. Probe and circuit observations remain process-local and are not durable history.
+
+
+Configuration reload reconciles probe registrations before publishing the new compiled configuration. Invalid or over-capacity desired sets reject the reload, leaving the active compiled configuration unchanged. Reconciliation is also applied on rollback. Probe registrations are process-local; a process restart begins with unknown probe state and requires fresh successful checks.

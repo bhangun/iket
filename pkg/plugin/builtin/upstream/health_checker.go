@@ -38,6 +38,9 @@ type activeHealthChecker struct {
 	mu        sync.RWMutex
 	probe     backendHealthProbeFunc
 	entries   map[string]*backendHealthProbeState
+	desired   map[string]backendpool.Backend
+	managed   bool
+	nextGeneration uint64
 	semaphore chan struct{}
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -51,6 +54,7 @@ func newActiveHealthChecker(probe backendHealthProbeFunc) *activeHealthChecker {
 	return &activeHealthChecker{
 		probe: probe,
 		entries: make(map[string]*backendHealthProbeState),
+		desired: make(map[string]backendpool.Backend),
 		semaphore: make(chan struct{}, maxConcurrentBackendHealthChecks),
 	}
 }
@@ -79,11 +83,19 @@ func (c *activeHealthChecker) Register(backend backendpool.Backend) error {
 	if c.closed {
 		return fmt.Errorf("active health checker is closed")
 	}
+	if c.managed {
+		desired, exists := c.desired[backend.ID]
+		if !exists || desired.Endpoint != backend.Endpoint || desired.HealthCheck == nil || *desired.HealthCheck != config {
+			return fmt.Errorf("active health check backend %q is not part of the active configuration", backend.ID)
+		}
+	}
 	if existing, ok := c.entries[backend.ID]; ok {
 		if existing.backend.Endpoint != backend.Endpoint || existing.config != config {
 			existing.backend = backend
 			existing.config = config
-			existing.generation++
+			c.nextGeneration++
+			existing.generation = c.nextGeneration
+			existing.inFlight = 0
 			existing.known = false
 			existing.healthy = false
 			existing.lastChecked = time.Time{}
@@ -100,11 +112,83 @@ func (c *activeHealthChecker) Register(backend backendpool.Backend) error {
 	if len(c.entries) >= maxTrackedBackendHealthChecks {
 		return fmt.Errorf("active health check registry reached its limit of %d backends", maxTrackedBackendHealthChecks)
 	}
+	c.nextGeneration++
 	c.entries[backend.ID] = &backendHealthProbeState{
 		backend: backend,
 		config: config,
+		generation: c.nextGeneration,
 	}
 	if !c.started {
+		c.ctx, c.cancel = context.WithCancel(context.Background())
+		c.loopDone = make(chan struct{})
+		c.started = true
+		go c.run()
+	}
+	return nil
+}
+
+// Reconcile atomically replaces the active configuration's probe registrations.
+// Removed entries are evicted, freeing capacity. Unique generations prevent
+// results from old in-flight probes from mutating a removed or re-added backend.
+func (c *activeHealthChecker) Reconcile(backends []backendpool.Backend) error {
+	if c == nil { return fmt.Errorf("active health checker is not initialized") }
+	desired := make(map[string]backendpool.Backend)
+	for _, backend := range backends {
+		if backend.HealthCheck == nil { continue }
+		config := *backend.HealthCheck
+		if backend.ID == "" || backend.Endpoint == "" || config.Path == "" ||
+			config.Interval < time.Second || config.Timeout <= 0 || config.Timeout >= config.Interval {
+			return fmt.Errorf("invalid active health check configuration for backend %q", backend.ID)
+		}
+		if existing, ok := desired[backend.ID]; ok {
+			if existing.Endpoint != backend.Endpoint || existing.HealthCheck == nil || *existing.HealthCheck != config {
+				return fmt.Errorf("conflicting active health check definitions for backend %q", backend.ID)
+			}
+			continue
+		}
+		copy := backend
+		copy.HealthCheck = &config
+		desired[backend.ID] = copy
+	}
+	if len(desired) > maxTrackedBackendHealthChecks {
+		return fmt.Errorf("active health check registry requires %d backends; limit is %d", len(desired), maxTrackedBackendHealthChecks)
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed { return fmt.Errorf("active health checker is closed") }
+	if c.probe == nil { return fmt.Errorf("active health checker has no probe function") }
+
+	for id := range c.entries {
+		if _, keep := desired[id]; !keep { delete(c.entries, id) }
+	}
+	for id, backend := range desired {
+		config := *backend.HealthCheck
+		if existing := c.entries[id]; existing != nil {
+			if existing.backend.Endpoint == backend.Endpoint && existing.config == config { continue }
+			existing.backend = backend
+			existing.config = config
+			c.nextGeneration++
+			existing.generation = c.nextGeneration
+			existing.inFlight = 0
+			existing.known = false
+			existing.healthy = false
+			existing.lastChecked = time.Time{}
+			existing.lastSuccess = time.Time{}
+			existing.lastFailure = time.Time{}
+			existing.lastTransition = time.Now()
+			existing.consecutiveFailures = 0
+			existing.consecutiveSuccesses = 0
+			existing.nextProbe = time.Time{}
+			existing.lastError = ""
+			continue
+		}
+		c.nextGeneration++
+		c.entries[id] = &backendHealthProbeState{backend: backend, config: config, generation: c.nextGeneration}
+	}
+	c.desired = desired
+	c.managed = true
+	if len(c.entries) > 0 && !c.started {
 		c.ctx, c.cancel = context.WithCancel(context.Background())
 		c.loopDone = make(chan struct{})
 		c.started = true
@@ -183,11 +267,11 @@ func (c *activeHealthChecker) executeProbe(backend backendpool.Backend, config b
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if state := c.entries[backend.ID]; state != nil {
-		if state.inFlight > 0 {
-			state.inFlight--
-		}
 		if state.generation != generation {
 			return
+		}
+		if state.inFlight > 0 {
+			state.inFlight--
 		}
 		previousKnown, previousHealthy := state.known, state.healthy
 		state.known = true

@@ -11,6 +11,7 @@ import (
 
 	"github.com/bhangun/iket/pkg/config"
 	"github.com/bhangun/iket/pkg/core/admission"
+	"github.com/bhangun/iket/pkg/core/backendpool"
 	"github.com/bhangun/iket/pkg/core/compiler"
 	"github.com/bhangun/iket/pkg/core/engine"
 	"github.com/bhangun/iket/pkg/core/provider"
@@ -148,7 +149,9 @@ func (g *Gateway) loadInitialConfig(ctx context.Context) error {
 	}
 
 	// Publish only after compilation succeeds and the runtime has accepted the snapshot.
-	g.applyConfig(compiled)
+	if err := g.applyConfig(compiled); err != nil {
+		return fmt.Errorf("apply compiled configuration: %w", err)
+	}
 	g.configManager.SetCurrent(snapshot)
 
 	return nil
@@ -191,13 +194,40 @@ func (g *Gateway) handleConfigChange(snapshot *provider.ConfigSnapshot) error {
 	)
 
 	// Apply new configuration atomically
-	g.applyConfig(compiled)
+	if err := g.applyConfig(compiled); err != nil {
+		return fmt.Errorf("apply compiled configuration: %w", err)
+	}
 
 	return nil
 }
 
+// reconcileBackendHealth publishes the active compiled backend set to an
+// already-created upstream plugin. It does not instantiate plugins as a
+// side-effect of configuration application.
+func (g *Gateway) reconcileBackendHealth(compiled *compiler.CompiledConfig) error {
+	if g == nil || g.registry == nil || compiled == nil { return nil }
+	instance, ok := g.registry.GetIfExists("upstream_proxy")
+	if !ok { return nil }
+	reconciler, ok := instance.(interface {
+		ReconcileBackendHealth([]backendpool.Backend) error
+	})
+	if !ok { return nil }
+	backends := make([]backendpool.Backend, 0)
+	for _, route := range compiled.Routes {
+		if route == nil { continue }
+		for _, backend := range route.Backends {
+			if backend.HealthCheck != nil { backends = append(backends, backend) }
+		}
+	}
+	return reconciler.ReconcileBackendHealth(backends)
+}
+
 // applyConfig atomically swaps the current configuration
-func (g *Gateway) applyConfig(compiled *compiler.CompiledConfig) {
+func (g *Gateway) applyConfig(compiled *compiler.CompiledConfig) error {
+	if compiled == nil { return fmt.Errorf("compiled configuration is required") }
+	if err := g.reconcileBackendHealth(compiled); err != nil {
+		return fmt.Errorf("reconcile upstream backend health registrations: %w", err)
+	}
 	// Store in history
 	g.historyMu.Lock()
 	g.configHistory = append(g.configHistory, compiled)
@@ -218,6 +248,7 @@ func (g *Gateway) applyConfig(compiled *compiler.CompiledConfig) {
 		logging.String("version", compiled.Version),
 		logging.Int("routes", len(compiled.Routes)),
 	)
+	return nil
 }
 
 // GetConfig retrieves the current active configuration as a *config.Config
@@ -599,7 +630,9 @@ func (g *Gateway) Rollback(version string) error {
 
 	g.reloadMu.Lock()
 	defer g.reloadMu.Unlock()
-	g.applyConfig(target)
+	if err := g.applyConfig(target); err != nil {
+		return fmt.Errorf("apply rollback configuration: %w", err)
+	}
 	g.logger.Info("Configuration rolled back",
 		logging.String("version", version),
 	)
