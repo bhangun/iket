@@ -165,9 +165,7 @@ func (r *HealthRegistry) RecordSuccess(backendID string, policy HealthPolicy) (H
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.managed {
-		if _, ok := r.desired[id]; !ok {
-			return HealthState{}, fmt.Errorf("%w: %s", ErrBackendNotRegistered, id)
-		}
+		return HealthState{}, ErrBackendDefinitionRequired
 	}
 	entry := r.ensureEntryLocked(id, "")
 	if circuitFor(entry, now) == "open" {
