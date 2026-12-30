@@ -79,11 +79,11 @@ func (r *HealthRegistry) Reconcile(backends []Backend) error {
 			continue
 		}
 		if entry.endpoint == "" {
-			// An ID-only permit may have been issued before the first managed
-			// configuration was reconciled. Fence it when binding the endpoint.
-			entry.generation = r.nextGenerationLocked()
+			// The prior ID-only state cannot be proven to describe this endpoint.
+			// Reset it and fence any permit issued before the definition was bound.
+			r.states[id] = healthEntry{generation: r.nextGenerationLocked(), endpoint: endpoint}
+			continue
 		}
-		entry.endpoint = endpoint
 		if entry.generation == 0 {
 			entry.generation = r.nextGenerationLocked()
 		}
