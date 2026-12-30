@@ -190,6 +190,7 @@ func initContextCmd(rootCmd *cobra.Command) {
 				SkipVerify: addSkipVerify,
 				Strict:     addStrict,
 			}
+			var err error
 
 			if addCertDir != "" {
 				bundle, err := discoverCertBundle(addCertDir)
