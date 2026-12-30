@@ -120,8 +120,8 @@ remains independent: an open circuit still observes its cooldown and half-open
 recovery rules after probe recovery.
 
 The upstream plugin owns one scheduler per instance, with at most 16 concurrent
-probes, at most 4096 tracked probe identities, and at most 4096 circuit identities. Probe requests have their
-own timeout, share the plugin's HTTP transport, bypass data-plane concurrency
+probes, at most 4096 tracked probe identities, and at most 4096 circuit
+identities. Probe requests have their own timeout, share the plugin's HTTP transport, bypass data-plane concurrency
 admission, and are cancelled and joined during plugin shutdown. Reusing a
 backend ID across routes requires identical endpoint and active probe settings.
 Backend health and probe observations are process-local and are not persisted or
