@@ -41,9 +41,12 @@ func (r *HealthRegistry) acquirePermit(backendID, endpoint string, policy Health
 	}
 	endpoint = strings.TrimSpace(endpoint)
 	if requireEndpoint {
-		if _, err := normalizedBackendSet([]Backend{{ID: id, Endpoint: endpoint}}); err != nil {
+		normalizedID, normalizedEndpoint, err := normalizeBackendDefinition(Backend{ID: id, Endpoint: endpoint})
+		if err != nil {
 			return nil, HealthState{}, err
 		}
+		id = normalizedID
+		endpoint = normalizedEndpoint
 	}
 	now := r.clock.Now()
 	r.mu.Lock()
