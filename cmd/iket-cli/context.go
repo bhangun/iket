@@ -63,17 +63,14 @@ func initContextCmd(rootCmd *cobra.Command) {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
-			cfg, err := loadCLIConfig()
+			err := updateCLIConfig(func(cfg *CLIConfig) error {
+				if _, ok := cfg.Contexts[name]; !ok {
+					return fmt.Errorf("context %q not found", name)
+				}
+				cfg.CurrentContext = name
+				return nil
+			})
 			if err != nil {
-				return err
-			}
-
-			if _, ok := cfg.Contexts[name]; !ok {
-				return fmt.Errorf("context %q not found", name)
-			}
-
-			cfg.CurrentContext = name
-			if err := saveCLIConfig(cfg); err != nil {
 				return err
 			}
 
@@ -180,14 +177,10 @@ func initContextCmd(rootCmd *cobra.Command) {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
-			cfg, err := loadCLIConfig()
-			if err != nil {
-				return err
-			}
-
 			if addURL == "" {
 				return fmt.Errorf("server URL is required (use --url)")
 			}
+			var cfg *CLIConfig
 
 			if addCertDir != "" && (addCert != "" || addKey != "" || addCA != "") {
 				return fmt.Errorf("--cert-dir cannot be combined with --cert, --key, or --ca")
@@ -226,13 +219,14 @@ func initContextCmd(rootCmd *cobra.Command) {
 				}
 			}
 
-			cfg.Contexts[name] = ctx
-
-			if addActivate || len(cfg.Contexts) == 1 {
-				cfg.CurrentContext = name
-			}
-
-			if err := saveCLIConfig(cfg); err != nil {
+			if err := updateCLIConfig(func(current *CLIConfig) error {
+				current.Contexts[name] = ctx
+				if addActivate || len(current.Contexts) == 1 {
+					current.CurrentContext = name
+				}
+				cfg = current
+				return nil
+			}); err != nil {
 				return err
 			}
 
@@ -256,26 +250,20 @@ func initContextCmd(rootCmd *cobra.Command) {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
-			cfg, err := loadCLIConfig()
-			if err != nil {
-				return err
-			}
-
-			if _, ok := cfg.Contexts[name]; !ok {
-				return fmt.Errorf("context %q not found", name)
-			}
-
-			delete(cfg.Contexts, name)
-			if cfg.CurrentContext == name {
-				cfg.CurrentContext = ""
-				// Set to first available if any
-				for k := range cfg.Contexts {
-					cfg.CurrentContext = k
-					break
+			if err := updateCLIConfig(func(cfg *CLIConfig) error {
+				if _, ok := cfg.Contexts[name]; !ok {
+					return fmt.Errorf("context %q not found", name)
 				}
-			}
-
-			if err := saveCLIConfig(cfg); err != nil {
+				delete(cfg.Contexts, name)
+				if cfg.CurrentContext == name {
+					cfg.CurrentContext = ""
+					for k := range cfg.Contexts {
+						cfg.CurrentContext = k
+						break
+					}
+				}
+				return nil
+			}); err != nil {
 				return err
 			}
 
