@@ -180,7 +180,6 @@ func initContextCmd(rootCmd *cobra.Command) {
 			if addURL == "" {
 				return fmt.Errorf("server URL is required (use --url)")
 			}
-			var cfg *CLIConfig
 
 			if addCertDir != "" && (addCert != "" || addKey != "" || addCA != "") {
 				return fmt.Errorf("--cert-dir cannot be combined with --cert, --key, or --ca")
@@ -224,7 +223,6 @@ func initContextCmd(rootCmd *cobra.Command) {
 				if addActivate || len(current.Contexts) == 1 {
 					current.CurrentContext = name
 				}
-				cfg = current
 				return nil
 			}); err != nil {
 				return err
