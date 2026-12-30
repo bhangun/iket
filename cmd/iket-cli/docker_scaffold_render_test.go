@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -71,5 +72,53 @@ func TestRenderScaffoldRejectsInvalidAdminPasswordEncoding(t *testing.T) {
 	}
 	if _, err := renderHostScaffold(layout, options); err == nil {
 		t.Fatal("expected host rendering to reject invalid admin password")
+	}
+}
+
+
+func TestWriteRenderedScaffoldFilesUsesExpectedPermissions(t *testing.T) {
+	root := t.TempDir()
+	ordinaryPath := filepath.Join(root, "services.yaml")
+	secretPath := filepath.Join(root, "config.yaml")
+
+	files := []renderedScaffoldFile{
+		{path: ordinaryPath, content: []byte("services: []\n")},
+		{path: secretPath, content: []byte("admin: secret\n"), secret: true},
+	}
+	if err := writeRenderedScaffoldFiles(files); err != nil {
+		t.Fatalf("write rendered scaffold files: %v", err)
+	}
+
+	for _, test := range []struct {
+		path string
+		want os.FileMode
+	}{
+		{path: ordinaryPath, want: 0644},
+		{path: secretPath, want: 0600},
+	} {
+		info, err := os.Stat(test.path)
+		if err != nil {
+			t.Fatalf("stat %s: %v", test.path, err)
+		}
+		if got := info.Mode().Perm(); got != test.want {
+			t.Errorf("expected %s mode %04o, got %04o", test.path, test.want, got)
+		}
+	}
+}
+
+func TestWriteRenderedScaffoldFilesStopsAfterWriteFailure(t *testing.T) {
+	root := t.TempDir()
+	blockedPath := filepath.Join(root, "missing", "config.yaml")
+	laterPath := filepath.Join(root, "later.yaml")
+
+	err := writeRenderedScaffoldFiles([]renderedScaffoldFile{
+		{path: blockedPath, content: []byte("first")},
+		{path: laterPath, content: []byte("second")},
+	})
+	if err == nil {
+		t.Fatal("expected a write error for a path with a missing parent directory")
+	}
+	if _, statErr := os.Stat(laterPath); !os.IsNotExist(statErr) {
+		t.Fatalf("writer continued after the first error; later file stat error = %v", statErr)
 	}
 }
