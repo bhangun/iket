@@ -348,3 +348,12 @@ Use this when changing managed certificate import, enrollment, generation stagin
 - Apply directory mode `0700`; keep private key files at `0600`.
 - Test symlink redirection at each managed parent component and verify no writes escape the intended root.
 - Be explicit that path checks are not a complete defense against hostile concurrent filesystem replacement.
+
+
+### Managed certificate inventory and rollback path safety
+
+- Before cert-generations reads generation entries or cert-rollback activates a generation, validate every existing managed parent below the trusted home directory with Lstat.
+- Read-only inventory must not create directories or change permissions; a missing managed root is an empty inventory.
+- Do not contact the gateway or mutate context state when the managed root or generation path is unsafe.
+- Restrict staged-generation cleanup to a validated root and exact v-<32 lowercase hexadecimal characters> generation directory; reject symlinked entries.
+- Document that these checks do not eliminate hostile concurrent path-replacement races.

@@ -108,6 +108,12 @@ func listManagedCertificateGenerations(name string, cfg *CLIConfig, now time.Tim
 	if err != nil {
 		return nil, err
 	}
+	if err := validateManagedCertDirectory(baseDir); err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
 	entries, err := os.ReadDir(baseDir)
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -177,6 +183,9 @@ func rollbackManagedContextGeneration(cfg *CLIConfig, contextName, generationNam
 	baseDir, err := managedCertDirForContext(contextName)
 	if err != nil {
 		return err
+	}
+	if err := validateManagedCertDirectory(baseDir); err != nil {
+		return fmt.Errorf("managed certificate storage path is unsafe: %w", err)
 	}
 	generationDir := filepath.Join(baseDir, generationName)
 	info, err := os.Lstat(generationDir)

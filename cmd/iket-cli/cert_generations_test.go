@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -120,5 +121,66 @@ func TestRollbackManagedContextGenerationRejectsTraversalAndSymlink(t *testing.T
 	}
 	if err := rollbackManagedContextGeneration(cfg, "prod", "v-0123456789abcdef0123456789abcdef", func(Context) error { return nil }); err == nil {
 		t.Fatal("expected symlink generation directory to be rejected")
+	}
+}
+
+
+func TestManagedCertificateReadOperationsRejectSymlinkedParents(t *testing.T) {
+	for _, component := range []string{".iket", filepath.Join(".iket", "certs"), filepath.Join(".iket", "certs", "contexts")} {
+		t.Run(component, func(t *testing.T) {
+			home := t.TempDir()
+			outside := t.TempDir()
+			t.Setenv("HOME", home)
+			parts := strings.Split(component, string(os.PathSeparator))
+			parent := home
+			for _, part := range parts[:len(parts)-1] {
+				parent = filepath.Join(parent, part)
+				if err := os.Mkdir(parent, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(outside, filepath.Join(parent, parts[len(parts)-1])); err != nil {
+				t.Skipf("symlink unavailable: %v", err)
+			}
+			cfg := &CLIConfig{Contexts: map[string]Context{"prod": {ServerURL: "https://gateway.example"}}}
+			if _, err := listManagedCertificateGenerations("prod", cfg, time.Now()); err == nil {
+				t.Fatal("generation inventory must reject symlinked managed parents")
+			}
+			err := rollbackManagedContextGeneration(cfg, "prod", "v-0123456789abcdef0123456789abcdef", func(Context) error {
+				t.Fatal("gateway verification must not run for an unsafe managed root")
+				return nil
+			})
+			if err == nil {
+				t.Fatal("certificate rollback must reject symlinked managed parents")
+			}
+			entries, err := os.ReadDir(outside)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 0 {
+				t.Fatalf("read-only operations unexpectedly wrote outside the managed root: %v", entries)
+			}
+		})
+	}
+}
+
+func TestDiscardStagedManagedContextCertsDoesNotFollowSymlinkedRoot(t *testing.T) {
+	home := t.TempDir()
+	outside := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.Symlink(outside, filepath.Join(home, ".iket")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	generationDir := filepath.Join(outside, "certs", "contexts", "prod", "v-0123456789abcdef0123456789abcdef")
+	if err := os.MkdirAll(generationDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	certPath := filepath.Join(generationDir, "client.crt")
+	if err := os.WriteFile(certPath, []byte("test"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	discardStagedManagedContextCerts("prod", Context{CertFile: certPath})
+	if _, err := os.Stat(generationDir); err != nil {
+		t.Fatalf("cleanup must not follow a symlinked managed root: %v", err)
 	}
 }
