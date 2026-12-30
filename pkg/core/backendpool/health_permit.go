@@ -21,7 +21,8 @@ type HealthPermit struct {
 
 // AcquirePermit admits a request and returns an outcome token. A nil permit
 // means the circuit is open or its half-open concurrency limit is exhausted.
-// Prefer AcquirePermitForBackend when the endpoint definition is available.
+// This ID-only form is rejected after managed reconciliation; use
+// AcquirePermitForBackend for compiled route requests.
 func (r *HealthRegistry) AcquirePermit(backendID string, policy HealthPolicy) (*HealthPermit, HealthState, error) {
 	return r.acquirePermit(backendID, "", policy, false)
 }
@@ -39,8 +40,10 @@ func (r *HealthRegistry) acquirePermit(backendID, endpoint string, policy Health
 		return nil, HealthState{}, err
 	}
 	endpoint = strings.TrimSpace(endpoint)
-	if requireEndpoint && endpoint == "" {
-		return nil, HealthState{}, fmt.Errorf("%w: backend endpoint is required", ErrInvalidBackend)
+	if requireEndpoint {
+		if _, err := normalizedBackendSet([]Backend{{ID: id, Endpoint: endpoint}}); err != nil {
+			return nil, HealthState{}, err
+		}
 	}
 	now := r.clock.Now()
 	r.mu.Lock()
