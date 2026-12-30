@@ -42,9 +42,13 @@ func writeTestCAAndCRL(t *testing.T, revokedSerial *big.Int, nextUpdate time.Tim
 	if revokedSerial != nil {
 		entries = append(entries, x509.RevocationListEntry{SerialNumber: revokedSerial, RevocationTime: now.Add(-time.Minute)})
 	}
+	thisUpdate := now.Add(-time.Minute)
+	if !nextUpdate.After(thisUpdate) {
+		thisUpdate = nextUpdate.Add(-time.Hour)
+	}
 	crlTemplate := &x509.RevocationList{
 		Number: big.NewInt(1),
-		ThisUpdate: now.Add(-time.Minute),
+		ThisUpdate: thisUpdate,
 		NextUpdate: nextUpdate,
 		RevokedCertificateEntries: entries,
 	}
