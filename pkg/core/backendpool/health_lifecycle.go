@@ -12,6 +12,7 @@ const MaxTrackedBackendHealthStates = 4096
 var (
 	ErrBackendNotRegistered      = errors.New("backend is not in the active configuration")
 	ErrBackendDefinitionMismatch = errors.New("backend definition does not match the active configuration")
+	ErrBackendDefinitionRequired = errors.New("endpoint-aware backend definition is required after reconciliation")
 )
 
 func normalizedBackendSet(backends []Backend) (map[string]string, error) {
