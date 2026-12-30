@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 )
 
 // withCLIConfigLock serializes Iket CLI config read-modify-write transactions
@@ -57,4 +56,3 @@ func updateCLIConfig(update func(*CLIConfig) error) error {
 	})
 }
 
-var _ = filepath.Separator
