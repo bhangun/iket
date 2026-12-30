@@ -203,3 +203,97 @@ func TestProbeBackendDoesNotFollowRedirects(t *testing.T) {
 		t.Fatalf("health check followed redirect to another origin: %d requests", destinationCalls.Load())
 	}
 }
+
+
+func TestActiveHealthCheckerReconcileEvictsRemovedBackends(t *testing.T) {
+	checker := newActiveHealthChecker(func(context.Context, backendpool.Backend) error { return nil })
+	defer checker.Close()
+
+	first := testHealthCheckBackend()
+	if err := checker.Reconcile([]backendpool.Backend{first}); err != nil {
+		t.Fatalf("Reconcile initial backend: %v", err)
+	}
+	waitForProbeState(t, checker, true)
+	if got := len(checker.Snapshot()); got != 1 {
+		t.Fatalf("expected one registered backend, got %d", got)
+	}
+
+	if err := checker.Reconcile(nil); err != nil {
+		t.Fatalf("Reconcile empty configuration: %v", err)
+	}
+	if got := len(checker.Snapshot()); got != 0 {
+		t.Fatalf("removed backend remained registered: %d entries", got)
+	}
+	if err := checker.Register(first); err == nil {
+		t.Fatal("removed backend must not be lazily re-registered after managed reconciliation")
+	}
+}
+
+func TestActiveHealthCheckerReconcileFencesOldProbeGeneration(t *testing.T) {
+	oldStarted := make(chan struct{})
+	releaseOld := make(chan struct{})
+	newStarted := make(chan struct{})
+	checker := newActiveHealthChecker(func(ctx context.Context, backend backendpool.Backend) error {
+		if backend.Endpoint == "http://catalog.internal" {
+			close(oldStarted)
+			select {
+			case <-releaseOld:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		close(newStarted)
+		return nil
+	})
+	defer checker.Close()
+
+	oldBackend := testHealthCheckBackend()
+	if err := checker.Reconcile([]backendpool.Backend{oldBackend}); err != nil {
+		t.Fatalf("Reconcile old backend: %v", err)
+	}
+	select {
+	case <-oldStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("old generation probe did not start")
+	}
+
+	newBackend := testHealthCheckBackend()
+	newBackend.Endpoint = "http://catalog-rotated.internal"
+	if err := checker.Reconcile([]backendpool.Backend{newBackend}); err != nil {
+		t.Fatalf("Reconcile rotated backend: %v", err)
+	}
+	select {
+	case <-newStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("new generation probe did not start")
+	}
+	waitForProbeState(t, checker, true)
+
+	close(releaseOld)
+	time.Sleep(10 * time.Millisecond)
+	if !checker.Healthy(newBackend.ID) {
+		t.Fatal("stale old-generation success overwrote the new generation's health")
+	}
+	snapshot := checker.Snapshot()
+	if len(snapshot) != 1 || snapshot[0].LastSuccess.IsZero() {
+		t.Fatalf("unexpected reconciled snapshot: %#v", snapshot)
+	}
+}
+
+func TestActiveHealthCheckerReconcileRejectsInvalidSetWithoutMutation(t *testing.T) {
+	checker := newActiveHealthChecker(func(context.Context, backendpool.Backend) error { return nil })
+	defer checker.Close()
+	backend := testHealthCheckBackend()
+	if err := checker.Reconcile([]backendpool.Backend{backend}); err != nil {
+		t.Fatalf("Reconcile valid backend: %v", err)
+	}
+	invalid := testHealthCheckBackend()
+	invalid.HealthCheck.Timeout = invalid.HealthCheck.Interval
+	if err := checker.Reconcile([]backendpool.Backend{invalid}); err == nil {
+		t.Fatal("expected invalid desired set to be rejected")
+	}
+	if got := len(checker.Snapshot()); got != 1 {
+		t.Fatalf("invalid reconciliation mutated active registrations: %d entries", got)
+	}
+}
