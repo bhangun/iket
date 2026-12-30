@@ -32,11 +32,17 @@ func TestReconcileBackendHealthTracksCircuitStateWithoutProbeConfiguration(t *te
 	if err != nil || newPermit == nil {
 		t.Fatalf("acquire replacement permit: permit=%v err=%v", newPermit, err)
 	}
-	if _, err := newPermit.Success(); err != nil { t.Fatal(err) }
-	if _, err := oldPermit.Failure(); err != nil { t.Fatal(err) }
+	if _, err := newPermit.Success(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := oldPermit.Failure(); err != nil {
+		t.Fatal(err)
+	}
 
 	state, err := plugin.backendHealth.Snapshot(backend.ID)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	if state.Circuit != "closed" || state.ConsecutiveFailures != 0 {
 		t.Fatalf("late request completion changed replacement circuit: %#v", state)
 	}
