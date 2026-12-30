@@ -71,7 +71,10 @@ func (r *HealthRegistry) ensureEntryLocked(id, endpoint string) healthEntry {
 	} else if entry.generation == 0 {
 		entry.generation = r.nextGenerationLocked()
 	}
-	if endpoint != "" { entry.endpoint = endpoint }
+	if endpoint != "" && entry.endpoint == "" {
+		if exists { entry.generation = r.nextGenerationLocked() }
+		entry.endpoint = endpoint
+	}
 	r.states[id] = entry
 	return entry
 }
