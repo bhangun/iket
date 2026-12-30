@@ -85,6 +85,7 @@ func (r *HealthRegistry) ensureEntryLocked(id, endpoint string) healthEntry {
 		// Advance the generation to fence permits issued before that binding.
 		entry.generation = r.nextGenerationLocked()
 		entry.endpoint = endpoint
+		entry.inFlight = 0
 	}
 	r.states[id] = entry
 	return entry
