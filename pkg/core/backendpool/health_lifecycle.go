@@ -84,6 +84,7 @@ func (r *HealthRegistry) Reconcile(backends []Backend) error {
 			// Advance the generation to fence permits issued before that binding.
 			entry.generation = r.nextGenerationLocked()
 			entry.endpoint = endpoint
+			entry.inFlight = 0
 		}
 		if entry.generation == 0 {
 			entry.generation = r.nextGenerationLocked()
