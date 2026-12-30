@@ -75,7 +75,6 @@ func TestRenderScaffoldRejectsInvalidAdminPasswordEncoding(t *testing.T) {
 	}
 }
 
-
 func TestWriteRenderedScaffoldFilesUsesExpectedPermissions(t *testing.T) {
 	root := t.TempDir()
 	ordinaryPath := filepath.Join(root, "services.yaml")
@@ -103,6 +102,28 @@ func TestWriteRenderedScaffoldFilesUsesExpectedPermissions(t *testing.T) {
 		if got := info.Mode().Perm(); got != test.want {
 			t.Errorf("expected %s mode %04o, got %04o", test.path, test.want, got)
 		}
+	}
+}
+
+func TestWriteRenderedScaffoldFilesResetsOverwrittenOrdinaryFilePermissions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "services.yaml")
+	if err := os.WriteFile(path, []byte("old content"), 0600); err != nil {
+		t.Fatalf("create existing file: %v", err)
+	}
+
+	if err := writeRenderedScaffoldFiles([]renderedScaffoldFile{{
+		path: path,
+		content: []byte("services: []\n"),
+	}}); err != nil {
+		t.Fatalf("overwrite rendered scaffold file: %v", err)
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat overwritten file: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0644 {
+		t.Fatalf("expected overwritten ordinary file mode 0644, got %04o", got)
 	}
 }
 

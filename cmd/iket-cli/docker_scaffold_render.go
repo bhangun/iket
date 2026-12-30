@@ -83,6 +83,9 @@ func writeRenderedScaffoldFiles(files []renderedScaffoldFile) error {
 			err = writeScaffoldSecretFile(file.path, file.content)
 		} else {
 			err = os.WriteFile(file.path, file.content, 0644)
+			if err == nil {
+				err = os.Chmod(file.path, 0644)
+			}
 		}
 		if err != nil {
 			return err
