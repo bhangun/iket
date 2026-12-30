@@ -47,11 +47,14 @@ func (r *HealthRegistry) acquirePermit(backendID, endpoint string, policy Health
 	defer r.mu.Unlock()
 
 	if r.managed {
+		if !requireEndpoint {
+			return nil, HealthState{}, ErrBackendDefinitionRequired
+		}
 		desiredEndpoint, exists := r.desired[id]
 		if !exists {
 			return nil, HealthState{}, fmt.Errorf("%w: %s", ErrBackendNotRegistered, id)
 		}
-		if requireEndpoint && desiredEndpoint != endpoint {
+		if desiredEndpoint != endpoint {
 			return nil, HealthState{}, fmt.Errorf("%w: %s", ErrBackendDefinitionMismatch, id)
 		}
 	}
