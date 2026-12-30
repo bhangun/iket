@@ -328,3 +328,7 @@ security:
 ```
 
 The CA trust bundle is returned to enrolling clients so they receive the complete configured trust set, not just the active signing certificate. CA rotation remains an operator-managed rollout: Iket does not automatically distribute trust bundles, reissue existing identities, remove old roots, or reload files dynamically.
+
+### Strict JSON request bodies
+
+Certificate upload, enrollment-token creation, and enrollment redemption accept one JSON value per request body. Trailing JSON values or non-whitespace data are rejected, and the existing 64 KiB request-body limit remains in force. This prevents ambiguous payload interpretation between intermediaries and the application.
