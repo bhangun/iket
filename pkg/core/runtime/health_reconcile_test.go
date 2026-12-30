@@ -42,9 +42,10 @@ func TestGatewayReconcilesBackendHealthBeforeConfigurationPublication(t *testing
 		Endpoint: "https://catalog.internal",
 		HealthCheck: &backendpool.HealthCheckConfig{Path: "/readyz", Interval: 10 * time.Second, Timeout: 2 * time.Second},
 	}
+	nonProbedBackend := backendpool.Backend{ID: "catalog-secondary", Endpoint: "https://catalog-secondary.internal"}
 	compiled := &compiler.CompiledConfig{
 		Version: "v2",
-		Routes: []*compiler.CompiledRoute{{Backends: []backendpool.Backend{backend}}},
+		Routes: []*compiler.CompiledRoute{{Backends: []backendpool.Backend{backend, nonProbedBackend}}},
 	}
 	if err := gateway.applyConfig(compiled); err != nil {
 		t.Fatalf("apply config: %v", err)
@@ -52,8 +53,9 @@ func TestGatewayReconcilesBackendHealthBeforeConfigurationPublication(t *testing
 	if gateway.getCurrentConfig() != compiled {
 		t.Fatal("compiled configuration was not published")
 	}
-	if len(reconciler.calls) != 1 || len(reconciler.calls[0]) != 1 || reconciler.calls[0][0].ID != backend.ID {
-		t.Fatalf("unexpected reconciliation calls: %#v", reconciler.calls)
+	if len(reconciler.calls) != 1 || len(reconciler.calls[0]) != 2 ||
+		reconciler.calls[0][0].ID != backend.ID || reconciler.calls[0][1].ID != nonProbedBackend.ID {
+		t.Fatalf("runtime must reconcile all compiled backends, including those without probes: %#v", reconciler.calls)
 	}
 }
 
