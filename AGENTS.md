@@ -149,3 +149,12 @@ Avoid:
 - Restrict managed directories to mode `0700` and keep private key files at `0600`.
 - Test symlinks at each parent level (`.iket`, `certs`, and `contexts`) and verify no certificate files are written outside the managed root.
 - Document that path validation does not eliminate hostile concurrent path-replacement races; do not claim full directory-handle-relative filesystem safety.
+
+
+## Managed certificate read and rollback paths
+
+- Validate every existing path component below the trusted home directory before generation inventory or rollback; read-only commands must not create or chmod directories as a side effect.
+- Treat a missing managed root as an empty inventory, but reject symlinked or non-directory parents.
+- Do not invoke gateway verification or mutate saved context state until the managed root and selected generation files pass local path and identity validation.
+- Staged-generation cleanup must validate the managed root, require an exact generated directory name, and reject symlinked generation directories before removal.
+- Keep the documented boundary: path checks do not eliminate hostile concurrent path-replacement races.
