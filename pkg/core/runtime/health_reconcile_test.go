@@ -9,6 +9,7 @@ import (
 	"github.com/bhangun/iket/pkg/core/compiler"
 	"github.com/bhangun/iket/pkg/core/engine"
 	"github.com/bhangun/iket/pkg/plugin"
+	"github.com/bhangun/iket/pkg/logging"
 )
 
 type runtimeHealthReconciler struct {
@@ -35,7 +36,7 @@ func TestGatewayReconcilesBackendHealthBeforeConfigurationPublication(t *testing
 	if err := registry.Register(reconciler); err != nil {
 		t.Fatalf("register upstream reconciler: %v", err)
 	}
-	gateway := &Gateway{registry: registry}
+	gateway := &Gateway{registry: registry, logger: logging.NewLogger(false)}
 	backend := backendpool.Backend{
 		ID: "catalog-primary",
 		Endpoint: "https://catalog.internal",
