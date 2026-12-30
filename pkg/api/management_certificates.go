@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -37,7 +36,7 @@ func (api *ManagementAPI) uploadCertificate(w http.ResponseWriter, r *http.Reque
 		KeyPEM  string `json:"key_pem"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxEnrollmentRequestBytes)
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeSingleJSON(r.Body, &req); err != nil {
 		api.writeManagedError(w, managedError(coreerrors.CodeCertificateInvalidPayload, "Invalid certificate payload", err), http.StatusBadRequest)
 		return
 	}
