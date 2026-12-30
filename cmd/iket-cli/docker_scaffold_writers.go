@@ -2,39 +2,17 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 )
 
 func writeDockerScaffold(layout serverScaffoldLayout, options serverScaffoldOptions) error {
-	composeContent := fmt.Sprintf(prebuiltDockerComposeTemplate, options.imageName, options.httpPort, options.httpsPort, options.enrollmentPort, options.timezone)
-	quotedAdminPassword, err := quoteScaffoldYAMLString(options.adminPassword)
+	files, err := renderDockerScaffold(layout, options)
 	if err != nil {
-		return fmt.Errorf("encode admin password for YAML: %w", err)
-	}
-	configContent := fmt.Sprintf(prebuiltConfigTemplate, quotedAdminPassword)
-	envContent := fmt.Sprintf(prebuiltEnvTemplate, options.imageName, options.currentUID, options.currentGID, options.httpPort, options.httpsPort, options.enrollmentPort, options.databasePassword, options.timezone)
-	systemdContent := fmt.Sprintf(dockerSystemdTemplate, layout.rootDir)
-
-	if err := os.WriteFile(layout.composePath, []byte(composeContent), 0644); err != nil {
 		return err
 	}
-	if err := writeScaffoldSecretFile(layout.configPath, []byte(configContent)); err != nil {
+	if err := writeRenderedScaffoldFiles(files); err != nil {
 		return err
-	}
-	if err := os.WriteFile(layout.servicesPath, []byte(serviceConfigTemplate), 0644); err != nil {
-		return err
-	}
-	if options.withEnv {
-		if err := writeScaffoldSecretFile(layout.envPath, []byte(envContent)); err != nil {
-			return err
-		}
-	}
-	if options.withSystemd {
-		if err := os.WriteFile(layout.systemdPath, []byte(systemdContent), 0644); err != nil {
-			return err
-		}
 	}
 
 	fmt.Printf("Generated Docker server scaffold in %s\n", layout.rootDir)
@@ -68,39 +46,12 @@ func writeDockerScaffold(layout serverScaffoldLayout, options serverScaffoldOpti
 }
 
 func writeHostScaffold(layout serverScaffoldLayout, options serverScaffoldOptions) error {
-	quotedAdminPassword, err := quoteScaffoldYAMLString(options.adminPassword)
+	files, err := renderHostScaffold(layout, options)
 	if err != nil {
-		return fmt.Errorf("encode admin password for YAML: %w", err)
-	}
-	configContent := fmt.Sprintf(
-		hostConfigTemplate,
-		options.httpPort,
-		options.httpsPort,
-		options.httpsPort,
-		options.enrollmentPort,
-		filepath.Join(layout.certsDir, "server.crt"),
-		filepath.Join(layout.certsDir, "server.key"),
-		filepath.Join(layout.certsDir, "ca.crt"),
-		quotedAdminPassword,
-	)
-	envContent := fmt.Sprintf(hostEnvTemplate, layout.configPath, layout.servicesPath, options.httpPort, options.httpsPort, options.enrollmentPort, options.timezone)
-	systemdContent := fmt.Sprintf(hostSystemdTemplate, layout.rootDir, layout.envPath, "/usr/local/bin/iket-server", layout.configPath, layout.servicesPath)
-
-	if err := writeScaffoldSecretFile(layout.configPath, []byte(configContent)); err != nil {
 		return err
 	}
-	if err := os.WriteFile(layout.servicesPath, []byte(serviceConfigTemplate), 0644); err != nil {
+	if err := writeRenderedScaffoldFiles(files); err != nil {
 		return err
-	}
-	if options.withEnv {
-		if err := writeScaffoldSecretFile(layout.envPath, []byte(envContent)); err != nil {
-			return err
-		}
-	}
-	if options.withSystemd {
-		if err := os.WriteFile(layout.systemdPath, []byte(systemdContent), 0644); err != nil {
-			return err
-		}
 	}
 
 	fmt.Printf("Generated host server scaffold in %s\n", layout.rootDir)

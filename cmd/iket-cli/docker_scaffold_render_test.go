@@ -1,0 +1,75 @@
+package main
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestRenderDockerScaffoldIncludesOptionalFilesAndSecretMetadata(t *testing.T) {
+	layout := newServerScaffoldLayout(filepath.Join(t.TempDir(), "docker"), "iket-docker.service")
+	options := serverScaffoldOptions{
+		imageName: "iket:test",
+		adminPassword: "admin-secret",
+		databasePassword: "database-secret",
+		httpPort: "7100",
+		httpsPort: "8443",
+		enrollmentPort: "9443",
+		timezone: "UTC",
+		currentUID: "1000",
+		currentGID: "1000",
+		withEnv: true,
+		withSystemd: true,
+	}
+	files, err := renderDockerScaffold(layout, options)
+	if err != nil {
+		t.Fatalf("render Docker scaffold: %v", err)
+	}
+	if len(files) != 5 {
+		t.Fatalf("expected 5 rendered files, got %d", len(files))
+	}
+	if files[0].path != layout.composePath || files[1].path != layout.configPath || files[2].path != layout.servicesPath || files[3].path != layout.envPath || files[4].path != layout.systemdPath {
+		t.Fatalf("unexpected rendered file order or paths: %#v", files)
+	}
+	if !files[1].secret || !files[3].secret || files[0].secret || files[2].secret || files[4].secret {
+		t.Fatalf("unexpected secret-file metadata: %#v", files)
+	}
+	if !strings.Contains(string(files[0].content), "iket:test") || !strings.Contains(string(files[3].content), "database-secret") {
+		t.Fatal("rendered Docker files do not contain expected configured values")
+	}
+}
+
+func TestRenderHostScaffoldOmitsOptionalFilesWhenDisabled(t *testing.T) {
+	layout := newServerScaffoldLayout(filepath.Join(t.TempDir(), "host"), "iket-host.service")
+	options := serverScaffoldOptions{
+		adminPassword: "admin-secret",
+		httpPort: "7100",
+		httpsPort: "8443",
+		enrollmentPort: "9443",
+		timezone: "UTC",
+	}
+	files, err := renderHostScaffold(layout, options)
+	if err != nil {
+		t.Fatalf("render host scaffold: %v", err)
+	}
+	if len(files) != 2 {
+		t.Fatalf("expected only config and services files, got %d", len(files))
+	}
+	if files[0].path != layout.configPath || !files[0].secret || files[1].path != layout.servicesPath || files[1].secret {
+		t.Fatalf("unexpected host rendered files: %#v", files)
+	}
+	if !strings.Contains(string(files[0].content), filepath.Join(layout.certsDir, "server.crt")) {
+		t.Fatal("host config does not contain the resolved certificate path")
+	}
+}
+
+func TestRenderScaffoldRejectsInvalidAdminPasswordEncoding(t *testing.T) {
+	layout := newServerScaffoldLayout(t.TempDir(), "iket.service")
+	options := serverScaffoldOptions{adminPassword: "invalid\npassword"}
+	if _, err := renderDockerScaffold(layout, options); err == nil {
+		t.Fatal("expected Docker rendering to reject invalid admin password")
+	}
+	if _, err := renderHostScaffold(layout, options); err == nil {
+		t.Fatal("expected host rendering to reject invalid admin password")
+	}
+}
