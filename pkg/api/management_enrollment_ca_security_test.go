@@ -103,3 +103,92 @@ func TestLoadEnrollmentCARejectsSymlinkPrivateKey(t *testing.T) {
 		t.Fatal("expected symlink CA private key to be rejected")
 	}
 }
+
+
+func TestLoadEnrollmentCASelectsExplicitIssuerFromTrustBundle(t *testing.T) {
+	oldDir, newDir := t.TempDir(), t.TempDir()
+	oldKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldCertPath := writeEnrollmentCAFixture(t, oldDir, oldKey, oldKey)
+	newCertPath := writeEnrollmentCAFixture(t, newDir, newKey, newKey)
+
+	oldPEM, err := os.ReadFile(oldCertPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newPEM, err := os.ReadFile(newCertPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trustBundlePath := filepath.Join(t.TempDir(), "client-ca-bundle.pem")
+	if err := os.WriteFile(trustBundlePath, append(oldPEM, newPEM...), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	loadedKey, issuer, returnedTrust, err := loadEnrollmentCA(config.TLSConfig{
+		ClientCAFile:         trustBundlePath,
+		EnrollmentCAFile:     newCertPath,
+		EnrollmentCAKeyFile: filepath.Join(newDir, "ca.key"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loadedKey.N.Cmp(newKey.N) != 0 {
+		t.Fatal("selected issuer private key is not the explicitly configured CA key")
+	}
+	if issuer.Subject.CommonName != "Iket test CA" {
+		t.Fatalf("unexpected issuer subject: %s", issuer.Subject)
+	}
+	if string(returnedTrust) != string(append(oldPEM, newPEM...)) {
+		t.Fatal("enrollment response trust bundle does not preserve both trusted CAs")
+	}
+	info, err := os.Stat(filepath.Join(newDir, "ca.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0600 {
+		t.Fatalf("explicit enrollment CA key permissions = %04o, want 0600", got)
+	}
+}
+
+func TestLoadEnrollmentCARejectsIssuerOutsideTrustBundle(t *testing.T) {
+	trustDir, issuerDir := t.TempDir(), t.TempDir()
+	trustKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuerKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trustCertPath := writeEnrollmentCAFixture(t, trustDir, trustKey, trustKey)
+	issuerCertPath := writeEnrollmentCAFixture(t, issuerDir, issuerKey, issuerKey)
+	if _, _, _, err := loadEnrollmentCA(config.TLSConfig{
+		ClientCAFile:        trustCertPath,
+		EnrollmentCAFile:    issuerCertPath,
+		EnrollmentCAKeyFile: filepath.Join(issuerDir, "ca.key"),
+	}); err == nil {
+		t.Fatal("expected an issuer absent from the trust bundle to be rejected")
+	}
+}
+
+func TestLoadEnrollmentCARequiresExplicitCertificateAndKeyTogether(t *testing.T) {
+	dir := t.TempDir()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPath := writeEnrollmentCAFixture(t, dir, key, key)
+	if _, _, _, err := loadEnrollmentCA(config.TLSConfig{
+		ClientCAFile:     certPath,
+		EnrollmentCAFile: certPath,
+	}); err == nil {
+		t.Fatal("expected incomplete explicit issuer configuration to be rejected")
+	}
+}

@@ -12,6 +12,8 @@ type TLSConfig struct {
 	CertFile             string   `yaml:"certFile"`
 	KeyFile              string   `yaml:"keyFile"`
 	ClientCAFile         string   `yaml:"clientCAFile"`
+	EnrollmentCAFile     string   `yaml:"enrollmentCAFile,omitempty"`
+	EnrollmentCAKeyFile string   `yaml:"enrollmentCAKeyFile,omitempty"`
 	ClientCRLFile        string   `yaml:"clientCRLFile,omitempty"`
 	ClientAuthType       string   `yaml:"clientAuthType"` // NoClientCert, RequestClientCert, RequireAnyClientCert, VerifyClientCertIfGiven, RequireAndVerifyClientCert
 	MinVersion           string   `yaml:"minVersion"`

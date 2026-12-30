@@ -17,6 +17,9 @@ security:
     certFile: "/app/certs/server.crt"
     keyFile: "/app/certs/server.key"
     clientCAFile: "/app/certs/ca.crt"
+    # Optional explicit enrollment issuer (must also be in clientCAFile).
+    # enrollmentCAFile: "/app/certs/issuer.crt"
+    # enrollmentCAKeyFile: "/app/certs/issuer.key"
     # Optional PEM CRL; must be refreshed before nextUpdate.
     # clientCRLFile: "/app/certs/client.crl"
     clientAuthType: "RequireAndVerifyClientCert"
