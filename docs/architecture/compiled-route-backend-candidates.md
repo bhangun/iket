@@ -101,7 +101,10 @@ does not import upstream implementation types or create a plugin solely for
 reconciliation. Circuit membership includes backends without active probes; the
 probe checker independently filters to backends that configure `healthCheckPath`.
 Removed backends are evicted, freeing the bounded registry. Stale requests that
-attempt to register a backend removed by the active configuration are rejected.
+attempt to use a backend removed by the active configuration are rejected. Once
+a registry is managed by reconciliation, request admission and completion must
+use endpoint-aware backend permits; ID-only legacy health methods fail closed so
+an old route snapshot cannot update a replacement endpoint.
 Endpoint changes retire and reinitialize circuit state. Registry-wide monotonic
 generations fence late request permits across removal/re-addition and endpoint
 rotation. Probe-definition changes independently reset probe eligibility and use
