@@ -310,15 +310,13 @@ func issueManagedContextCertFromCA(name, caDir, commonName string) (Context, err
 }
 
 func saveContextEntry(name string, ctx Context, activate bool) error {
-	cfg, err := loadCLIConfig()
-	if err != nil {
-		return err
-	}
-	cfg.Contexts[name] = ctx
-	if activate || cfg.CurrentContext == "" || len(cfg.Contexts) == 1 {
-		cfg.CurrentContext = name
-	}
-	return saveCLIConfig(cfg)
+	return updateCLIConfig(func(cfg *CLIConfig) error {
+		cfg.Contexts[name] = ctx
+		if activate || cfg.CurrentContext == "" || len(cfg.Contexts) == 1 {
+			cfg.CurrentContext = name
+		}
+		return nil
+	})
 }
 
 func verifyCLIContext(ctx Context) error {

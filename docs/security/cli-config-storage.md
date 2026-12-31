@@ -25,6 +25,10 @@ The config directory is created with mode `0700` and its permissions are restric
 
 A process interruption before the final rename leaves the previous config file intact; an interruption after rename leaves the new complete file visible. A same-directory rename avoids exposing a partially written YAML document.
 
-This does not provide cross-process read/modify/write serialization or compare-and-swap. Two CLI processes that load the same version and then save independently can still overwrite each other's logical changes, even though each published file is complete. Avoid concurrent context mutations from separate CLI processes. A future revision/locking contract can address that separately.
+Context mutations use a persistent cli-config.yaml.lock advisory lock and perform the read, mutation, and atomic write while holding it. Unix-like systems use flock; Windows uses LockFileEx. The lock file is stored beside the config, restricted to 0600, and is intentionally retained so processes always coordinate on the same lock file.
+
+All CLI read/modify/write workflows must use updateCLIConfig or withCLIConfigLock. Do not hold the lock during network calls or other slow work; instead perform external verification first and revalidate the relevant state inside the transaction before committing. Direct calls to saveCLIConfig remain suitable for initialization/tests and code that already owns the lock, but they do not independently merge concurrent changes. External programs that edit the YAML file without honoring the lock are outside this coordination contract.
+
+The lock is advisory and protects cooperating Iket CLI processes. Filesystem path checks are path-based and do not eliminate hostile concurrent symlink replacement races. Network filesystems must provide reliable advisory locking for the guarantee to hold.
 
 Directory syncing depends on filesystem and operating-system support. Errors are returned rather than silently ignored.

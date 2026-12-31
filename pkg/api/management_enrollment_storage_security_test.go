@@ -2,8 +2,10 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -85,5 +87,98 @@ func TestEnrollmentTokenStoreRejectsSymlinkRecords(t *testing.T) {
 	}
 	if err := deleteEnrollmentTokenRecord("../../outside"); err == nil {
 		t.Fatal("expected delete to reject a path-like token ID")
+	}
+}
+
+func TestEnrollmentTokenQuotaLockSerializesConcurrentWriters(t *testing.T) {
+	withManagedCertificateTestDir(t)
+
+	const (
+		writers = 24
+		limit   = 3
+	)
+	var wg sync.WaitGroup
+	accepted := make(chan struct{}, writers)
+	errs := make(chan error, writers)
+	for i := 0; i < writers; i++ {
+		wg.Add(1)
+		go func(index int) {
+			defer wg.Done()
+			err := withEnrollmentTokenStoreLock(enrollmentTokensDir(), func() error {
+				records, err := listEnrollmentTokenRecords()
+				if err != nil {
+					return err
+				}
+				active := 0
+				for _, record := range records {
+					if isActiveEnrollmentToken(record, time.Now().UTC()) {
+						active++
+					}
+				}
+				if active >= limit {
+					return nil
+				}
+				record := enrollmentTokenRecord{
+					ID:        fmt.Sprintf("%012x", index+1),
+					Name:      "concurrent-test",
+					TokenHash: hashEnrollmentSecret("secret"),
+					CreatedAt: time.Now().UTC(),
+					ExpiresAt: time.Now().UTC().Add(time.Hour),
+				}
+				if err := saveEnrollmentTokenRecord(record); err != nil {
+					return err
+				}
+				accepted <- struct{}{}
+				return nil
+			})
+			if err != nil {
+				errs <- err
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Errorf("concurrent quota operation failed: %v", err)
+	}
+
+	records, err := listEnrollmentTokenRecords()
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := 0
+	for _, record := range records {
+		if isActiveEnrollmentToken(record, time.Now().UTC()) {
+			active++
+		}
+	}
+	if active != limit || len(accepted) != limit {
+		t.Fatalf("active records = %d and accepted writers = %d, want both %d", active, len(accepted), limit)
+	}
+}
+
+func TestEnrollmentTokenQuotaLockFailsClosedWhenHeld(t *testing.T) {
+	dir := t.TempDir()
+	if err := ensurePrivateSnapshotDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(dir, ".quota.lock")
+	if err := os.Mkdir(lockPath, 0700); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	operationCalled := false
+	err := withEnrollmentTokenStoreLock(dir, func() error {
+		operationCalled = true
+		return nil
+	})
+	if err == nil {
+		t.Fatal("expected held quota lock to fail closed")
+	}
+	if operationCalled {
+		t.Fatal("operation ran while another quota lock was held")
+	}
+	if time.Since(started) < enrollmentTokenQuotaLockWait {
+		t.Fatal("lock acquisition returned before the configured wait elapsed")
 	}
 }

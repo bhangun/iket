@@ -78,11 +78,23 @@ func renderHostScaffold(layout serverScaffoldLayout, options serverScaffoldOptio
 
 func writeRenderedScaffoldFiles(files []renderedScaffoldFile) error {
 	for _, file := range files {
-		var err error
+		// Never follow a destination symlink: --force must not redirect generated
+		// configuration or credentials outside the selected scaffold directory.
+		info, err := os.Lstat(file.path)
+		if err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to write scaffold file %s: destination is a symlink", file.path)
+		}
+		if err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("inspect scaffold file %s: %w", file.path, err)
+		}
+
 		if file.secret {
 			err = writeScaffoldSecretFile(file.path, file.content)
 		} else {
 			err = os.WriteFile(file.path, file.content, 0644)
+			if err == nil {
+				err = os.Chmod(file.path, 0644)
+			}
 		}
 		if err != nil {
 			return err

@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -66,7 +65,7 @@ func (api *ManagementAPI) createEnrollmentToken(w http.ResponseWriter, r *http.R
 		ClientCN  string `json:"client_cn"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxEnrollmentRequestBytes)
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeSingleJSON(r.Body, &req); err != nil {
 		api.writeManagedError(w, managedError(coreerrors.CodeEnrollmentTokenInvalidPayload, "Invalid enrollment token payload", err), http.StatusBadRequest)
 		return
 	}
@@ -90,23 +89,7 @@ func (api *ManagementAPI) createEnrollmentToken(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	existing, err := listEnrollmentTokenRecords()
-	if err != nil {
-		api.writeManagedError(w, managedConfigError("Failed to inspect enrollment tokens", err), http.StatusInternalServerError)
-		return
-	}
-	activeCount := 0
-	now := time.Now().UTC()
-	for _, record := range existing {
-		if isActiveEnrollmentToken(record, now) {
-			activeCount++
-		}
-	}
 	maxActive := tlsCfg.EffectiveEnrollmentMaxActive()
-	if activeCount >= maxActive {
-		api.writeManagedError(w, managedError(coreerrors.CodeEnrollmentTokenLimitReached, fmt.Sprintf("active enrollment token limit reached (%d)", maxActive), nil), http.StatusConflict)
-		return
-	}
 
 	caKey, caCert, caPEM, err := loadEnrollmentCA(tlsCfg)
 	if err != nil {
@@ -137,8 +120,31 @@ func (api *ManagementAPI) createEnrollmentToken(w http.ResponseWriter, r *http.R
 		EnrollURL: strings.TrimSpace(req.EnrollURL),
 		ClientCN:  req.ClientCN,
 	}
-	if err := saveEnrollmentTokenRecord(record); err != nil {
-		api.writeManagedError(w, managedConfigError("Failed to persist enrollment token", err), http.StatusInternalServerError)
+	activeCount := 0
+	quotaReached := false
+	err = withEnrollmentTokenStoreLock(enrollmentTokensDir(), func() error {
+		existing, listErr := listEnrollmentTokenRecords()
+		if listErr != nil {
+			return fmt.Errorf("inspect enrollment tokens: %w", listErr)
+		}
+		now := time.Now().UTC()
+		for _, existingRecord := range existing {
+			if isActiveEnrollmentToken(existingRecord, now) {
+				activeCount++
+			}
+		}
+		if activeCount >= maxActive {
+			quotaReached = true
+			return nil
+		}
+		return saveEnrollmentTokenRecord(record)
+	})
+	if err != nil {
+		api.writeManagedError(w, managedConfigError("Failed to persist enrollment token safely", err), http.StatusInternalServerError)
+		return
+	}
+	if quotaReached {
+		api.writeManagedError(w, managedError(coreerrors.CodeEnrollmentTokenLimitReached, fmt.Sprintf("active enrollment token limit reached (%d)", maxActive), nil), http.StatusConflict)
 		return
 	}
 
@@ -175,7 +181,7 @@ func (api *ManagementAPI) enrollClientCertificate(w http.ResponseWriter, r *http
 		ServerURL string `json:"server_url"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxEnrollmentRequestBytes)
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeSingleJSON(r.Body, &req); err != nil {
 		api.writeManagedError(w, managedError(coreerrors.CodeEnrollmentRequestInvalid, "Invalid enrollment request", err), http.StatusBadRequest)
 		return
 	}

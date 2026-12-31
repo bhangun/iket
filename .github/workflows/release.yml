@@ -29,7 +29,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.23.8'
+          go-version: '1.26.0'
 
       - name: Set version from tag
         id: get_version
@@ -46,13 +46,19 @@ jobs:
           # Set GOOS and GOARCH for cross-compilation
           GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} CGO_ENABLED=0 \
           go build -ldflags "-X 'github.com/bhangun/iket/pkg/app.Version=${VERSION}' -w -s" \
-            -o dist/iket-${{ matrix.goos }}-${{ matrix.goarch }}${EXT} ./cmd/iket/main.go
+            -o dist/iket-${{ matrix.goos }}-${{ matrix.goarch }}${EXT} ./cmd/iket-cli
+
+          GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} CGO_ENABLED=0 \
+          go build -ldflags "-X 'github.com/bhangun/iket/pkg/app.Version=${VERSION}' -w -s" \
+            -o dist/iket-server-${{ matrix.goos }}-${{ matrix.goarch }}${EXT} ./cmd/iket
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: iket-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: dist/iket-${{ matrix.goos }}-${{ matrix.goarch }}*
+          path: |
+            dist/iket-${{ matrix.goos }}-${{ matrix.goarch }}*
+            dist/iket-server-${{ matrix.goos }}-${{ matrix.goarch }}*
 
   create-release:
     name: Create GitHub Release
@@ -132,16 +138,16 @@ jobs:
           cat > Formula/iket.rb << EOF
     class Iket < Formula
       desc "Lightweight, extensible, pluggable API Gateway written in Go"
-      homepage "https://github.com/bhangun/iket"
+      homepage "https://github.com/andalus-ai/iket"
       url "$TAR_URL"
       sha256 "$TAR_SHA"
-      license "MIT"
+      license "Apache-2.0"
 
       depends_on "go" => :build
 
       def install
         ldflags = "-s -w -X github.com/bhangun/iket/pkg/app.Version=#{version}"
-        system "go", "build", *std_go_args(ldflags: ldflags), "./cmd/iket/main.go"
+        system "go", "build", *std_go_args(ldflags: ldflags), "./cmd/iket-cli"
       end
 
       test do
@@ -174,7 +180,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.23.8'
+          go-version: '1.26.0'
 
       - name: Setup NuGet
         uses: nuget/setup-nuget@v1
@@ -194,7 +200,7 @@ jobs:
           New-Item -ItemType Directory -Path "tools" -Force
           
           # Download the Windows binary
-          $downloadUrl = "https://github.com/bhangun/iket/releases/download/v$env:VERSION/iket-windows-amd64.exe"
+          $downloadUrl = "https://github.com/andalus-ai/iket/releases/download/v$env:VERSION/iket-windows-amd64.exe"
           Invoke-WebRequest -Uri $downloadUrl -OutFile "tools\iket.exe"
           
           # Calculate checksum
@@ -231,15 +237,15 @@ jobs:
         <authors>bhangun</authors>
         <description>Iket is a lightweight, extensible, pluggable API Gateway written in Go. It supports modern gateway features such as rate-limiting, JWT authentication, WebSockets, middleware chaining, hot-reloadable plugins, and more.</description>
         <summary>Iket API Gateway - Lightweight, extensible, pluggable API Gateway</summary>
-        <projectUrl>https://github.com/bhangun/iket</projectUrl>
+        <projectUrl>https://github.com/andalus-ai/iket</projectUrl>
         <tags>api gateway proxy golang cli</tags>
         <copyright>Copyright (c) 2025 bhangun</copyright>
         <requireLicenseAcceptance>false</requireLicenseAcceptance>
-        <licenseUrl>https://github.com/bhangun/iket/blob/main/LICENSE</licenseUrl>
-        <projectSourceUrl>https://github.com/bhangun/iket</projectSourceUrl>
-        <packageSourceUrl>https://github.com/bhangun/iket</packageSourceUrl>
-        <docsUrl>https://github.com/bhangun/iket/blob/main/README.md</docsUrl>
-        <bugTrackerUrl>https://github.com/bhangun/iket/issues</bugTrackerUrl>
+        <licenseUrl>https://github.com/andalus-ai/iket/blob/main/LICENSE</licenseUrl>
+        <projectSourceUrl>https://github.com/andalus-ai/iket</projectSourceUrl>
+        <packageSourceUrl>https://github.com/andalus-ai/iket</packageSourceUrl>
+        <docsUrl>https://github.com/andalus-ai/iket/blob/main/README.md</docsUrl>
+        <bugTrackerUrl>https://github.com/andalus-ai/iket/issues</bugTrackerUrl>
       </metadata>
       <files>
         <file src="tools\**" target="tools" />
@@ -291,7 +297,7 @@ jobs:
     # Default values
     INSTALL_DIR="/usr/local/bin"
     BINARY_NAME="iket"
-    REPO="bhangun/iket"
+    REPO="andalus-ai/iket"
     VERSION=""
     ARCH=$(uname -m)
     OS=$(uname -s | tr '[:upper:]' '[:lower:]')

@@ -201,7 +201,7 @@ func (g *Gateway) handleConfigChange(snapshot *provider.ConfigSnapshot) error {
 	return nil
 }
 
-// reconcileBackendHealth publishes the active compiled backend set to an
+// reconcileBackendHealth publishes the complete compiled backend set to an
 // already-created upstream plugin. It does not instantiate plugins as a
 // side-effect of configuration application.
 func (g *Gateway) reconcileBackendHealth(compiled *compiler.CompiledConfig) error {
@@ -215,9 +215,7 @@ func (g *Gateway) reconcileBackendHealth(compiled *compiler.CompiledConfig) erro
 	backends := make([]backendpool.Backend, 0)
 	for _, route := range compiled.Routes {
 		if route == nil { continue }
-		for _, backend := range route.Backends {
-			if backend.HealthCheck != nil { backends = append(backends, backend) }
-		}
+		backends = append(backends, route.Backends...)
 	}
 	return reconciler.ReconcileBackendHealth(backends)
 }
@@ -403,6 +401,9 @@ func (g *Gateway) handleRequest(w http.ResponseWriter, r *http.Request) {
 
 	// Use HTTP middleware to handle the request
 	middleware := NewHTTPMiddleware(g.engine, g.compiler, g.logger, g.telemetry)
+	if cfg := g.GetConfig(); cfg != nil {
+		middleware.SetTrustedProxyCIDRs(cfg.Security.TrustedProxyCIDRs)
+	}
 	if err := middleware.HandleRequest(w, r, route); err != nil {
 		g.logger.Error("Request handling failed",
 			err,
@@ -499,7 +500,7 @@ func (g *Gateway) accessLogMiddleware() func(http.Handler) http.Handler {
 				logging.String("request_id", requestID),
 				logging.String("method", r.Method),
 				logging.String("path", r.URL.Path),
-				logging.String("client_ip", GetClientIP(r)),
+				logging.String("client_ip", extractClientIP(r, g.trustedProxyCIDRs())),
 				logging.Int("status", wrapped.statusCode),
 				logging.Duration("duration", duration),
 			)

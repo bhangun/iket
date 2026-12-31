@@ -75,7 +75,6 @@ func TestRenderScaffoldRejectsInvalidAdminPasswordEncoding(t *testing.T) {
 	}
 }
 
-
 func TestWriteRenderedScaffoldFilesUsesExpectedPermissions(t *testing.T) {
 	root := t.TempDir()
 	ordinaryPath := filepath.Join(root, "services.yaml")
@@ -103,6 +102,70 @@ func TestWriteRenderedScaffoldFilesUsesExpectedPermissions(t *testing.T) {
 		if got := info.Mode().Perm(); got != test.want {
 			t.Errorf("expected %s mode %04o, got %04o", test.path, test.want, got)
 		}
+	}
+}
+
+func TestWriteRenderedScaffoldFilesResetsOverwrittenOrdinaryFilePermissions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "services.yaml")
+	if err := os.WriteFile(path, []byte("old content"), 0600); err != nil {
+		t.Fatalf("create existing file: %v", err)
+	}
+
+	if err := writeRenderedScaffoldFiles([]renderedScaffoldFile{{
+		path: path,
+		content: []byte("services: []\n"),
+	}}); err != nil {
+		t.Fatalf("overwrite rendered scaffold file: %v", err)
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat overwritten file: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0644 {
+		t.Fatalf("expected overwritten ordinary file mode 0644, got %04o", got)
+	}
+}
+
+
+func TestWriteRenderedScaffoldFilesRejectsSymlinkDestinations(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "outside.yaml")
+	link := filepath.Join(root, "services.yaml")
+	if err := os.WriteFile(target, []byte("keep me"), 0644); err != nil {
+		t.Fatalf("create symlink target: %v", err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatalf("create destination symlink: %v", err)
+	}
+
+	err := writeRenderedScaffoldFiles([]renderedScaffoldFile{{path: link, content: []byte("services: []\\n")}})
+	if err == nil || !strings.Contains(err.Error(), "destination is a symlink") {
+		t.Fatalf("expected symlink destination to be rejected, got %v", err)
+	}
+	content, readErr := os.ReadFile(target)
+	if readErr != nil {
+		t.Fatalf("read symlink target: %v", readErr)
+	}
+	if string(content) != "keep me" {
+		t.Fatalf("symlink target was modified: %q", content)
+	}
+}
+
+func TestWriteRenderedScaffoldFilesRejectsDanglingSymlinkDestinations(t *testing.T) {
+	root := t.TempDir()
+	link := filepath.Join(root, "config.yaml")
+	target := filepath.Join(root, "missing", "secret")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatalf("create dangling destination symlink: %v", err)
+	}
+
+	err := writeRenderedScaffoldFiles([]renderedScaffoldFile{{path: link, content: []byte("admin: secret\\n"), secret: true}})
+	if err == nil || !strings.Contains(err.Error(), "destination is a symlink") {
+		t.Fatalf("expected dangling symlink destination to be rejected, got %v", err)
+	}
+	if _, statErr := os.Stat(target); !os.IsNotExist(statErr) {
+		t.Fatalf("dangling symlink target unexpectedly created: %v", statErr)
 	}
 }
 

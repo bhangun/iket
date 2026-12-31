@@ -2,6 +2,7 @@ package config
 
 // SecurityConfig represents security configuration
 type SecurityConfig struct {
+	TrustedProxyCIDRs                                  []string                                                     `yaml:"trustedProxyCIDRs,omitempty" json:"trustedProxyCIDRs,omitempty"`
 	TLS                                                TLSConfig                                                    `yaml:"tls"`
 	EnableBasicAuth                                    bool                                                         `yaml:"enableBasicAuth"`
 	BasicAuthUsers                                     map[string]string                                            `yaml:"basicAuthUsers"`

@@ -21,11 +21,6 @@ func writeTestCAAndCRL(t *testing.T, revokedSerial *big.Int, nextUpdate time.Tim
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil { t.Fatal(err) }
 	now := time.Now().UTC()
-	thisUpdate := now.Add(-time.Minute)
-	if !nextUpdate.After(thisUpdate) {
-		// Keep the generated CRL structurally valid while making it expired.
-		thisUpdate = nextUpdate.Add(-time.Minute)
-	}
 	caTemplate := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
 		Subject: pkix.Name{CommonName: "Iket test CA"},
@@ -47,13 +42,9 @@ func writeTestCAAndCRL(t *testing.T, revokedSerial *big.Int, nextUpdate time.Tim
 	if revokedSerial != nil {
 		entries = append(entries, x509.RevocationListEntry{SerialNumber: revokedSerial, RevocationTime: now.Add(-time.Minute)})
 	}
-	thisUpdate := now.Add(-time.Minute)
-	if !nextUpdate.After(thisUpdate) {
-		thisUpdate = nextUpdate.Add(-time.Hour)
-	}
 	crlTemplate := &x509.RevocationList{
 		Number: big.NewInt(1),
-		ThisUpdate: thisUpdate,
+		ThisUpdate: now.Add(-time.Minute),
 		NextUpdate: nextUpdate,
 		RevokedCertificateEntries: entries,
 	}

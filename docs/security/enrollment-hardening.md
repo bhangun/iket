@@ -68,6 +68,21 @@ turning an uncertain issuance into a reusable credential.
 
 ## Storage and high availability
 
+Creating enrollment tokens is also quota-sensitive: the active-token count and
+new record write must be one serialized operation. Iket uses an atomic
+`.quota.lock` directory in the enrollment-token directory to coordinate token
+creators across processes. The lock is held only while listing active records
+and persisting the new record. If the lock cannot be acquired within five
+seconds, creation fails closed rather than bypassing the configured quota.
+
+The lock is deliberately never stolen based on age. If a process is terminated
+while holding it, an operator must first verify that no Iket process is still
+performing the protected operation, then remove the stale `.quota.lock`
+directory. Do not remove a lock merely because it is old. This coordination
+requires a filesystem that provides atomic directory creation for all
+participating processes; validate that property for the actual shared storage
+before using multiple replicas.
+
 Enrollment records are stored under Iket's configured enrollment-token
 directory with restrictive directory and file permissions. The one-time claim
 is durable across process restarts.
@@ -332,3 +347,21 @@ The CA trust bundle is returned to enrolling clients so they receive the complet
 ### Strict JSON request bodies
 
 Certificate upload, enrollment-token creation, and enrollment redemption accept one JSON value per request body. Trailing JSON values or non-whitespace data are rejected, and the existing 64 KiB request-body limit remains in force. This prevents ambiguous payload interpretation between intermediaries and the application.
+
+
+## Trusted proxy client-IP attribution
+
+By default, Iket attributes a request to the direct network peer and ignores forwarding headers. If Iket is deployed behind a reverse proxy, configure `security.trustedProxyCIDRs` with the exact proxy address ranges that can connect to the listener. Do not include general client networks or broad private ranges unless every address in those ranges is an administratively trusted proxy.
+
+Example:
+
+```yaml
+security:
+  trustedProxyCIDRs:
+    - "10.20.0.0/24"
+    - "2001:db8:1234::/48"
+```
+
+When the direct peer belongs to a configured trusted range, Iket parses `X-Forwarded-For` as an IP-only chain and walks it from right to left, skipping trusted proxy hops until it reaches the first untrusted address. That address is used for request attribution and logging in both the phase-based runtime and the modular gateway middleware. The same resolver is shared by both paths. `X-Real-IP`, RFC 7239 `Forwarded`, and vendor-specific client-IP headers are not used. If the direct peer is not trusted, the forwarding header is ignored entirely.
+
+Malformed chains and chains longer than 32 addresses fall back to the direct peer address. Invalid CIDRs prevent the configuration from validating. Configure the reverse proxy to overwrite or append `X-Forwarded-For` consistently, prevent direct client access to the Iket listener, and keep the trusted CIDR list limited to actual proxy egress addresses. Trusted proxy ranges are configuration, not automatic service discovery.
