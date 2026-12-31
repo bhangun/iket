@@ -28,9 +28,7 @@ type matchedRouteContext struct {
 	Vars  map[string]string
 }
 
-// getIP returns the address of the direct TCP peer. Forwarding headers are
-// untrusted unless a separately configured trusted-proxy policy validates the
-// peer and walks the forwarding chain; Iket currently has no such policy.
+// getIP returns the address of the direct TCP peer and never consults headers.
 func getIP(r *http.Request) string {
 	if r == nil {
 		return ""
@@ -43,6 +41,42 @@ func getIP(r *http.Request) string {
 		return ip.String()
 	}
 	return remoteAddr
+}
+
+// resolveClientIP trusts X-Forwarded-For only when the direct peer is trusted.
+// It walks the chain from right to left and returns the first untrusted hop.
+// Malformed chains fail closed to the direct peer address.
+func resolveClientIP(r *http.Request, trusted []*net.IPNet) string {
+	peer := getIP(r)
+	peerIP := net.ParseIP(peer)
+	if peerIP == nil || !isTrustedProxy(peerIP, trusted) {
+		return peer
+	}
+	values := r.Header.Values("X-Forwarded-For")
+	if len(values) == 0 { return peer }
+	var chain []string
+	for _, value := range values {
+		for _, part := range strings.Split(value, ",") {
+			part = strings.TrimSpace(part)
+			ip := net.ParseIP(part)
+			if ip == nil || len(chain) >= 32 { return peer }
+			chain = append(chain, ip.String())
+		}
+	}
+	if len(chain) == 0 { return peer }
+	current := peerIP
+	for i := len(chain)-1; i >= 0; i-- {
+		if !isTrustedProxy(current, trusted) { break }
+		current = net.ParseIP(chain[i])
+	}
+	return current.String()
+}
+
+func isTrustedProxy(ip net.IP, trusted []*net.IPNet) bool {
+	for _, network := range trusted {
+		if network.Contains(ip) { return true }
+	}
+	return false
 }
 
 func GetClientIP(r *http.Request) string {
