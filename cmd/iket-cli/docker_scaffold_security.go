@@ -51,17 +51,5 @@ func generateScaffoldSecret() (string, error) {
 }
 
 func writeScaffoldSecretFile(path string, content []byte) error {
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
-	if err != nil {
-		return err
-	}
-	if err := file.Chmod(0600); err != nil {
-		_ = file.Close()
-		return err
-	}
-	if _, err := file.Write(content); err != nil {
-		_ = file.Close()
-		return err
-	}
-	return file.Close()
+	return writeScaffoldFileAtomic(path, content, 0600)
 }
