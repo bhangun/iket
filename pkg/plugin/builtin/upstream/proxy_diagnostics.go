@@ -19,7 +19,7 @@ func (p *UpstreamProxyPlugin) Diagnostics() map[string]interface{} {
 	probeCounts := map[string]int{"unknown": 0, "healthy": 0, "unhealthy": 0, "in_flight": 0}
 	circuitCounts := map[string]int{"closed": 0, "open": 0, "half_open": 0}
 	p.mu.RLock()
-	checker, circuits := p.activeHealth, p.backendHealth
+	checker, circuits, outliers := p.activeHealth, p.backendHealth, p.backendOutliers
 	p.mu.RUnlock()
 	if checker != nil {
 		for _, probe := range checker.Snapshot() {
@@ -53,6 +53,21 @@ func (p *UpstreamProxyPlugin) Diagnostics() map[string]interface{} {
 			backendHealth = append(backendHealth, item)
 		}
 	}
+	outlierCounts := map[string]int{"observed": 0, "excluded": 0}
+	outlierSnapshots := make([]map[string]interface{}, 0)
+	if outliers != nil {
+		for _, snapshot := range outliers.Snapshot() {
+			outlierCounts["observed"]++
+			if snapshot.Excluded { outlierCounts["excluded"]++ }
+			outlierSnapshots = append(outlierSnapshots, map[string]interface{}{
+				"backend_id": snapshot.BackendID, "samples": snapshot.Samples,
+				"last_latency": snapshot.LastLatency, "average_latency": snapshot.AverageLatency,
+				"consecutive_slow_responses": snapshot.ConsecutiveSlowResponses,
+				"excluded": snapshot.Excluded, "excluded_until": snapshot.ExcludedUntil,
+			})
+		}
+	}
+	if outlierCounts["excluded"] > 0 { warnings = append(warnings, "upstream_backend_latency_outliers_excluded") }
 	if probeCounts["unhealthy"] > 0 { warnings = append(warnings, "upstream_backend_probe_failures_observed") }
 	if circuitCounts["open"] > 0 { warnings = append(warnings, "upstream_backend_circuits_open") }
 
@@ -67,7 +82,7 @@ func (p *UpstreamProxyPlugin) Diagnostics() map[string]interface{} {
 		"upstream_admission": admission,
 		"transport_observations": stats["transport_observations"],
 		"backend_health": map[string]interface{}{
-			"probe_counts": probeCounts, "circuit_counts": circuitCounts, "backends": backendHealth,
+			"probe_counts": probeCounts, "circuit_counts": circuitCounts, "outlier_counts": outlierCounts, "outliers": outlierSnapshots, "backends": backendHealth,
 		},
 	}
 }
