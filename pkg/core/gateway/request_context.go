@@ -28,33 +28,21 @@ type matchedRouteContext struct {
 	Vars  map[string]string
 }
 
+// getIP returns the address of the direct TCP peer. Forwarding headers are
+// untrusted unless a separately configured trusted-proxy policy validates the
+// peer and walks the forwarding chain; Iket currently has no such policy.
 func getIP(r *http.Request) string {
-	hdrs := []string{
-		"X-Forwarded-For",
-		"X-Real-Ip",
-		"Proxy-Client-IP",
-		"WL-Proxy-Client-IP",
+	if r == nil {
+		return ""
 	}
-
-	for _, h := range hdrs {
-		v := r.Header.Get(h)
-		if v == "" {
-			continue
-		}
-		parts := strings.Split(v, ",")
-		if len(parts) == 0 {
-			continue
-		}
-		ip := strings.TrimSpace(parts[0])
-		if ip != "" {
-			return ip
-		}
-	}
-
-	if host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr)); err == nil {
+	remoteAddr := strings.TrimSpace(r.RemoteAddr)
+	if host, _, err := net.SplitHostPort(remoteAddr); err == nil {
 		return host
 	}
-	return r.RemoteAddr
+	if ip := net.ParseIP(remoteAddr); ip != nil {
+		return ip.String()
+	}
+	return remoteAddr
 }
 
 func GetClientIP(r *http.Request) string {
