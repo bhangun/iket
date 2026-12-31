@@ -347,3 +347,21 @@ The CA trust bundle is returned to enrolling clients so they receive the complet
 ### Strict JSON request bodies
 
 Certificate upload, enrollment-token creation, and enrollment redemption accept one JSON value per request body. Trailing JSON values or non-whitespace data are rejected, and the existing 64 KiB request-body limit remains in force. This prevents ambiguous payload interpretation between intermediaries and the application.
+
+
+## Trusted proxy client-IP attribution
+
+By default, Iket attributes a request to the direct network peer and ignores forwarding headers. If Iket is deployed behind a reverse proxy, configure `security.trustedProxyCIDRs` with the exact proxy address ranges that can connect to the listener. Do not include general client networks or broad private ranges unless every address in those ranges is an administratively trusted proxy.
+
+Example:
+
+```yaml
+security:
+  trustedProxyCIDRs:
+    - "10.20.0.0/24"
+    - "2001:db8:1234::/48"
+```
+
+When the direct peer belongs to a configured trusted range, Iket parses `X-Forwarded-For` as an IP-only chain and walks it from right to left, skipping trusted proxy hops until it reaches the first untrusted address. That address is used for request attribution and logging. `X-Real-IP` and vendor-specific client-IP headers are not used. If the direct peer is not trusted, the forwarding header is ignored entirely.
+
+Malformed chains and chains longer than 32 addresses fall back to the direct peer address. Invalid CIDRs prevent the configuration from validating. Configure the reverse proxy to overwrite or append `X-Forwarded-For` consistently, prevent direct client access to the Iket listener, and keep the trusted CIDR list limited to actual proxy egress addresses. Trusted proxy ranges are configuration, not automatic service discovery.
