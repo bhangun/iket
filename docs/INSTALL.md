@@ -27,8 +27,10 @@ curl -fsSL https://raw.githubusercontent.com/andalus-ai/iket/main/scripts/instal
 ```
 
 Prebuilt release assets are published for:
-- `iket` client: Linux, macOS, and Windows
-- `iket-server`: Linux, macOS, and Windows
+- `iket` management CLI: Linux (amd64/arm64), macOS (amd64/arm64), and Windows (amd64).
+- `iket-server` gateway: Linux (amd64/arm64), macOS (amd64/arm64), and Windows (amd64).
+
+The shell installer currently supports Linux and macOS. Windows users should download the matching `.exe` assets from [GitHub Releases](https://github.com/andalus-ai/iket/releases). The installer downloads `SHA256SUMS` and verifies each selected binary before installation; it fails closed if the checksum file or matching entry is unavailable.
 
 This script automates everything for you:
 *   **Auto-Dependency Check**: Detects and installs only the tools needed for the selected mode.
