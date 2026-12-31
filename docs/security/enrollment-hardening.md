@@ -137,7 +137,9 @@ The enrollment listener should also be protected by an ingress or network
 edge rate limit, especially for invalid-token attempts. The current token
 claim is cross-process safe on a shared filesystem with atomic rename, but an
 in-process per-IP limiter would not be a reliable fleet-wide abuse control. Do
-not treat CORS as a rate limit or authentication mechanism.
+not treat CORS as a rate limit or authentication mechanism. See the
+[enrollment ingress rate-limiting guide](enrollment-ingress-rate-limiting.md)
+for an Nginx example and the required network-isolation boundaries.
 
 ## Audit events and secrets
 

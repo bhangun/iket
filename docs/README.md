@@ -18,6 +18,7 @@ This directory contains the source documentation maintained alongside the Iket i
 - [Management RBAC](security/management-rbac.md) — viewer, operator, and admin roles.
 - [Management route permissions](security/management-route-permissions.md) — explicit method/route policy declarations and startup validation.
 - [Certificate enrollment hardening](security/enrollment-hardening.md) — one-time enrollment tokens, storage, and multi-replica constraints.
+- [Enrollment ingress rate limiting](security/enrollment-ingress-rate-limiting.md) — reverse-proxy rate limits and network isolation for the separate enrollment listener.
 - [CORS for management](security/management-cors.md)
 - [Configuration revisions](security/configuration-revisions.md)
 - [Configuration reload governance](security/configuration-reload-governance.md)

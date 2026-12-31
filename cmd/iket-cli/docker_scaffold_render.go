@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 )
 
@@ -88,14 +87,11 @@ func writeRenderedScaffoldFiles(files []renderedScaffoldFile) error {
 			return fmt.Errorf("inspect scaffold file %s: %w", file.path, err)
 		}
 
+		mode := os.FileMode(0644)
 		if file.secret {
-			err = writeScaffoldSecretFile(file.path, file.content)
-		} else {
-			err = os.WriteFile(file.path, file.content, 0644)
-			if err == nil {
-				err = os.Chmod(file.path, 0644)
-			}
+			mode = 0600
 		}
+		err = writeScaffoldFileAtomic(file.path, file.content, mode)
 		if err != nil {
 			return err
 		}

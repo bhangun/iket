@@ -104,7 +104,7 @@ Certificate enrollment uses short-lived, single-use tokens created through the a
 
 For multiple replicas, all replicas handling the same enrollment token must use a shared persistent filesystem with atomic same-volume rename semantics. Independent local or ephemeral token directories do not provide fleet-wide single-use guarantees. If this storage contract cannot be met, keep enrollment on one active instance. Token revocation does not revoke certificates that have already been issued.
 
-See [Certificate enrollment security](security/enrollment-hardening.md).
+See [Certificate enrollment security](security/enrollment-hardening.md) and the [enrollment ingress rate-limiting guide](security/enrollment-ingress-rate-limiting.md) for reverse-proxy controls.
 
 ## Proposal queue digest notifications
 
