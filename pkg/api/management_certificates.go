@@ -188,27 +188,28 @@ func (api *ManagementAPI) enrollClientCertificate(w http.ResponseWriter, r *http
 
 	id, secret, err := parseEnrollmentToken(req.Token)
 	if err != nil {
-		api.writeManagedError(w, err, http.StatusBadRequest)
+		api.rejectEnrollmentToken(w, r, "", "malformed_token")
 		return
 	}
 	record, err := loadEnrollmentTokenRecord(id)
 	if err != nil {
-		api.writeManagedError(w, err, http.StatusNotFound)
+		if coreerrors.IsCode(err, coreerrors.CodeEnrollmentTokenNotFound) {
+			api.rejectEnrollmentToken(w, r, id, "not_found")
+		} else {
+			api.writeManagedError(w, managedConfigError("Failed to load enrollment token", err), http.StatusInternalServerError)
+		}
 		return
 	}
 	if !verifyEnrollmentTokenSecret(*record, secret) {
-		api.logEnrollmentRedemptionRejected(record.ID, "invalid_secret", r)
-		api.writeManagedError(w, managedError(coreerrors.CodeEnrollmentTokenInvalid, "Invalid enrollment token", nil), http.StatusUnauthorized)
+		api.rejectEnrollmentToken(w, r, record.ID, "invalid_secret")
 		return
 	}
 	if !record.UsedAt.IsZero() {
-		api.logEnrollmentRedemptionRejected(record.ID, "already_used", r)
-		api.writeManagedError(w, managedError(coreerrors.CodeEnrollmentTokenAlreadyUsed, "Enrollment token has already been used", nil), http.StatusConflict)
+		api.rejectEnrollmentToken(w, r, record.ID, "already_used")
 		return
 	}
 	if !time.Now().UTC().Before(record.ExpiresAt) {
-		api.logEnrollmentRedemptionRejected(record.ID, "expired", r)
-		api.writeManagedError(w, managedError(coreerrors.CodeEnrollmentTokenExpired, "Enrollment token has expired", nil), http.StatusUnauthorized)
+		api.rejectEnrollmentToken(w, r, record.ID, "expired")
 		return
 	}
 	if strings.TrimSpace(req.CSRPEM) == "" {
@@ -248,14 +249,11 @@ func (api *ManagementAPI) enrollClientCertificate(w http.ResponseWriter, r *http
 	if err := claimEnrollmentTokenAt(enrollmentTokensDir(), *record, secret, usedAt); err != nil {
 		switch {
 		case errors.Is(err, errEnrollmentTokenSecretInvalid):
-			api.logEnrollmentRedemptionRejected(record.ID, "invalid_secret", r)
-			api.writeManagedError(w, managedError(coreerrors.CodeEnrollmentTokenInvalid, "Invalid enrollment token", nil), http.StatusUnauthorized)
+			api.rejectEnrollmentToken(w, r, record.ID, "invalid_secret")
 		case errors.Is(err, errEnrollmentTokenExpired):
-			api.logEnrollmentRedemptionRejected(record.ID, "expired", r)
-			api.writeManagedError(w, managedError(coreerrors.CodeEnrollmentTokenExpired, "Enrollment token has expired", nil), http.StatusUnauthorized)
+			api.rejectEnrollmentToken(w, r, record.ID, "expired")
 		case errors.Is(err, errEnrollmentTokenAlreadyUsed):
-			api.logEnrollmentRedemptionRejected(record.ID, "already_used", r)
-			api.writeManagedError(w, managedError(coreerrors.CodeEnrollmentTokenAlreadyUsed, "Enrollment token has already been used", nil), http.StatusConflict)
+			api.rejectEnrollmentToken(w, r, record.ID, "already_used")
 		default:
 			api.writeManagedError(w, managedConfigError("Failed to claim enrollment token", err), http.StatusInternalServerError)
 		}
@@ -284,7 +282,27 @@ func (api *ManagementAPI) enrollClientCertificate(w http.ResponseWriter, r *http
 	})
 }
 
+func enrollmentTokenRejectedError() error {
+	return managedError(coreerrors.CodeEnrollmentTokenInvalid, "Invalid enrollment token", nil)
+}
+
+func (api *ManagementAPI) rejectEnrollmentToken(w http.ResponseWriter, r *http.Request, tokenID, reason string) {
+	api.logEnrollmentRedemptionRejected(tokenID, reason, r)
+	api.writeManagedError(w, enrollmentTokenRejectedError(), http.StatusUnauthorized)
+}
+
 func (api *ManagementAPI) logEnrollmentRedemptionRejected(tokenID, reason string, r *http.Request) {
+	if api.logger == nil {
+		return
+	}
+	if tokenID == "" {
+		api.logger.Info("Enrollment token redemption rejected",
+			logging.String("event", "enrollment_token_redemption_rejected"),
+			logging.String("reason", reason),
+			logging.String("client_ip", gateway.GetClientIP(r)),
+		)
+		return
+	}
 	api.logger.Info("Enrollment token redemption rejected",
 		logging.String("event", "enrollment_token_redemption_rejected"),
 		logging.String("token_id", tokenID),

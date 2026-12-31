@@ -220,7 +220,7 @@ The private key is sensitive input; send it only over the verified management TL
 
 Enrollment-token creation accepts JSON fields `name`, `ttl_minutes`, `server_url`, `enroll_url`, and `client_cn`. A non-positive `ttl_minutes` defaults to 15; values above 1440 are rejected. The creation response includes the one-time token secret and CA PEM. The list endpoint does not return the token secret. Treat the creation response as a secret and deliver it securely.
 
-Certificate enrollment redemption is a separate listener route, `POST /api/v1/enroll`, registered by `RegisterEnrollmentRoutes`; it is not part of the normal management router. It accepts JSON containing `token`, `name`, `csr_pem`, and optional `server_url`. The one-time token is consumed on successful redemption. Configure and expose this enrollment listener separately from the management listener.
+Certificate enrollment redemption is a separate listener route, `POST /api/v1/enroll`, registered by `RegisterEnrollmentRoutes`; it is not part of the normal management router. It accepts JSON containing `token`, `name`, `csr_pem`, and optional `server_url`. The one-time token is consumed on successful redemption. Malformed, unknown, incorrect, expired, revoked, and already-consumed tokens all return HTTP 401 with `ENROLLMENT_TOKEN_INVALID` and the same `Invalid enrollment token` message; detailed rejection reasons are retained only in server logs. Invalid CSR data remains a request-validation error after a valid token is verified. Configure and expose this enrollment listener separately from the management listener.
 
 ### Audit, backups, revisions, and proposals
 
