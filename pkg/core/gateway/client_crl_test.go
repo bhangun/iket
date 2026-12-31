@@ -44,7 +44,7 @@ func writeTestCAAndCRL(t *testing.T, revokedSerial *big.Int, nextUpdate time.Tim
 	}
 	crlTemplate := &x509.RevocationList{
 		Number: big.NewInt(1),
-		ThisUpdate: thisUpdate,
+		ThisUpdate: now.Add(-time.Minute),
 		NextUpdate: nextUpdate,
 		RevokedCertificateEntries: entries,
 	}
