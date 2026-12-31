@@ -222,6 +222,27 @@ download_file() {
     fi
 }
 
+verify_release_asset() {
+    local checksum_file="$1"
+    local asset_path="$2"
+    local asset_name
+    local expected
+    asset_name=$(basename "$asset_path")
+    expected=$(awk -v asset="$asset_name" '$2 == asset { print $1; exit }' "$checksum_file")
+    if [[ ! "$expected" =~ ^[[:xdigit:]]{64}$ ]]; then
+        print_error "No valid SHA-256 entry found for release asset: $asset_name"
+        return 1
+    fi
+    if command -v sha256sum >/dev/null 2>&1; then
+        (cd "$(dirname "$asset_path")" && printf '%s  %s\\n' "$expected" "$asset_name" | sha256sum --check --status)
+    elif command -v shasum >/dev/null 2>&1; then
+        (cd "$(dirname "$asset_path")" && printf '%s  %s\\n' "$expected" "$asset_name" | shasum -a 256 --check --status)
+    else
+        print_error "sha256sum or shasum is required to verify downloaded release assets."
+        return 1
+    fi
+}
+
 download_prebuilt_binaries() {
     print_step "Downloading Prebuilt Binaries"
 
@@ -231,11 +252,22 @@ download_prebuilt_binaries() {
     local server_asset="iket-server-${OS}-${ARCH}"
     local cli_path="$tmp_dir/$cli_asset"
     local server_path="$tmp_dir/$server_asset"
+    local checksum_file="$tmp_dir/SHA256SUMS"
+
+    print_info "Downloading release checksums..."
+    if ! download_file "${RELEASE_BASE_URL}/SHA256SUMS" "$checksum_file"; then
+        print_error "Failed to download release checksums; refusing to install unverified binaries."
+        exit 1
+    fi
 
     print_info "Downloading CLI binary (${cli_asset})..."
     if ! download_file "${RELEASE_BASE_URL}/${cli_asset}" "$cli_path"; then
         print_error "Failed to download ${cli_asset} from ${RELEASE_BASE_URL}."
         print_error "If you want to build locally instead, rerun the installer with --from-source."
+        exit 1
+    fi
+    if ! verify_release_asset "$checksum_file" "$cli_path"; then
+        print_error "CLI release asset checksum verification failed."
         exit 1
     fi
     chmod +x "$cli_path"
@@ -245,6 +277,10 @@ download_prebuilt_binaries() {
         if ! download_file "${RELEASE_BASE_URL}/${server_asset}" "$server_path"; then
             print_error "Failed to download ${server_asset} from ${RELEASE_BASE_URL}."
             print_error "If you want to build locally instead, rerun the installer with --from-source."
+            exit 1
+        fi
+        if ! verify_release_asset "$checksum_file" "$server_path"; then
+            print_error "Gateway release asset checksum verification failed."
             exit 1
         fi
         chmod +x "$server_path"
