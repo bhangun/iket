@@ -254,7 +254,7 @@ func (p *UpstreamProxyPlugin) acquireSelectedBackend(
 			continue
 		}
 		effectivePolicy := backendHealthPolicy(policy, backend.HealthPolicy)
-		permit, _, err := registry.AcquirePermit(backend.ID, effectivePolicy)
+		permit, _, err := registry.AcquirePermitForBackend(backend, effectivePolicy)
 		if err != nil {
 			for _, acquired := range permits { _, _ = acquired.Release() }
 			return backendpool.Backend{}, nil, fmt.Errorf("acquire health permit for backend %q: %w", backend.ID, err)

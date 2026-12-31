@@ -201,7 +201,7 @@ func (g *Gateway) handleConfigChange(snapshot *provider.ConfigSnapshot) error {
 	return nil
 }
 
-// reconcileBackendHealth publishes the active compiled backend set to an
+// reconcileBackendHealth publishes the complete compiled backend set to an
 // already-created upstream plugin. It does not instantiate plugins as a
 // side-effect of configuration application.
 func (g *Gateway) reconcileBackendHealth(compiled *compiler.CompiledConfig) error {
@@ -215,9 +215,7 @@ func (g *Gateway) reconcileBackendHealth(compiled *compiler.CompiledConfig) erro
 	backends := make([]backendpool.Backend, 0)
 	for _, route := range compiled.Routes {
 		if route == nil { continue }
-		for _, backend := range route.Backends {
-			if backend.HealthCheck != nil { backends = append(backends, backend) }
-		}
+		backends = append(backends, route.Backends...)
 	}
 	return reconciler.ReconcileBackendHealth(backends)
 }
