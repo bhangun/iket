@@ -169,6 +169,19 @@ func (m *HTTPMiddleware) SetTrustedProxyCIDRs(cidrs []string) {
 	m.trustedProxyCIDRs = append([]string(nil), cidrs...)
 }
 
+// trustedProxyCIDRs returns the active proxy trust configuration. It is read
+// from the current snapshot so configuration reloads take effect immediately.
+func (g *Gateway) trustedProxyCIDRs() []string {
+	if g == nil {
+		return nil
+	}
+	cfg := g.GetConfig()
+	if cfg == nil {
+		return nil
+	}
+	return append([]string(nil), cfg.Security.TrustedProxyCIDRs...)
+}
+
 // extractClientIP resolves the direct peer unless its address is in the
 // configured trusted proxy ranges. Other forwarding headers are ignored.
 func extractClientIP(r *http.Request, trustedProxyCIDRs []string) string {
