@@ -7,8 +7,13 @@
 Get up and running in seconds with our ultimate installer:
 
 **Full Gateway Setup:**
+
+The full installer requires an explicit bootstrap password. Generate a unique value and export it before running the installer; the installer rejects missing or weak values and writes the generated server configuration with private file permissions.
+
 ```bash
+export IKET_ADMIN_PASSWORD="$(openssl rand -base64 32)"
 curl -fsSL https://raw.githubusercontent.com/andalus-ai/iket/main/scripts/install.sh | bash
+unset IKET_ADMIN_PASSWORD
 ```
 
 **CLI Only (for remote administration):**
@@ -28,7 +33,7 @@ Prebuilt release assets are published for:
 This script automates everything for you:
 *   **Auto-Dependency Check**: Detects and installs only the tools needed for the selected mode.
 *   **Platform Detection**: Auto-detects Linux (Debian, Ubuntu, Fedora, RHEL, CentOS, Arch) or macOS.
-*   **Prebuilt by Default**: Downloads the latest released `iket-server` and `iket` binaries.
+*   **Prebuilt by Default**: Downloads the latest released `iket-server` and `iket` binaries from the canonical `andalus-ai/iket` repository and verifies their SHA-256 checksums.
 *   **Source Preparation**: Clones the latest code from GitHub only when `--from-source` is used.
 *   **Building**: Compiles `iket-server` and `iket` only in `--from-source` mode.
 *   **Installation**: Moves binaries to `/usr/local/bin`.
@@ -86,7 +91,7 @@ curl -fsSL https://raw.githubusercontent.com/andalus-ai/iket/main/scripts/instal
 If you prefer to install manually or don't have internet access on the target machine:
 
 ```bash
-# Prerequisites: Go 1.23+, Make, OpenSSL
+# Prerequisites: Go 1.26+, Make, OpenSSL
 git clone https://github.com/andalus-ai/iket.git
 cd iket
 
