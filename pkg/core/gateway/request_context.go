@@ -10,7 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bhangun/iket/pkg/config"\n\t"github.com/bhangun/iket/pkg/core/clientip"
+	"github.com/bhangun/iket/pkg/config"
+	"github.com/bhangun/iket/pkg/core/clientip"
 )
 
 type ctxKey string
