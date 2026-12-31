@@ -17,6 +17,7 @@ func (p *UpstreamProxyPlugin) ReconcileBackendHealth(backends []backendpool.Back
 	p.mu.RLock()
 	checker := p.activeHealth
 	circuits := p.backendHealth
+	outliers := p.backendOutliers
 	p.mu.RUnlock()
 
 	if circuits == nil {
@@ -25,10 +26,13 @@ func (p *UpstreamProxyPlugin) ReconcileBackendHealth(backends []backendpool.Back
 	if err := circuits.ValidateReconcile(backends); err != nil {
 		return err
 	}
+	if outliers == nil { return fmt.Errorf("backend outlier registry is not initialized") }
+	if err := outliers.ValidateReconcile(backends); err != nil { return err }
 	if checker != nil {
 		if err := checker.Reconcile(backends); err != nil {
 			return err
 		}
 	}
-	return circuits.Reconcile(backends)
+	if err := circuits.Reconcile(backends); err != nil { return err }
+	return outliers.Reconcile(backends)
 }

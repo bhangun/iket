@@ -32,6 +32,7 @@ This directory contains the source documentation maintained alongside the Iket i
 - [Management runtime contract](architecture/management-runtime-contract.md)
 - [Upstream admission](architecture/upstream-admission.md)
 - [Upstream retry contract](architecture/upstream-retry-contract.md)
+- [Upstream latency outlier detection](architecture/upstream-outlier-detection.md)
 - [Telemetry runtime contract](telemetry-runtime-contract.md)
 - [Numou identity machine-token integration](integrations/NUMOU-IDENTITY-MACHINE-TOKEN.md)
 

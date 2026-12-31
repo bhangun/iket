@@ -54,6 +54,8 @@ type UpstreamProxyPlugin struct {
 	// backend IDs keep circuit state independent from endpoint rotation.
 	backendSelector backendpool.Selector
 	backendHealth   *backendpool.HealthRegistry
+	backendOutliers *backendpool.OutlierRegistry
+	outlierPolicy backendpool.OutlierPolicy
 	activeHealth    *activeHealthChecker
 	healthPolicy    backendpool.HealthPolicy
 
@@ -90,6 +92,8 @@ func NewUpstreamProxyPlugin(logger *logging.Logger) *UpstreamProxyPlugin {
 		transportStats: &proxyTransportStats{},
 		backendSelector: &backendpool.WeightedRoundRobinSelector{},
 		backendHealth:   backendpool.NewHealthRegistry(nil),
+		backendOutliers: backendpool.NewOutlierRegistry(nil),
+		outlierPolicy: backendpool.OutlierPolicy{ConsecutiveSlowResponses: 3, Cooldown: 30 * time.Second},
 		healthPolicy: backendpool.HealthPolicy{
 			FailureThreshold: 3, Cooldown: 15 * time.Second,
 			HalfOpenMaxRequests: 1, RecoverySuccessThreshold: 2,
@@ -215,6 +219,18 @@ func (p *UpstreamProxyPlugin) Initialize(config map[string]interface{}) error {
 	backendRecoveryThreshold, err := configuredPoolLimit(config, "backend_health_recovery_success_threshold", p.healthPolicy.RecoverySuccessThreshold, 1, 1000)
 	if err != nil { return err }
 	backendCooldown := p.healthPolicy.Cooldown
+	outlierThreshold := p.outlierPolicy.LatencyThreshold
+	if value, ok := config["outlier_latency_threshold"]; ok {
+		outlierThreshold, err = parseProxyDuration(value, true)
+		if err != nil { return fmt.Errorf("invalid upstream proxy outlier_latency_threshold: %w", err) }
+	}
+	outlierConsecutive, err := configuredPoolLimit(config, "outlier_consecutive_slow_responses", p.outlierPolicy.ConsecutiveSlowResponses, 1, 1000)
+	if err != nil { return err }
+	outlierCooldown := p.outlierPolicy.Cooldown
+	if value, ok := config["outlier_cooldown"]; ok {
+		outlierCooldown, err = parseProxyDuration(value, false)
+		if err != nil || outlierCooldown <= 0 { return fmt.Errorf("invalid upstream proxy outlier_cooldown: must be a positive duration") }
+	}
 	if value, ok := config["backend_health_cooldown"]; ok {
 		backendCooldown, err = parseProxyDuration(value, false)
 		if err != nil || backendCooldown <= 0 {
@@ -228,6 +244,7 @@ func (p *UpstreamProxyPlugin) Initialize(config map[string]interface{}) error {
 			return fmt.Errorf("invalid upstream proxy idle_conn_timeout: %w", err)
 		}
 	}
+	p.outlierPolicy = backendpool.OutlierPolicy{LatencyThreshold: outlierThreshold, ConsecutiveSlowResponses: outlierConsecutive, Cooldown: outlierCooldown}
 	p.healthPolicy = backendpool.HealthPolicy{
 		FailureThreshold: backendFailureThreshold,
 		Cooldown: backendCooldown,
@@ -265,6 +282,9 @@ func (p *UpstreamProxyPlugin) Initialize(config map[string]interface{}) error {
 		logging.Duration("connect_timeout", p.connectTimeout),
 		logging.Duration("tls_handshake_timeout", p.tlsHandshakeTimeout),
 		logging.Duration("response_header_timeout", p.responseHeaderTimeout),
+		logging.Duration("outlier_latency_threshold", p.outlierPolicy.LatencyThreshold),
+		logging.Int("outlier_consecutive_slow_responses", p.outlierPolicy.ConsecutiveSlowResponses),
+		logging.Duration("outlier_cooldown", p.outlierPolicy.Cooldown),
 	)
 
 	return nil
@@ -627,6 +647,9 @@ func (p *UpstreamProxyPlugin) GetStats() map[string]interface{} {
 		"backend_health_cooldown": p.healthPolicy.Cooldown.String(),
 		"backend_health_half_open_max_requests": p.healthPolicy.HalfOpenMaxRequests,
 		"backend_health_recovery_success_threshold": p.healthPolicy.RecoverySuccessThreshold,
+		"outlier_latency_threshold": p.outlierPolicy.LatencyThreshold.String(),
+		"outlier_consecutive_slow_responses": p.outlierPolicy.ConsecutiveSlowResponses,
+		"outlier_cooldown": p.outlierPolicy.Cooldown.String(),
 		"request_timeout":         p.requestTimeout.String(),
 		"connect_timeout":         p.connectTimeout.String(),
 		"tls_handshake_timeout":   p.tlsHandshakeTimeout.String(),
