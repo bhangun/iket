@@ -26,7 +26,7 @@ func (api *ManagementAPI) approveProposalRecord(record *configProposalRecord, re
 	record.ReviewedBy = reviewer
 	record.ReviewNote = reviewNote
 	record.Status = proposalStatusAfterApproval(api.gateway.GetConfig(), record)
-	if err := saveConfigProposalRecord(record); err != nil {
+	if err := api.saveConfigProposalRecord(record); err != nil {
 		return nil, http.StatusInternalServerError, managedProposalConflict("Failed to approve proposal", err)
 	}
 	result := map[string]interface{}{

@@ -34,7 +34,10 @@ A full installation requires a unique bootstrap password of at least 16 characte
 For a local host installation, start the server and follow the CLI setup flow:
 
 ```bash
+curl -fsSL https://raw.githubusercontent.com/bhangun/iket/main/scripts/install.sh | bash
+iket update status
 iket server run
+iket migrate
 iket setup
 iket gateway status
 ```
@@ -47,6 +50,17 @@ cd ./iket-deployment
 docker compose up -d
 iket server doctor --mode docker --output .
 ```
+
+- [Documentation home](https://iket-gateway.github.io/docs/)
+- [Installation Guide](https://iket-gateway.github.io/docs/install/)
+- [CLI Command Reference](https://iket-gateway.github.io/docs/cli-commands/)
+- [API Key Management](https://iket-gateway.github.io/docs/api-key-management/)
+- [Plugin Quickstart](https://iket-gateway.github.io/docs/plugin-quickstart/)
+- [Config Storage](https://iket-gateway.github.io/docs/config-storage/)
+- [Identity Federation & Advanced Auth Roadmap](https://iket-gateway.github.io/docs/identity-federation/)
+- [Editions & Capabilities](https://iket-gateway.github.io/docs/editions/)
+- [API Reference](https://iket-gateway.github.io/docs/api-specification/)
+- [Contributing to Iket](https://iket-gateway.github.io/docs/contributing/)
 
 Before exposing management access, configure strong credentials and verified client certificates. Generated bootstrap configuration uses environment-variable references; see [Secure bootstrap](docs/security/secure-bootstrap.md). Do not use example credentials in production.
 

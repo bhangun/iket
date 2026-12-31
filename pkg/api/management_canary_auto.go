@@ -78,7 +78,7 @@ func (api *ManagementAPI) autoNotifyGatewayPolicyAlerts() {
 }
 
 func (api *ManagementAPI) reconcileAutoCanaries(now time.Time) {
-	proposals, err := listConfigProposals()
+	proposals, err := api.listConfigProposals()
 	if err != nil {
 		return
 	}
@@ -87,7 +87,7 @@ func (api *ManagementAPI) reconcileAutoCanaries(now time.Time) {
 		if strings.TrimSpace(id) == "" {
 			continue
 		}
-		record, err := loadConfigProposal(id)
+		record, err := api.loadConfigProposal(id)
 		if err != nil || record == nil {
 			continue
 		}

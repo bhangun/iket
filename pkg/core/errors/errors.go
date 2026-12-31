@@ -51,6 +51,8 @@ const (
 	CodeValidationFailed              = "VALIDATION_FAILED"
 	CodeValidationError               = "VALIDATION_ERROR"
 	CodeRequiredFieldMissing          = "REQUIRED_FIELD_MISSING"
+	CodeRequestBodyTooLarge           = "REQUEST_BODY_TOO_LARGE"
+	CodeUnsupportedMediaType          = "UNSUPPORTED_MEDIA_TYPE"
 	CodeAuthenticationRequired        = "AUTHENTICATION_REQUIRED"
 	CodeUnauthorized                  = "UNAUTHORIZED"
 	CodePermissionDenied              = "PERMISSION_DENIED"
@@ -113,6 +115,8 @@ var descriptors = map[string]Descriptor{
 	CodeValidationFailed:              {Code: CodeValidationFailed, DefaultMessage: "Validation failed", HTTPStatus: http.StatusBadRequest},
 	CodeValidationError:               {Code: CodeValidationError, DefaultMessage: "Validation error", HTTPStatus: http.StatusBadRequest},
 	CodeRequiredFieldMissing:          {Code: CodeRequiredFieldMissing, DefaultMessage: "Required field is missing", HTTPStatus: http.StatusBadRequest},
+	CodeRequestBodyTooLarge:           {Code: CodeRequestBodyTooLarge, DefaultMessage: "Request body too large", HTTPStatus: http.StatusRequestEntityTooLarge},
+	CodeUnsupportedMediaType:          {Code: CodeUnsupportedMediaType, DefaultMessage: "Unsupported media type", HTTPStatus: http.StatusUnsupportedMediaType},
 	CodeAuthenticationRequired:        {Code: CodeAuthenticationRequired, DefaultMessage: "Authentication required", HTTPStatus: http.StatusUnauthorized},
 	CodeUnauthorized:                  {Code: CodeUnauthorized, DefaultMessage: "Authentication required", HTTPStatus: http.StatusUnauthorized},
 	CodePermissionDenied:              {Code: CodePermissionDenied, DefaultMessage: "Permission denied", HTTPStatus: http.StatusForbidden},
@@ -369,6 +373,10 @@ func fallbackCodeForStatus(statusCode int) string {
 		return CodePermissionDenied
 	case http.StatusBadRequest:
 		return CodeValidationError
+	case http.StatusRequestEntityTooLarge:
+		return CodeRequestBodyTooLarge
+	case http.StatusUnsupportedMediaType:
+		return CodeUnsupportedMediaType
 	case http.StatusNotFound:
 		return CodeConfigNotFound
 	case http.StatusConflict:

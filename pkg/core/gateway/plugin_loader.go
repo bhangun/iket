@@ -7,6 +7,7 @@ import (
 	"github.com/bhangun/iket/pkg/logging"
 	"github.com/bhangun/iket/pkg/core/engine"
 	_ "github.com/bhangun/iket/pkg/plugin/apikey"
+	_ "github.com/bhangun/iket/pkg/plugin/geoipmmdb"
 	_ "github.com/bhangun/iket/pkg/plugin/jwt"
 
 	pluginlib "plugin"

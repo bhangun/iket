@@ -1,7 +1,7 @@
 # Iket Gateway - Improved Makefile
 # Provides comprehensive build, test, and development targets
 
-.PHONY: help build build-basic build-prod test test-coverage clean lint format docker-build docker-run docker-stop dev setup
+.PHONY: help build build-basic build-prod test test-coverage clean lint format openapi-contract-check docker-build docker-run docker-stop dev setup
 
 # Default target
 help: ## Show this help message
@@ -18,8 +18,8 @@ build: ## Build the main gateway binary
 	@echo "Build complete: bin/iket-server"
 
 build-cli: ## Build the CLI binary
-	@echo "Building Iket CLI..."
-	go build -o bin/iket ./cmd/iket-cli/*.go
+	@echo "Building iket management binary..."
+	go build -ldflags "-X 'github.com/bhangun/iket/pkg/app.Version=$(VERSION)'" -o bin/iket ./cmd/iket-cli/*.go
 	@echo "Build complete: bin/iket"
 
 build-basic: ## Build with basic tags (no storage dependencies)
@@ -79,6 +79,9 @@ format: ## Format code
 vet: ## Run go vet
 	@echo "Running go vet..."
 	go vet ./...
+
+openapi-contract-check: ## Check management OpenAPI lint and route drift against the website checkout
+	@bash scripts/check-management-openapi-contract.sh
 
 # Docker targets
 docker-build: ## Build Docker image

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/bhangun/iket/pkg/config"
+	"github.com/bhangun/iket/pkg/core/authcontext"
 	"github.com/bhangun/iket/pkg/logging"
 )
 
@@ -60,6 +61,260 @@ func TestApplyUpstreamHeadersInjectsRealmAndRouteHeaders(t *testing.T) {
 	}
 	if got := headers.Get("X-Forwarded-Host"); got != "gateway.example" {
 		t.Fatalf("expected forwarded host gateway.example, got %q", got)
+	}
+}
+
+func TestApplyUpstreamHeadersProjectsIdentityContext(t *testing.T) {
+	req := httptest.NewRequest("GET", "http://gateway.local/orders", nil)
+	req = req.WithContext(authcontext.WithPrincipal(req.Context(), authcontext.Principal{
+		Source:   "jwt",
+		Subject:  "subject-a",
+		ClientID: "client-a",
+		Issuer:   "issuer-a",
+		Roles:    []string{"admin", "reader"},
+		Groups:   []string{"ops"},
+		Scopes:   []string{"orders.read", "orders.write"},
+		Custom: map[string]string{
+			"tenant": "tenant-a",
+			"region": "ap-southeast-1",
+		},
+	}))
+
+	headers := make(http.Header)
+	route := config.RouterConfig{
+		IdentityProjection: &config.IdentityProjectionConfig{
+			SubjectHeader:    "X-Iket-Subject",
+			TenantHeader:     "X-Iket-Tenant",
+			RolesHeader:      "X-Iket-Roles",
+			ScopesHeader:     "X-Iket-Scopes",
+			ClientIDHeader:   "X-Iket-Client-ID",
+			IssuerHeader:     "X-Iket-Issuer",
+			AuthMethodHeader: "X-Iket-Auth-Method",
+			AttributeHeaders: map[string]string{
+				"region": "X-Iket-Region",
+			},
+			JoinWith: "|",
+		},
+	}
+
+	applyUpstreamHeaders(req, headers, route, nil)
+
+	if got := headers.Get("X-Iket-Subject"); got != "subject-a" {
+		t.Fatalf("expected projected subject, got %q", got)
+	}
+	if got := headers.Get("X-Iket-Tenant"); got != "tenant-a" {
+		t.Fatalf("expected projected tenant, got %q", got)
+	}
+	if got := headers.Get("X-Iket-Roles"); got != "admin|reader" {
+		t.Fatalf("expected projected roles, got %q", got)
+	}
+	if got := headers.Get("X-Iket-Scopes"); got != "orders.read|orders.write" {
+		t.Fatalf("expected projected scopes, got %q", got)
+	}
+	if got := headers.Get("X-Iket-Client-ID"); got != "client-a" {
+		t.Fatalf("expected projected client id, got %q", got)
+	}
+	if got := headers.Get("X-Iket-Issuer"); got != "issuer-a" {
+		t.Fatalf("expected projected issuer, got %q", got)
+	}
+	if got := headers.Get("X-Iket-Auth-Method"); got != "jwt" {
+		t.Fatalf("expected projected auth method, got %q", got)
+	}
+	if got := headers.Get("X-Iket-Region"); got != "ap-southeast-1" {
+		t.Fatalf("expected projected attribute, got %q", got)
+	}
+}
+
+func TestIdentityProjectionFlowsToUpstream(t *testing.T) {
+	var seenSubject string
+	var seenTenant string
+	var seenScopes string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenSubject = r.Header.Get("X-Iket-Subject")
+		seenTenant = r.Header.Get("X-Iket-Tenant")
+		seenScopes = r.Header.Get("X-Iket-Scopes")
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer upstream.Close()
+
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Services: []config.ServiceConfig{{
+			Version: 1,
+			Services: []config.Service{{
+				Name: "orders",
+				Host: upstream.URL,
+				Routes: []config.RouterConfig{{
+					Path:        "/orders",
+					Methods:     []string{"GET"},
+					RequireAuth: true,
+					IdentityProjection: &config.IdentityProjectionConfig{
+						SubjectHeader: "X-Iket-Subject",
+						TenantHeader:  "X-Iket-Tenant",
+						ScopesHeader:  "X-Iket-Scopes",
+					},
+					Backends: []config.Backend{
+						{URLPattern: "/"},
+					},
+				}},
+			}},
+		}},
+	}
+	gw, err := NewGateway(Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	if err := gw.Initialize(); err != nil {
+		t.Fatalf("failed to initialize gateway: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "http://gateway.local/orders", nil)
+	req = req.WithContext(authcontext.WithPrincipal(req.Context(), authcontext.Principal{
+		Source:  "jwt",
+		Subject: "subject-a",
+		Scopes:  []string{"orders.read"},
+		Custom: map[string]string{
+			"tenant": "tenant-a",
+		},
+	}))
+	rec := httptest.NewRecorder()
+
+	gw.GetRouter().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 proxied response, got %d", rec.Code)
+	}
+	if seenSubject != "subject-a" || seenTenant != "tenant-a" || seenScopes != "orders.read" {
+		t.Fatalf("expected projected headers upstream, got subject=%q tenant=%q scopes=%q", seenSubject, seenTenant, seenScopes)
+	}
+}
+
+func TestIdentityProjectionPresetChainFlowsToUpstream(t *testing.T) {
+	var seenSubject string
+	var seenTenant string
+	var seenRoles string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenSubject = r.Header.Get("X-Iket-Subject")
+		seenTenant = r.Header.Get("X-Iket-Tenant")
+		seenRoles = r.Header.Get("X-Iket-Roles")
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer upstream.Close()
+
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		IdentityProjectionPresets: map[string]config.IdentityProjectionPreset{
+			"base": {
+				SubjectHeader: "X-Iket-Subject",
+				RolesHeader:   "X-Iket-Roles",
+			},
+		},
+		Services: []config.ServiceConfig{{
+			Version: 1,
+			Services: []config.Service{{
+				Name: "orders",
+				Host: upstream.URL,
+				IdentityProjectionPresets: map[string]config.IdentityProjectionPreset{
+					"tenant": {
+						TenantHeader: "X-Iket-Tenant",
+					},
+				},
+				Routes: []config.RouterConfig{{
+					Path:                          "/orders",
+					Methods:                       []string{"GET"},
+					RequireAuth:                   true,
+					IdentityProjectionPresetChain: []string{"base", "tenant"},
+					IdentityProjection: &config.IdentityProjectionConfig{
+						JoinWith: "|",
+					},
+					Backends: []config.Backend{
+						{URLPattern: "/"},
+					},
+				}},
+			}},
+		}},
+	}
+	gw, err := NewGateway(Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	if err := gw.Initialize(); err != nil {
+		t.Fatalf("failed to initialize gateway: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "http://gateway.local/orders", nil)
+	req = req.WithContext(authcontext.WithPrincipal(req.Context(), authcontext.Principal{
+		Source:  "jwt",
+		Subject: "subject-a",
+		Roles:   []string{"admin", "reader"},
+		Custom: map[string]string{
+			"tenant": "tenant-a",
+		},
+	}))
+	rec := httptest.NewRecorder()
+
+	gw.GetRouter().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 proxied response, got %d", rec.Code)
+	}
+	if seenSubject != "subject-a" || seenTenant != "tenant-a" || seenRoles != "admin|reader" {
+		t.Fatalf("expected preset-projected headers upstream, got subject=%q tenant=%q roles=%q", seenSubject, seenTenant, seenRoles)
+	}
+}
+
+func TestBuiltinIdentityProjectionPresetFlowsToUpstream(t *testing.T) {
+	var seenSubject string
+	var seenClientID string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenSubject = r.Header.Get("X-Iket-Subject")
+		seenClientID = r.Header.Get("X-Iket-Client-ID")
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer upstream.Close()
+
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Services: []config.ServiceConfig{{
+			Version: 1,
+			Services: []config.Service{{
+				Name: "orders",
+				Host: upstream.URL,
+				Routes: []config.RouterConfig{{
+					Path:                     "/orders",
+					Methods:                  []string{"GET"},
+					RequireAuth:              true,
+					IdentityProjectionPreset: "minimal_user",
+					Backends: []config.Backend{
+						{URLPattern: "/"},
+					},
+				}},
+			}},
+		}},
+	}
+	gw, err := NewGateway(Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	if err := gw.Initialize(); err != nil {
+		t.Fatalf("failed to initialize gateway: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "http://gateway.local/orders", nil)
+	req = req.WithContext(authcontext.WithPrincipal(req.Context(), authcontext.Principal{
+		Source:   "jwt",
+		Subject:  "subject-a",
+		ClientID: "client-a",
+	}))
+	rec := httptest.NewRecorder()
+
+	gw.GetRouter().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 proxied response, got %d", rec.Code)
+	}
+	if seenSubject != "subject-a" || seenClientID != "client-a" {
+		t.Fatalf("expected built-in preset-projected headers upstream, got subject=%q clientID=%q", seenSubject, seenClientID)
 	}
 }
 

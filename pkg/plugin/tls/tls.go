@@ -5,9 +5,9 @@ import (
 	"crypto/x509"
 	"fmt"
 	"net/http"
-	"os"
 	"sync"
 
+	configpkg "github.com/bhangun/iket/pkg/config"
 	coreerrors "github.com/bhangun/iket/pkg/core/errors"
 	"github.com/bhangun/iket/pkg/plugin"
 )
@@ -15,8 +15,11 @@ import (
 type TLSPlugin struct {
 	enabled      bool
 	certFile     string
+	certRef      string
 	keyFile      string
+	keyRef       string
 	caFile       string
+	caRef        string
 	clientAuth   bool
 	minVersion   uint16
 	maxVersion   uint16
@@ -55,13 +58,22 @@ func (t *TLSPlugin) Initialize(config map[string]interface{}) error {
 	if certFile, ok := config["cert_file"].(string); ok {
 		t.certFile = certFile
 	}
+	if certRef, ok := config["cert_ref"].(string); ok {
+		t.certRef = certRef
+	}
 
 	if keyFile, ok := config["key_file"].(string); ok {
 		t.keyFile = keyFile
 	}
+	if keyRef, ok := config["key_ref"].(string); ok {
+		t.keyRef = keyRef
+	}
 
 	if caFile, ok := config["ca_file"].(string); ok {
 		t.caFile = caFile
+	}
+	if caRef, ok := config["ca_ref"].(string); ok {
+		t.caRef = caRef
 	}
 
 	if clientAuth, ok := config["client_auth"].(bool); ok {
@@ -69,8 +81,8 @@ func (t *TLSPlugin) Initialize(config map[string]interface{}) error {
 	}
 
 	// Validate required files
-	if t.certFile == "" || t.keyFile == "" {
-		return coreerrors.NewRequiredFieldError("cert_file and key_file are required for TLS")
+	if (t.certFile == "" && t.certRef == "") || (t.keyFile == "" && t.keyRef == "") {
+		return coreerrors.NewRequiredFieldError("cert_file/cert_ref and key_file/key_ref are required for TLS")
 	}
 
 	// Build TLS config
@@ -82,24 +94,30 @@ func (t *TLSPlugin) Initialize(config map[string]interface{}) error {
 }
 
 func (t *TLSPlugin) buildTLSConfig() error {
-	// Load certificate
-	cert, err := tls.LoadX509KeyPair(t.certFile, t.keyFile)
+	certPEM, err := configpkg.ResolveTLSMaterial(t.certFile, t.certRef)
+	if err != nil {
+		return coreerrors.NewConfigError("failed to resolve certificate", err)
+	}
+	keyPEM, err := configpkg.ResolveTLSMaterial(t.keyFile, t.keyRef)
+	if err != nil {
+		return coreerrors.NewConfigError("failed to resolve private key", err)
+	}
+	cert, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil {
 		return coreerrors.NewConfigError("failed to load certificate", err)
 	}
 
-	// Load CA certificate if provided
+	// Load CA certificate if provided.
 	var caCertPool *x509.CertPool
-	if t.caFile != "" {
-		caCert, err := os.ReadFile(t.caFile)
+	if t.caFile != "" || t.caRef != "" {
+		caPool, err := configpkg.LoadClientCAPoolFromConfig(configpkg.TLSConfig{
+			ClientCAFile: t.caFile,
+			ClientCARef:  t.caRef,
+		})
 		if err != nil {
-			return coreerrors.NewConfigError("failed to read CA certificate", err)
-		}
-
-		caCertPool = x509.NewCertPool()
-		if !caCertPool.AppendCertsFromPEM(caCert) {
 			return coreerrors.NewCodeError(coreerrors.CodeCertificatePEMInvalid, "failed to append CA certificate", nil)
 		}
+		caCertPool = caPool
 	}
 
 	// Configure TLS
@@ -168,17 +186,17 @@ func (t *TLSPlugin) Health() error {
 	}
 
 	// Check if certificate files exist
-	if _, err := os.Stat(t.certFile); os.IsNotExist(err) {
-		return coreerrors.NewCodeError(coreerrors.CodeCertificateNotFound, fmt.Sprintf("certificate file not found: %s", t.certFile), nil)
+	if _, err := configpkg.ResolveTLSMaterial(t.certFile, t.certRef); err != nil {
+		return coreerrors.NewCodeError(coreerrors.CodeCertificateNotFound, fmt.Sprintf("certificate material not found: %s", t.certFile), err)
 	}
 
-	if _, err := os.Stat(t.keyFile); os.IsNotExist(err) {
-		return coreerrors.NewConfigError(fmt.Sprintf("key file not found: %s", t.keyFile), nil)
+	if _, err := configpkg.ResolveTLSMaterial(t.keyFile, t.keyRef); err != nil {
+		return coreerrors.NewConfigError(fmt.Sprintf("key material not found: %s", t.keyFile), err)
 	}
 
-	if t.caFile != "" {
-		if _, err := os.Stat(t.caFile); os.IsNotExist(err) {
-			return coreerrors.NewConfigError(fmt.Sprintf("CA file not found: %s", t.caFile), nil)
+	if t.caFile != "" || t.caRef != "" {
+		if _, err := configpkg.ResolveTLSMaterial(t.caFile, t.caRef); err != nil {
+			return coreerrors.NewConfigError(fmt.Sprintf("CA material not found: %s", t.caFile), err)
 		}
 	}
 

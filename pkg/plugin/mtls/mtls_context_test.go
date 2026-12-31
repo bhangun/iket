@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/pem"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -65,6 +66,45 @@ func TestMTLSPluginPublishesTypedPrincipalContext(t *testing.T) {
 	if resp.Code != http.StatusNoContent {
 		t.Fatalf("expected request to pass, got %d: %s", resp.Code, resp.Body.String())
 	}
+}
+
+func TestMTLSPluginSupportsCARef(t *testing.T) {
+	caPEM := testCAPEM(t)
+	t.Setenv("IKET_TEST_MTLS_CA", string(caPEM))
+
+	plugin := &MTLSPlugin{}
+	if err := plugin.Initialize(map[string]interface{}{
+		"enabled": true,
+		"ca_ref":  "env:IKET_TEST_MTLS_CA",
+	}); err != nil {
+		t.Fatalf("expected mtls plugin to initialize from ca_ref, got %v", err)
+	}
+	if plugin.caPool == nil {
+		t.Fatalf("expected ca pool to be loaded")
+	}
+}
+
+func testCAPEM(t *testing.T) []byte {
+	t.Helper()
+
+	caKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("failed to generate CA key: %v", err)
+	}
+	caTemplate := &x509.Certificate{
+		SerialNumber:          big.NewInt(10),
+		Subject:               pkix.Name{CommonName: "test-ca"},
+		NotBefore:             time.Now().Add(-2 * time.Hour),
+		NotAfter:              time.Now().Add(2 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTemplate, caTemplate, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatalf("failed to create CA certificate: %v", err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
 }
 
 func testClientCertificate(t *testing.T, now time.Time) (*x509.Certificate, *x509.CertPool) {

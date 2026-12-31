@@ -7,7 +7,7 @@ import (
 )
 
 func (api *ManagementAPI) getBlockedProposalQueueReport(w http.ResponseWriter, r *http.Request) {
-	proposals, err := listConfigProposals()
+	proposals, err := api.listConfigProposals()
 	if err != nil {
 		api.writeManagedError(w, managedConfigError("Failed to list proposals", err), http.StatusInternalServerError)
 		return
@@ -30,7 +30,7 @@ func (api *ManagementAPI) getBlockedProposalQueueReport(w http.ResponseWriter, r
 		if strings.TrimSpace(id) == "" {
 			continue
 		}
-		record, err := loadConfigProposal(id)
+		record, err := api.loadConfigProposal(id)
 		if err != nil {
 			continue
 		}

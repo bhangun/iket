@@ -10,6 +10,38 @@ import (
 
 const defaultBackendCooldown = 30 * time.Second
 
+type RuntimeRouteBackendExplanation struct {
+	Mode                  string         `json:"mode"`
+	SelectedIndex         int            `json:"selected_index"`
+	EffectiveHost         string         `json:"effective_host,omitempty"`
+	URLPattern            string         `json:"url_pattern,omitempty"`
+	Weight                int            `json:"weight"`
+	CircuitState          string         `json:"circuit_state,omitempty"`
+	Available             bool           `json:"available"`
+	FallbackFromPreferred bool           `json:"fallback_from_preferred,omitempty"`
+	FallbackReason        string         `json:"fallback_reason,omitempty"`
+	PreferredIndex        int            `json:"preferred_index"`
+	PreferredHost         string         `json:"preferred_host,omitempty"`
+	PreferredURLPattern   string         `json:"preferred_url_pattern,omitempty"`
+	PreferredWeight       int            `json:"preferred_weight"`
+	Backend               config.Backend `json:"-"`
+}
+
+type RouteBackendCandidateExplanation struct {
+	Mode            string         `json:"mode"`
+	EvaluationOrder int            `json:"evaluation_order"`
+	Index           int            `json:"index"`
+	EffectiveHost   string         `json:"effective_host,omitempty"`
+	URLPattern      string         `json:"url_pattern,omitempty"`
+	Weight          int            `json:"weight"`
+	CircuitState    string         `json:"circuit_state,omitempty"`
+	Available       bool           `json:"available"`
+	Preferred       bool           `json:"preferred,omitempty"`
+	Selected        bool           `json:"selected,omitempty"`
+	Reason          string         `json:"reason,omitempty"`
+	Backend         config.Backend `json:"-"`
+}
+
 func (g *Gateway) selectRouteBackend(route config.RouterConfig, bucketKey string) (config.Backend, string) {
 	if len(route.Backends) == 0 {
 		return config.Backend{}, strings.TrimSpace(route.ServiceHost)
@@ -29,6 +61,152 @@ func (g *Gateway) selectRouteBackend(route config.RouterConfig, bucketKey string
 	}
 	g.recordBackendObservation(route, "unavailable", "no_healthy_backend", 0, 0)
 	return config.Backend{}, ""
+}
+
+func (g *Gateway) ExplainRuntimeRouteBackend(route config.RouterConfig, bucketKey string) *RuntimeRouteBackendExplanation {
+	if len(route.Backends) == 0 {
+		return nil
+	}
+	now := time.Now().UTC()
+	preferredIndexes := g.preferredBackendIndexes(route, bucketKey)
+	if len(preferredIndexes) == 0 {
+		return nil
+	}
+
+	preferredIndex := preferredIndexes[0]
+	preferredBackend := route.Backends[preferredIndex]
+	preferredHost := g.backendDestination(route, preferredBackend)
+
+	selectedIndex := preferredIndex
+	selectedBackend := preferredBackend
+	selectedHost := preferredHost
+	selectedAvailable, selectedCircuitState, selectedReason := g.backendAvailabilityExplanation(route, preferredBackend, preferredHost, now)
+	fallback := false
+	if !selectedAvailable {
+		for _, index := range preferredIndexes[1:] {
+			backend := route.Backends[index]
+			destination := g.backendDestination(route, backend)
+			available, circuitState, _ := g.backendAvailabilityExplanation(route, backend, destination, now)
+			if available {
+				selectedIndex = index
+				selectedBackend = backend
+				selectedHost = destination
+				selectedAvailable = true
+				selectedCircuitState = circuitState
+				fallback = true
+				break
+			}
+		}
+	}
+
+	return &RuntimeRouteBackendExplanation{
+		Mode:                  "live_gateway_state",
+		SelectedIndex:         selectedIndex,
+		EffectiveHost:         selectedHost,
+		URLPattern:            strings.TrimSpace(selectedBackend.URLPattern),
+		Weight:                effectiveBackendWeight(selectedBackend),
+		CircuitState:          selectedCircuitState,
+		Available:             selectedAvailable,
+		FallbackFromPreferred: fallback,
+		FallbackReason:        selectedReason,
+		PreferredIndex:        preferredIndex,
+		PreferredHost:         preferredHost,
+		PreferredURLPattern:   strings.TrimSpace(preferredBackend.URLPattern),
+		PreferredWeight:       effectiveBackendWeight(preferredBackend),
+		Backend:               selectedBackend,
+	}
+}
+
+func ExplainRouteBackendCandidates(route config.RouterConfig, bucketKey string) []RouteBackendCandidateExplanation {
+	if len(route.Backends) == 0 {
+		return nil
+	}
+	preferredIndexes := rotateBackendIndexes(func() []int {
+		indexes := make([]int, len(route.Backends))
+		for i := range route.Backends {
+			indexes[i] = i
+		}
+		return indexes
+	}(), PreferredRouteBackendIndex(route, bucketKey))
+	selectedIndex := PreferredRouteBackendIndex(route, bucketKey)
+	candidates := make([]RouteBackendCandidateExplanation, 0, len(preferredIndexes))
+	for order, index := range preferredIndexes {
+		backend := route.Backends[index]
+		host := strings.TrimSpace(backend.Host)
+		if host == "" {
+			host = strings.TrimSpace(route.ServiceHost)
+		}
+		reason := "weighted_candidate"
+		if index == selectedIndex {
+			reason = "selected_config"
+		}
+		candidates = append(candidates, RouteBackendCandidateExplanation{
+			Mode:            "config_only",
+			EvaluationOrder: order,
+			Index:           index,
+			EffectiveHost:   host,
+			URLPattern:      strings.TrimSpace(backend.URLPattern),
+			Weight:          effectiveBackendWeight(backend),
+			Available:       true,
+			Preferred:       order == 0,
+			Selected:        index == selectedIndex,
+			Reason:          reason,
+			Backend:         backend,
+		})
+	}
+	return candidates
+}
+
+func (g *Gateway) ExplainRuntimeRouteBackendCandidates(route config.RouterConfig, bucketKey string) []RouteBackendCandidateExplanation {
+	if len(route.Backends) == 0 {
+		return nil
+	}
+	now := time.Now().UTC()
+	preferredIndexes := g.preferredBackendIndexes(route, bucketKey)
+	candidates := make([]RouteBackendCandidateExplanation, 0, len(preferredIndexes))
+	selectedOrder := -1
+	for order, index := range preferredIndexes {
+		backend := route.Backends[index]
+		host := g.backendDestination(route, backend)
+		available, circuitState, reason := g.backendAvailabilityExplanation(route, backend, host, now)
+		if selectedOrder == -1 && available {
+			selectedOrder = order
+		}
+		candidates = append(candidates, RouteBackendCandidateExplanation{
+			Mode:            "live_gateway_state",
+			EvaluationOrder: order,
+			Index:           index,
+			EffectiveHost:   host,
+			URLPattern:      strings.TrimSpace(backend.URLPattern),
+			Weight:          effectiveBackendWeight(backend),
+			CircuitState:    circuitState,
+			Available:       available,
+			Preferred:       order == 0,
+			Reason:          reason,
+			Backend:         backend,
+		})
+	}
+	if selectedOrder >= 0 {
+		candidates[selectedOrder].Selected = true
+		if selectedOrder == 0 {
+			candidates[selectedOrder].Reason = "selected_runtime_preferred"
+		} else {
+			candidates[selectedOrder].Reason = "selected_runtime_fallback"
+		}
+	}
+	return candidates
+}
+
+func (g *Gateway) backendAvailabilityExplanation(route config.RouterConfig, backend config.Backend, destination string, now time.Time) (bool, string, string) {
+	state := g.backendStateSnapshot(route, backend, destination)
+	circuitState := backendCircuitState(state, now)
+	if circuitState == "open" {
+		return false, circuitState, "circuit_open"
+	}
+	if state.HalfOpenInFlight >= backendHalfOpenMaxRequests(backend) {
+		return false, circuitState, "half_open_limit_reached"
+	}
+	return true, circuitState, "preferred_available"
 }
 
 func (g *Gateway) backendDestination(route config.RouterConfig, backend config.Backend) string {

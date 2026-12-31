@@ -99,6 +99,117 @@ func validateGraphQLOperationPolicyField(field string, policy GraphQLOperationPo
 			return errors.NewValidationError(field, "graphql operation policy requestPIIBlockTypes must only contain email, phone, api_key, or card")
 		}
 	}
+	for _, header := range policy.AgentContextHeaders {
+		if strings.TrimSpace(header) == "" {
+			return errors.NewValidationError(field, "graphql operation policy agentContextHeaders must not contain empty values")
+		}
+	}
+	for _, header := range policy.AgentApprovalHeaders {
+		if strings.TrimSpace(header) == "" {
+			return errors.NewValidationError(field, "graphql operation policy agentApprovalHeaders must not contain empty values")
+		}
+	}
+	for _, header := range policy.AgentApprovalIDHeaders {
+		if strings.TrimSpace(header) == "" {
+			return errors.NewValidationError(field, "graphql operation policy agentApprovalIDHeaders must not contain empty values")
+		}
+	}
+	for _, risk := range policy.AgentApprovalRequiredRisks {
+		normalized := strings.ToLower(strings.TrimSpace(risk))
+		if normalized == "" {
+			return errors.NewValidationError(field, "graphql operation policy agentApprovalRequiredRisks must not contain empty values")
+		}
+		if _, ok := allowedAgentActionRisks[normalized]; !ok {
+			return errors.NewValidationError(field, "graphql operation policy agentApprovalRequiredRisks must only contain read_only, writes_data, external_message, deletes_data, sends_money, or privileged")
+		}
+	}
+	for contextHeader, approvalHeader := range policy.AgentApprovalContextHeaders {
+		if strings.TrimSpace(contextHeader) == "" || strings.TrimSpace(approvalHeader) == "" {
+			return errors.NewValidationError(field, "graphql operation policy agentApprovalContextHeaders must not contain empty header names or values")
+		}
+	}
+	for _, header := range policy.AgentApprovalRiskHeaders {
+		if strings.TrimSpace(header) == "" {
+			return errors.NewValidationError(field, "graphql operation policy agentApprovalRiskHeaders must not contain empty values")
+		}
+	}
+	for _, header := range policy.AgentApprovalActionIDHeaders {
+		if strings.TrimSpace(header) == "" {
+			return errors.NewValidationError(field, "graphql operation policy agentApprovalActionIDHeaders must not contain empty values")
+		}
+	}
+	for _, header := range policy.AgentApprovalRequestBodyHashHeaders {
+		if strings.TrimSpace(header) == "" {
+			return errors.NewValidationError(field, "graphql operation policy agentApprovalRequestBodyHashHeaders must not contain empty values")
+		}
+	}
+	for _, header := range policy.AgentApprovalIssuedAtHeaders {
+		if strings.TrimSpace(header) == "" {
+			return errors.NewValidationError(field, "graphql operation policy agentApprovalIssuedAtHeaders must not contain empty values")
+		}
+	}
+	if err := validateOptionalPositiveDuration(field+".agentApprovalMaxAge", policy.AgentApprovalMaxAge, "graphql operation policy agentApprovalMaxAge must use a positive duration format"); err != nil {
+		return err
+	}
+	if err := validateOptionalPositiveDuration(field+".agentApprovalIDReplayWindow", policy.AgentApprovalIDReplayWindow, "graphql operation policy agentApprovalIDReplayWindow must use a positive duration format"); err != nil {
+		return err
+	}
+	if err := validateAgentReplayMaxEntries(field+".agentApprovalIDReplayMaxEntries", policy.AgentApprovalIDReplayMaxEntries, policy.RejectDuplicateAgentApprovalID, policy.AgentApprovalIDReplayWindow, "graphql operation policy agentApprovalIDReplayMaxEntries must be zero or greater", "graphql operation policy agentApprovalIDReplayMaxEntries requires rejectDuplicateAgentApprovalID or agentApprovalIDReplayWindow"); err != nil {
+		return err
+	}
+	if err := validateAgentApprovalReplayRequiresApproval(field+".agentApprovalIDReplayWindow", policy.RequireAgentApproval, policy.AgentApprovalRequiredRisks, policy.RejectDuplicateAgentApprovalID, policy.AgentApprovalIDReplayWindow); err != nil {
+		return err
+	}
+	approvalSignatureSecret := strings.TrimSpace(policy.AgentApprovalSignatureSecret)
+	approvalSignatureSecretEnv := strings.TrimSpace(policy.AgentApprovalSignatureSecretEnv)
+	hasApprovalSignatureSecretSource := approvalSignatureSecret != "" || approvalSignatureSecretEnv != "" || len(policy.AgentApprovalSignatureKeys) > 0
+	if err := validateAgentApprovalSignatureKeys(field+".agentApprovalSignatureKeys", policy.AgentApprovalSignatureKeys); err != nil {
+		return err
+	}
+	if err := validateAgentApprovalSignatureKeyID(field+".agentApprovalSignatureKeyID", policy.AgentApprovalSignatureKeyID, policy.AgentApprovalSignatureKeys); err != nil {
+		return err
+	}
+	for _, secret := range policy.AgentApprovalSignaturePreviousSecrets {
+		if strings.TrimSpace(secret) == "" {
+			return errors.NewValidationError(field, "graphql operation policy agentApprovalSignaturePreviousSecrets must not contain empty values")
+		}
+	}
+	for _, envName := range policy.AgentApprovalSignaturePreviousSecretEnvs {
+		if strings.TrimSpace(envName) == "" {
+			return errors.NewValidationError(field, "graphql operation policy agentApprovalSignaturePreviousSecretEnvs must not contain empty values")
+		}
+	}
+	if policy.RequireAgentApprovalSignature && !hasApprovalSignatureSecretSource {
+		return errors.NewValidationError(field+".agentApprovalSignatureSecret", "graphql operation policy agentApprovalSignatureSecret or agentApprovalSignatureSecretEnv is required when requireAgentApprovalSignature is true")
+	}
+	if strings.TrimSpace(policy.AgentApprovalSignatureHeader) != "" && !hasApprovalSignatureSecretSource {
+		return errors.NewValidationError(field+".agentApprovalSignatureSecret", "graphql operation policy agentApprovalSignatureSecret or agentApprovalSignatureSecretEnv is required when agentApprovalSignatureHeader is configured")
+	}
+	if strings.TrimSpace(policy.AgentApprovalSignatureTimestampHeader) != "" && !hasApprovalSignatureSecretSource {
+		return errors.NewValidationError(field+".agentApprovalSignatureSecret", "graphql operation policy agentApprovalSignatureSecret or agentApprovalSignatureSecretEnv is required when agentApprovalSignatureTimestampHeader is configured")
+	}
+	if strings.TrimSpace(policy.AgentApprovalSignatureMaxAge) != "" && !hasApprovalSignatureSecretSource {
+		return errors.NewValidationError(field+".agentApprovalSignatureSecret", "graphql operation policy agentApprovalSignatureSecret or agentApprovalSignatureSecretEnv is required when agentApprovalSignatureMaxAge is configured")
+	}
+	if err := validateOptionalPositiveDuration(field+".agentApprovalSignatureMaxAge", policy.AgentApprovalSignatureMaxAge, "graphql operation policy agentApprovalSignatureMaxAge must use a positive duration format"); err != nil {
+		return err
+	}
+	for _, header := range policy.AgentActionIDHeaders {
+		if strings.TrimSpace(header) == "" {
+			return errors.NewValidationError(field, "graphql operation policy agentActionIDHeaders must not contain empty values")
+		}
+	}
+	if err := validateOptionalPositiveDuration(field+".agentActionIDReplayWindow", policy.AgentActionIDReplayWindow, "graphql operation policy agentActionIDReplayWindow must use a positive duration format"); err != nil {
+		return err
+	}
+	if err := validateAgentReplayMaxEntries(field+".agentActionIDReplayMaxEntries", policy.AgentActionIDReplayMaxEntries, policy.RejectDuplicateAgentActionID, policy.AgentActionIDReplayWindow, "graphql operation policy agentActionIDReplayMaxEntries must be zero or greater", "graphql operation policy agentActionIDReplayMaxEntries requires rejectDuplicateAgentActionID or agentActionIDReplayWindow"); err != nil {
+		return err
+	}
+	if risk := strings.ToLower(strings.TrimSpace(policy.AgentActionRisk)); risk != "" {
+		if _, ok := allowedAgentActionRisks[risk]; !ok {
+			return errors.NewValidationError(field, "graphql operation policy agentActionRisk must be read_only, writes_data, external_message, deletes_data, sends_money, or privileged")
+		}
+	}
 	for key := range policy.TransformWhenHeaders {
 		if strings.TrimSpace(key) == "" {
 			return errors.NewValidationError(field, "graphql operation policy transformWhenHeaders must not contain empty header names")

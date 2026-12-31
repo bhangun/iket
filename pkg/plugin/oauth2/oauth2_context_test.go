@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -86,6 +88,54 @@ func TestOAuth2PluginPublishesTypedRolesContext(t *testing.T) {
 		if !ok || claims.UserID != "user-a" || claims.ClientID != "client-a" || claims.Issuer != "issuer-a" {
 			t.Fatalf("expected oauth2 claims to remain available, got %+v ok=%v", claims, ok)
 		}
+		w.WriteHeader(http.StatusNoContent)
+	})).ServeHTTP(resp, req)
+
+	if resp.Code != http.StatusNoContent {
+		t.Fatalf("expected request to pass, got %d: %s", resp.Code, resp.Body.String())
+	}
+}
+
+func TestOAuth2PluginSupportsClientSecretRef(t *testing.T) {
+	tmpDir := t.TempDir()
+	secretPath := filepath.Join(tmpDir, "oauth2.secret")
+	if err := os.WriteFile(secretPath, []byte("secret-from-file\n"), 0o600); err != nil {
+		t.Fatalf("failed to write temp secret file: %v", err)
+	}
+
+	introspectionServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		expectedAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("client:secret-from-file"))
+		if r.Header.Get("Authorization") != expectedAuth {
+			t.Fatalf("expected encoded introspection auth %q, got %q", expectedAuth, r.Header.Get("Authorization"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(IntrospectionResponse{
+			Active:   true,
+			Scope:    "reader",
+			ClientID: "client-a",
+			Username: "alice",
+			Sub:      "user-a",
+		}); err != nil {
+			t.Fatalf("failed to encode introspection response: %v", err)
+		}
+	}))
+	defer introspectionServer.Close()
+
+	plugin := &OAuth2Plugin{}
+	if err := plugin.Initialize(map[string]interface{}{
+		"enabled":           true,
+		"introspect_url":    introspectionServer.URL,
+		"client_id":         "client",
+		"client_secret_ref": "file:" + secretPath,
+	}); err != nil {
+		t.Fatalf("failed to initialize oauth2 plugin: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("Authorization", "Bearer token-a")
+	resp := httptest.NewRecorder()
+	plugin.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})).ServeHTTP(resp, req)
 

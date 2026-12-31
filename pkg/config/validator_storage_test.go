@@ -20,7 +20,7 @@ func TestStorageConfigRuleRejectsInvalidMode(t *testing.T) {
 func TestStorageConfigRuleAllowsFileMode(t *testing.T) {
 	cfg := &Config{
 		Server:  ServerConfig{Port: 8080},
-		Storage: StorageConfig{Mode: "file"},
+		Storage: StorageConfig{Mode: StorageModeFile},
 	}
 
 	if err := NewConfigValidator().Validate(cfg); err != nil {
@@ -31,7 +31,7 @@ func TestStorageConfigRuleAllowsFileMode(t *testing.T) {
 func TestStorageConfigRuleRequiresPostgresURL(t *testing.T) {
 	cfg := &Config{
 		Server:  ServerConfig{Port: 8080},
-		Storage: StorageConfig{Mode: "postgres"},
+		Storage: StorageConfig{Mode: StorageModePostgres},
 	}
 
 	err := NewConfigValidator().Validate(cfg)

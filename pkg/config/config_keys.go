@@ -15,9 +15,13 @@ func LoadRSAPublicKey(path string) (*rsa.PublicKey, error) {
 	if err != nil {
 		return nil, err
 	}
+	return LoadRSAPublicKeyPEM(data)
+}
+
+func LoadRSAPublicKeyPEM(data []byte) (*rsa.PublicKey, error) {
 	block, _ := pem.Decode(data)
 	if block == nil || block.Type != "PUBLIC KEY" {
-		return nil, coreerrors.NewConfigError("invalid PEM public key", nil)
+		return nil, coreerrors.NewCodeError(coreerrors.CodeCertificatePEMInvalid, "invalid PEM public key", nil)
 	}
 	pub, err := jwt.ParseRSAPublicKeyFromPEM(data)
 	if err != nil {

@@ -3,15 +3,13 @@ package jwt
 import (
 	"context"
 	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 
+	configpkg "github.com/bhangun/iket/pkg/config"
 	"github.com/bhangun/iket/pkg/core/authcontext"
 	coreerrors "github.com/bhangun/iket/pkg/core/errors"
 	"github.com/bhangun/iket/pkg/plugin"
@@ -68,9 +66,25 @@ func (j *JWTPlugin) Initialize(config map[string]interface{}) error {
 	if secret, ok := config["secret"].(string); ok {
 		j.secret = secret
 	}
+	if secretRef, ok := config["secret_ref"].(string); ok && strings.TrimSpace(secretRef) != "" {
+		resolved, err := configpkg.ResolveSecretRef(secretRef)
+		if err != nil {
+			return coreerrors.NewConfigError("failed to resolve jwt secret_ref", err)
+		}
+		j.secret = resolved
+	}
 
 	if publicKeyFile, ok := config["public_key_file"].(string); ok && publicKeyFile != "" {
 		if err := j.loadPublicKey(publicKeyFile); err != nil {
+			return coreerrors.NewConfigError("failed to load public key", err)
+		}
+	}
+	if publicKeyRef, ok := config["public_key_ref"].(string); ok && strings.TrimSpace(publicKeyRef) != "" {
+		resolved, err := configpkg.ResolveSecretRef(publicKeyRef)
+		if err != nil {
+			return coreerrors.NewConfigError("failed to resolve jwt public_key_ref", err)
+		}
+		if err := j.loadPublicKeyPEM([]byte(resolved)); err != nil {
 			return coreerrors.NewConfigError("failed to load public key", err)
 		}
 	}
@@ -99,27 +113,20 @@ func (j *JWTPlugin) Initialize(config map[string]interface{}) error {
 }
 
 func (j *JWTPlugin) loadPublicKey(filename string) error {
-	data, err := os.ReadFile(filename)
+	pub, err := configpkg.LoadRSAPublicKey(filename)
 	if err != nil {
-		return coreerrors.NewConfigError("failed to read public key file", err)
+		return err
 	}
+	j.publicKey = pub
+	return nil
+}
 
-	block, _ := pem.Decode(data)
-	if block == nil {
-		return coreerrors.NewCodeError(coreerrors.CodeCertificatePEMInvalid, "failed to decode PEM block", nil)
-	}
-
-	pub, err := x509.ParsePKIXPublicKey(block.Bytes)
+func (j *JWTPlugin) loadPublicKeyPEM(data []byte) error {
+	pub, err := configpkg.LoadRSAPublicKeyPEM(data)
 	if err != nil {
-		return coreerrors.NewConfigError("failed to parse public key", err)
+		return err
 	}
-
-	rsaPub, ok := pub.(*rsa.PublicKey)
-	if !ok {
-		return coreerrors.NewConfigError("public key is not RSA", nil)
-	}
-
-	j.publicKey = rsaPub
+	j.publicKey = pub
 	return nil
 }
 

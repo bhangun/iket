@@ -5,7 +5,7 @@ import (
 )
 
 func (api *ManagementAPI) listProposals(w http.ResponseWriter, r *http.Request) {
-	proposals, err := listConfigProposals()
+	proposals, err := api.listConfigProposals()
 	if err != nil {
 		api.writeManagedError(w, managedConfigError("Failed to list proposals", err), http.StatusInternalServerError)
 		return
@@ -15,7 +15,7 @@ func (api *ManagementAPI) listProposals(w http.ResponseWriter, r *http.Request) 
 		if id == "" {
 			continue
 		}
-		record, err := loadConfigProposal(id)
+		record, err := api.loadConfigProposal(id)
 		if err != nil {
 			continue
 		}

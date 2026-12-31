@@ -34,4 +34,13 @@ func TestJWTPluginHelpersReturnTypedCodes(t *testing.T) {
 		err := p.Health()
 		errortest.AssertBadRequest(t, err, coreerrors.CodeRequiredFieldMissing)
 	})
+
+	t.Run("initialize invalid secret ref", func(t *testing.T) {
+		p := &JWTPlugin{}
+		err := p.Initialize(map[string]interface{}{
+			"enabled":    true,
+			"secret_ref": "env:IKET_TEST_MISSING_JWT_SECRET",
+		})
+		errortest.AssertCodeAndStatus(t, err, coreerrors.CodeConfigError, 500)
+	})
 }

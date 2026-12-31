@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -54,6 +55,67 @@ func TestBuildServerRunArgsIncludesDatabaseFlags(t *testing.T) {
 		if !strings.Contains(joined, expected) {
 			t.Fatalf("expected args to contain %q, got %#v", expected, args)
 		}
+	}
+}
+
+func TestBuildServerRunArgsIncludesStorageOverridesAndMigrateOnly(t *testing.T) {
+	args := buildServerRunArgs(runCommandOptions{
+		ConfigPath:   "config/config.yaml",
+		ServicesPath: "config/service.yaml",
+		StorageMode:  "sqlite",
+		SQLitePath:   ".iket-admin/sqlite/iket.db",
+		PostgresURL:  "postgres://foo:bar@db:5432/mydb?sslmode=disable",
+		MigrateOnly:  true,
+	})
+
+	joined := strings.Join(args, " ")
+	for _, expected := range []string{
+		"--storage sqlite",
+		"--sqlite-path .iket-admin/sqlite/iket.db",
+		"--postgres-url postgres://foo:bar@db:5432/mydb?sslmode=disable",
+		"--migrate-only",
+	} {
+		if !strings.Contains(joined, expected) {
+			t.Fatalf("expected args to contain %q, got %#v", expected, args)
+		}
+	}
+}
+
+func TestBuildServerRunArgsIncludesMigrationStatus(t *testing.T) {
+	args := buildServerRunArgs(runCommandOptions{
+		ConfigPath:      "config/config.yaml",
+		ServicesPath:    "config/service.yaml",
+		MigrationStatus: true,
+	})
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "--migration-status") {
+		t.Fatalf("expected args to contain migration status flag, got %#v", args)
+	}
+}
+
+func TestBuildServerRunArgsIncludesJSONOutputForMigrationStatus(t *testing.T) {
+	args := buildServerRunArgs(runCommandOptions{
+		ConfigPath:      "config/config.yaml",
+		ServicesPath:    "config/service.yaml",
+		MigrationStatus: true,
+		JSONOutput:      true,
+	})
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "--json") {
+		t.Fatalf("expected args to contain json flag, got %#v", args)
+	}
+}
+
+func TestBuildServerRunArgsDoesNotForwardJSONForWrapperOwnedRunModes(t *testing.T) {
+	args := buildServerRunArgs(runCommandOptions{
+		ConfigPath:   "config/config.yaml",
+		ServicesPath: "config/service.yaml",
+		InitOnly:     true,
+		JSONOutput:   true,
+	})
+	joined := strings.Join(args, " ")
+	if strings.Contains(joined, "--json") {
+		t.Fatalf("did not expect wrapper-owned init-only run to forward json flag, got %#v", args)
 	}
 }
 
@@ -164,6 +226,25 @@ func TestPrintServerStatusHandlesMissingPIDFile(t *testing.T) {
 	}
 }
 
+func TestPrintServerStatusJSONHandlesMissingPIDFile(t *testing.T) {
+	root := t.TempDir()
+	output := captureStdout(t, func() {
+		if err := printServerStatus(runCommandOptions{
+			ConfigPath: filepath.Join(root, "config", "config.yaml"),
+			JSONOutput: true,
+		}); err != nil {
+			t.Fatalf("printServerStatus returned error: %v", err)
+		}
+	})
+	var report serverStatusReport
+	if err := json.Unmarshal([]byte(output), &report); err != nil {
+		t.Fatalf("json.Unmarshal returned error: %v\noutput=%s", err, output)
+	}
+	if report.State != "not_running" {
+		t.Fatalf("expected not_running state, got %#v", report)
+	}
+}
+
 func TestPrintServerStatusHandlesStalePIDFile(t *testing.T) {
 	root := t.TempDir()
 	pidFile := filepath.Join(root, "logs", "iket-server.pid")
@@ -196,6 +277,25 @@ func TestStopServerProcessHandlesMissingPIDFile(t *testing.T) {
 	})
 	if !strings.Contains(output, "not running (pid file missing)") {
 		t.Fatalf("expected missing pid message, got:\n%s", output)
+	}
+}
+
+func TestStopServerProcessJSONHandlesMissingPIDFile(t *testing.T) {
+	root := t.TempDir()
+	output := captureStdout(t, func() {
+		if err := stopServerProcess(runCommandOptions{
+			ConfigPath: filepath.Join(root, "config", "config.yaml"),
+			JSONOutput: true,
+		}); err != nil {
+			t.Fatalf("stopServerProcess returned error: %v", err)
+		}
+	})
+	var report serverStopReport
+	if err := json.Unmarshal([]byte(output), &report); err != nil {
+		t.Fatalf("json.Unmarshal returned error: %v\noutput=%s", err, output)
+	}
+	if report.State != "not_running" {
+		t.Fatalf("expected not_running state, got %#v", report)
 	}
 }
 
@@ -266,6 +366,56 @@ func TestPrintServerLogsPrintsTail(t *testing.T) {
 	}
 }
 
+func TestPrintServerLogsJSONPrintsTailSnapshot(t *testing.T) {
+	root := t.TempDir()
+	logFile := filepath.Join(root, "logs", "iket-server.log")
+	if err := os.MkdirAll(filepath.Dir(logFile), 0755); err != nil {
+		t.Fatalf("mkdir logs: %v", err)
+	}
+	if err := os.WriteFile(logFile, []byte("alpha\nbeta\ngamma\n"), 0644); err != nil {
+		t.Fatalf("write log file: %v", err)
+	}
+
+	output := captureStdout(t, func() {
+		if err := printServerLogs(runCommandOptions{
+			ConfigPath: filepath.Join(root, "config", "config.yaml"),
+			TailLines:  2,
+			JSONOutput: true,
+		}); err != nil {
+			t.Fatalf("printServerLogs returned error: %v", err)
+		}
+	})
+	var report serverLogsReport
+	if err := json.Unmarshal([]byte(output), &report); err != nil {
+		t.Fatalf("json.Unmarshal returned error: %v\noutput=%s", err, output)
+	}
+	if report.TailLines != 2 {
+		t.Fatalf("expected tail size 2, got %#v", report)
+	}
+	if !reflect.DeepEqual(report.Lines, []string{"beta", "gamma"}) {
+		t.Fatalf("expected beta/gamma tail, got %#v", report)
+	}
+}
+
+func TestPrintServerLogsJSONRejectsFollow(t *testing.T) {
+	root := t.TempDir()
+	logFile := filepath.Join(root, "logs", "iket-server.log")
+	if err := os.MkdirAll(filepath.Dir(logFile), 0755); err != nil {
+		t.Fatalf("mkdir logs: %v", err)
+	}
+	if err := os.WriteFile(logFile, []byte("line\n"), 0644); err != nil {
+		t.Fatalf("write log file: %v", err)
+	}
+	err := printServerLogs(runCommandOptions{
+		ConfigPath: filepath.Join(root, "config", "config.yaml"),
+		FollowLogs: true,
+		JSONOutput: true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "--json cannot be combined with --follow") {
+		t.Fatalf("expected follow/json validation error, got %v", err)
+	}
+}
+
 func TestListScaffoldBackupsFindsTimestampedFiles(t *testing.T) {
 	root := t.TempDir()
 	configPath := filepath.Join(root, "config", "config.yaml")
@@ -312,6 +462,40 @@ func TestPrintServerBackupsPrintsGroupedEntries(t *testing.T) {
 	})
 	if !strings.Contains(output, "[config] "+backupPath) {
 		t.Fatalf("expected config backup in output, got:\n%s", output)
+	}
+}
+
+func TestPrintServerBackupsJSONPrintsStructuredEntries(t *testing.T) {
+	root := t.TempDir()
+	configPath := filepath.Join(root, "config", "config.yaml")
+	servicePath := filepath.Join(root, "config", "service.yaml")
+	if err := os.MkdirAll(filepath.Dir(configPath), 0755); err != nil {
+		t.Fatalf("mkdir config dir: %v", err)
+	}
+	backupPath := configPath + ".20260525-131000.bak"
+	if err := os.WriteFile(backupPath, []byte("backup"), 0644); err != nil {
+		t.Fatalf("write backup: %v", err)
+	}
+
+	output := captureStdout(t, func() {
+		if err := printServerBackups(runCommandOptions{
+			ConfigPath:   configPath,
+			ServicesPath: servicePath,
+			JSONOutput:   true,
+		}); err != nil {
+			t.Fatalf("printServerBackups returned error: %v", err)
+		}
+	})
+
+	var report serverBackupsReport
+	if err := json.Unmarshal([]byte(output), &report); err != nil {
+		t.Fatalf("json.Unmarshal returned error: %v\noutput=%s", err, output)
+	}
+	if len(report.Backups) != 1 {
+		t.Fatalf("expected one backup entry, got %#v", report)
+	}
+	if report.Backups[0].BackupPath != backupPath {
+		t.Fatalf("expected backup path %q, got %#v", backupPath, report.Backups[0])
 	}
 }
 
@@ -651,6 +835,95 @@ func TestRestoreServerBackupPreviewDoesNotModifyFiles(t *testing.T) {
 	}
 	if len(matches) != 1 {
 		t.Fatalf("expected preview not to create new backups, got %#v", matches)
+	}
+}
+
+func TestRestoreServerBackupPreviewJSONDoesNotModifyFiles(t *testing.T) {
+	root := t.TempDir()
+	configPath := filepath.Join(root, "config", "config.yaml")
+	servicePath := filepath.Join(root, "config", "service.yaml")
+	if err := os.MkdirAll(filepath.Dir(configPath), 0755); err != nil {
+		t.Fatalf("mkdir config dir: %v", err)
+	}
+	if err := os.WriteFile(configPath, []byte("current"), 0644); err != nil {
+		t.Fatalf("write current config: %v", err)
+	}
+	backupPath := configPath + ".20260525-141500.bak"
+	if err := os.WriteFile(backupPath, []byte("preview"), 0644); err != nil {
+		t.Fatalf("write backup: %v", err)
+	}
+
+	output := captureStdout(t, func() {
+		if err := restoreServerBackup(runCommandOptions{
+			ConfigPath:   configPath,
+			ServicesPath: servicePath,
+			LatestBackup: true,
+			BackupKind:   "config",
+			Preview:      true,
+			JSONOutput:   true,
+		}); err != nil {
+			t.Fatalf("restoreServerBackup returned error: %v", err)
+		}
+	})
+
+	var report serverRestoreReport
+	if err := json.Unmarshal([]byte(output), &report); err != nil {
+		t.Fatalf("json.Unmarshal returned error: %v\noutput=%s", err, output)
+	}
+	if report.Mode != "preview" {
+		t.Fatalf("expected preview mode, got %#v", report)
+	}
+	if len(report.Selected) != 1 || report.Selected[0].BackupPath != backupPath {
+		t.Fatalf("expected selected preview backup %q, got %#v", backupPath, report)
+	}
+	currentBytes, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("read current config: %v", err)
+	}
+	if string(currentBytes) != "current" {
+		t.Fatalf("expected preview not to modify active file, got %q", string(currentBytes))
+	}
+}
+
+func TestRestoreServerBackupJSONReportsRestoredFile(t *testing.T) {
+	root := t.TempDir()
+	configPath := filepath.Join(root, "config", "config.yaml")
+	servicePath := filepath.Join(root, "config", "service.yaml")
+	if err := os.MkdirAll(filepath.Dir(configPath), 0755); err != nil {
+		t.Fatalf("mkdir config dir: %v", err)
+	}
+	if err := os.WriteFile(configPath, []byte("current"), 0644); err != nil {
+		t.Fatalf("write current config: %v", err)
+	}
+	backupPath := configPath + ".20260525-141500.bak"
+	if err := os.WriteFile(backupPath, []byte("restored"), 0644); err != nil {
+		t.Fatalf("write backup: %v", err)
+	}
+
+	originalForce := force
+	force = true
+	defer func() { force = originalForce }()
+
+	output := captureStdout(t, func() {
+		if err := restoreServerBackup(runCommandOptions{
+			ConfigPath:   configPath,
+			ServicesPath: servicePath,
+			BackupPath:   backupPath,
+			JSONOutput:   true,
+		}); err != nil {
+			t.Fatalf("restoreServerBackup returned error: %v", err)
+		}
+	})
+
+	var report serverRestoreReport
+	if err := json.Unmarshal([]byte(output), &report); err != nil {
+		t.Fatalf("json.Unmarshal returned error: %v\noutput=%s", err, output)
+	}
+	if report.Mode != "single" {
+		t.Fatalf("expected single restore mode, got %#v", report)
+	}
+	if len(report.Selected) != 1 || report.Selected[0].BackupPath != backupPath {
+		t.Fatalf("expected selected restore backup %q, got %#v", backupPath, report)
 	}
 }
 

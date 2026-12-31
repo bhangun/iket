@@ -84,7 +84,7 @@ func (g *Gateway) proxyHandler(route config.RouterConfig) http.HandlerFunc {
 				logging.String("route_path", route.Path),
 				logging.String("destination", destination),
 			)
-			writePolicyError(g, route, w, http.StatusForbidden, "upstream_host_allowlist", err.Error())
+			writePolicyError(g, route, w, http.StatusForbidden, "upstream_host_allowlist", err.Error(), r)
 			return
 		}
 		if err := enforceRouteProtocol(r, route); err != nil {
@@ -100,7 +100,7 @@ func (g *Gateway) proxyHandler(route config.RouterConfig) http.HandlerFunc {
 			if strings.Contains(strings.ToLower(err.Error()), "content-type") {
 				status = http.StatusUnsupportedMediaType
 			}
-			writePolicyError(g, route, w, status, "protocol", err.Error())
+			writePolicyError(g, route, w, status, "protocol", err.Error(), r)
 			return
 		}
 		if err := enforceRequiredRequestHeaders(r, route); err != nil {
@@ -109,7 +109,46 @@ func (g *Gateway) proxyHandler(route config.RouterConfig) http.HandlerFunc {
 				logging.String("policy_reason", "required_header"),
 				logging.String("route_path", route.Path),
 			)
-			writePolicyError(g, route, w, http.StatusBadRequest, "required_header", err.Error())
+			writePolicyError(g, route, w, http.StatusBadRequest, "required_header", err.Error(), r)
+			return
+		}
+		if err := enforceGeoIPPolicy(g, r, route); err != nil {
+			g.logger.Warn("Request rejected by geoip policy",
+				logging.Error(err),
+				logging.String("policy_reason", "geoip_policy"),
+				logging.String("route_path", route.Path),
+			)
+			writePolicyError(g, route, w, http.StatusForbidden, "geoip_policy", err.Error(), r)
+			return
+		}
+		if err := enforceAgentContext(r, route); err != nil {
+			g.logger.Warn("Request rejected by agent context policy",
+				logging.Error(err),
+				logging.String("policy_reason", "agent_context"),
+				logging.String("route_path", route.Path),
+				logging.String("agent_action_risk", strings.ToLower(strings.TrimSpace(route.AgentActionRisk))),
+			)
+			writePolicyError(g, route, w, http.StatusBadRequest, "agent_context", err.Error(), r)
+			return
+		}
+		if err := enforceAgentActionID(r, route); err != nil {
+			g.logger.Warn("Request rejected by agent action id policy",
+				logging.Error(err),
+				logging.String("policy_reason", "agent_action_id"),
+				logging.String("route_path", route.Path),
+				logging.String("agent_action_risk", strings.ToLower(strings.TrimSpace(route.AgentActionRisk))),
+			)
+			writePolicyError(g, route, w, http.StatusBadRequest, "agent_action_id", err.Error(), r)
+			return
+		}
+		if err := g.enforceAgentApproval(r, route); err != nil {
+			g.logger.Warn("Request rejected by agent approval policy",
+				logging.Error(err),
+				logging.String("policy_reason", "agent_approval"),
+				logging.String("route_path", route.Path),
+				logging.String("agent_action_risk", strings.ToLower(strings.TrimSpace(route.AgentActionRisk))),
+			)
+			writePolicyError(g, route, w, http.StatusBadRequest, "agent_approval", err.Error(), r)
 			return
 		}
 
@@ -134,7 +173,7 @@ func (g *Gateway) proxyHandler(route config.RouterConfig) http.HandlerFunc {
 				logging.String("route_path", route.Path),
 				logging.Int64("max_request_body_bytes", route.MaxRequestBodyBytes),
 			)
-			writePolicyError(g, route, w, http.StatusRequestEntityTooLarge, "request_body_size", err.Error())
+			writePolicyError(g, route, w, http.StatusRequestEntityTooLarge, "request_body_size", err.Error(), r)
 			return
 		}
 		if err := enforceGraphQLRoutePolicy(r, route); err != nil {
@@ -144,7 +183,7 @@ func (g *Gateway) proxyHandler(route config.RouterConfig) http.HandlerFunc {
 				logging.String("policy_reason", reason),
 				logging.String("route_path", route.Path),
 			)
-			writePolicyError(g, route, w, http.StatusForbidden, reason, err.Error())
+			writePolicyError(g, route, w, http.StatusForbidden, reason, err.Error(), r)
 			return
 		}
 		if err := enforceAllowedModels(r, route); err != nil {
@@ -158,7 +197,7 @@ func (g *Gateway) proxyHandler(route config.RouterConfig) http.HandlerFunc {
 			if strings.Contains(err.Error(), "not allowed") {
 				status = http.StatusForbidden
 			}
-			writePolicyError(g, route, w, status, reason, err.Error())
+			writePolicyError(g, route, w, status, reason, err.Error(), r)
 			return
 		}
 		if err := enforceAllowedTools(r, route); err != nil {
@@ -172,7 +211,7 @@ func (g *Gateway) proxyHandler(route config.RouterConfig) http.HandlerFunc {
 			if strings.Contains(err.Error(), "not allowed") {
 				status = http.StatusForbidden
 			}
-			writePolicyError(g, route, w, status, reason, err.Error())
+			writePolicyError(g, route, w, status, reason, err.Error(), r)
 			return
 		}
 		if err := enforceTokenBudgets(r, route); err != nil {
@@ -186,7 +225,7 @@ func (g *Gateway) proxyHandler(route config.RouterConfig) http.HandlerFunc {
 			if strings.Contains(err.Error(), "exceeds") {
 				status = http.StatusForbidden
 			}
-			writePolicyError(g, route, w, status, reason, err.Error())
+			writePolicyError(g, route, w, status, reason, err.Error(), r)
 			return
 		}
 		if err := enforceConversationBudgets(r, route); err != nil {
@@ -200,7 +239,7 @@ func (g *Gateway) proxyHandler(route config.RouterConfig) http.HandlerFunc {
 			if strings.Contains(err.Error(), "exceeds") {
 				status = http.StatusForbidden
 			}
-			writePolicyError(g, route, w, status, reason, err.Error())
+			writePolicyError(g, route, w, status, reason, err.Error(), r)
 			return
 		}
 		if err := enforceRequestBodyPatterns(r, route); err != nil {
@@ -214,7 +253,28 @@ func (g *Gateway) proxyHandler(route config.RouterConfig) http.HandlerFunc {
 			if strings.Contains(err.Error(), "blocked") {
 				status = http.StatusForbidden
 			}
-			writePolicyError(g, route, w, status, reason, err.Error())
+			writePolicyError(g, route, w, status, reason, err.Error(), r)
+			return
+		}
+		if err := g.enforceAgentActionReplay(r, route); err != nil {
+			status, reason := agentActionReplayPolicyStatusReason(err)
+			g.logger.Warn("Request rejected by agent action replay policy",
+				logging.Error(err),
+				logging.String("policy_reason", reason),
+				logging.String("route_path", route.Path),
+				logging.String("agent_action_id", resolvedAgentActionID(r)),
+			)
+			writePolicyError(g, route, w, status, reason, err.Error(), r)
+			return
+		}
+		if err := g.enforceAgentApprovalReplay(r, route); err != nil {
+			status, reason := agentApprovalReplayPolicyStatusReason(err)
+			g.logger.Warn("Request rejected by agent approval replay policy",
+				logging.Error(err),
+				logging.String("policy_reason", reason),
+				logging.String("route_path", route.Path),
+			)
+			writePolicyError(g, route, w, status, reason, err.Error(), r)
 			return
 		}
 
@@ -341,6 +401,7 @@ func (g *Gateway) proxyHandler(route config.RouterConfig) http.HandlerFunc {
 				if requestID := GetRequestID(r); requestID != "" {
 					resp.Header.Set("X-Request-Id", requestID)
 				}
+				setAgentActionIDHeader(resp.Header, r)
 				if strings.TrimSpace(selectedBackend.Host) != "" {
 					resp.Header.Set("X-Gateway-Backend", selectedBackend.Host)
 				}
@@ -372,6 +433,7 @@ func (g *Gateway) proxyHandler(route config.RouterConfig) http.HandlerFunc {
 			if requestID := GetRequestID(r); requestID != "" {
 				resp.Header.Set("X-Request-Id", requestID)
 			}
+			setAgentActionIDHeader(resp.Header, r)
 			if strings.TrimSpace(selectedBackend.Host) != "" {
 				resp.Header.Set("X-Gateway-Backend", selectedBackend.Host)
 			}
@@ -382,6 +444,7 @@ func (g *Gateway) proxyHandler(route config.RouterConfig) http.HandlerFunc {
 			g.recordBackendObservation(route, "failure", "transport_error", http.StatusBadGateway, time.Since(requestStart))
 			g.logger.Error("Proxy error", err, logging.String("destination", destination), logging.String("path", r.URL.Path))
 			w.Header().Set("Content-Type", "application/json")
+			setAgentActionIDHeader(w.Header(), r)
 			w.WriteHeader(http.StatusBadGateway)
 			w.Write([]byte(`{"error":"Bad Gateway","message":"Unable to reach the upstream service"}`))
 		}

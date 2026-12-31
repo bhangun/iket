@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	configpkg "github.com/bhangun/iket/pkg/config"
 	"github.com/bhangun/iket/pkg/core/authcontext"
 	coreerrors "github.com/bhangun/iket/pkg/core/errors"
 	"github.com/bhangun/iket/pkg/plugin"
@@ -93,6 +94,13 @@ func (o *OAuth2Plugin) Initialize(config map[string]interface{}) error {
 	if clientSecret, ok := config["client_secret"].(string); ok {
 		o.clientSecret = clientSecret
 	}
+	if clientSecretRef, ok := config["client_secret_ref"].(string); ok && strings.TrimSpace(clientSecretRef) != "" {
+		resolved, err := configpkg.ResolveSecretRef(clientSecretRef)
+		if err != nil {
+			return coreerrors.NewConfigError("failed to resolve oauth2 client_secret_ref", err)
+		}
+		o.clientSecret = resolved
+	}
 
 	if skipPaths, ok := config["skip_paths"].([]interface{}); ok {
 		for _, path := range skipPaths {
@@ -112,7 +120,7 @@ func (o *OAuth2Plugin) Initialize(config map[string]interface{}) error {
 	}
 
 	if o.clientID == "" || o.clientSecret == "" {
-		return coreerrors.NewRequiredFieldError("client_id and client_secret are required for OAuth2 plugin")
+		return coreerrors.NewRequiredFieldError("client_id and client_secret or client_secret_ref are required for OAuth2 plugin")
 	}
 
 	return nil

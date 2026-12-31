@@ -1,22 +1,17 @@
 package api
 
 import (
-	"encoding/json"
-	"errors"
 	"fmt"
 	coreerrors "github.com/bhangun/iket/pkg/core/errors"
 	"github.com/gorilla/mux"
-	"io/fs"
 	"net/http"
-	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 )
 
 func (api *ManagementAPI) listNotificationDeliveries(w http.ResponseWriter, r *http.Request) {
-	records, err := listNotificationDeliveryRecords()
+	records, err := api.listNotificationDeliveryRecords()
 	if err != nil {
 		api.writeManagedError(w, managedConfigError("Failed to list notification deliveries", err), http.StatusInternalServerError)
 		return
@@ -35,7 +30,7 @@ func (api *ManagementAPI) listNotificationDeliveries(w http.ResponseWriter, r *h
 }
 
 func (api *ManagementAPI) getNotificationDelivery(w http.ResponseWriter, r *http.Request) {
-	record, err := loadNotificationDeliveryRecord(mux.Vars(r)["id"])
+	record, err := api.loadNotificationDeliveryRecord(mux.Vars(r)["id"])
 	if err != nil {
 		api.writeManagedError(w, err, http.StatusNotFound)
 		return
@@ -44,7 +39,7 @@ func (api *ManagementAPI) getNotificationDelivery(w http.ResponseWriter, r *http
 }
 
 func (api *ManagementAPI) replayNotificationDelivery(w http.ResponseWriter, r *http.Request) {
-	record, err := loadNotificationDeliveryRecord(mux.Vars(r)["id"])
+	record, err := api.loadNotificationDeliveryRecord(mux.Vars(r)["id"])
 	if err != nil {
 		api.writeManagedError(w, err, http.StatusNotFound)
 		return
@@ -69,7 +64,7 @@ func (api *ManagementAPI) replayNotificationDelivery(w http.ResponseWriter, r *h
 }
 
 func (api *ManagementAPI) replayFailedNotificationDeliveries(w http.ResponseWriter, r *http.Request) {
-	records, err := listNotificationDeliveryRecords()
+	records, err := api.listNotificationDeliveryRecords()
 	if err != nil {
 		api.writeManagedError(w, managedConfigError("Failed to list notification deliveries", err), http.StatusInternalServerError)
 		return
@@ -99,7 +94,7 @@ func (api *ManagementAPI) replayFailedNotificationDeliveries(w http.ResponseWrit
 		if strings.TrimSpace(id) == "" {
 			continue
 		}
-		record, err := loadNotificationDeliveryRecord(id)
+		record, err := api.loadNotificationDeliveryRecord(id)
 		if err != nil {
 			continue
 		}
@@ -133,51 +128,56 @@ func (api *ManagementAPI) replayFailedNotificationDeliveries(w http.ResponseWrit
 }
 
 func saveNotificationDeliveryRecord(record notificationDeliveryRecord) error {
+	return saveNotificationDeliveryRecordWithStore(defaultManagementAdminStore(), record)
+}
+
+func (api *ManagementAPI) saveNotificationDeliveryRecord(record notificationDeliveryRecord) error {
+	return saveNotificationDeliveryRecordWithStore(api.effectiveAdminStore(), record)
+}
+
+func saveNotificationDeliveryRecordWithStore(store AdminStore, record notificationDeliveryRecord) error {
 	if strings.TrimSpace(record.ID) == "" {
 		return fmt.Errorf("notification delivery id is required")
 	}
-	if err := os.MkdirAll(notificationDeliveriesDir(), 0755); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(record, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(notificationDeliveriesDir(), record.ID+".json"), data, 0644)
+	store = adminStoreOrDefault(store)
+	_, err := store.WriteJSONRecord(AdminCollectionNotificationDeliveries, record.ID, record)
+	return err
 }
 
 func loadNotificationDeliveryRecord(id string) (*notificationDeliveryRecord, error) {
-	data, err := os.ReadFile(filepath.Join(notificationDeliveriesDir(), id+".json"))
+	return loadNotificationDeliveryRecordWithStore(defaultManagementAdminStore(), id)
+}
+
+func (api *ManagementAPI) loadNotificationDeliveryRecord(id string) (*notificationDeliveryRecord, error) {
+	return loadNotificationDeliveryRecordWithStore(api.effectiveAdminStore(), id)
+}
+
+func loadNotificationDeliveryRecordWithStore(store AdminStore, id string) (*notificationDeliveryRecord, error) {
+	record, err := readAdminJSONRecordValue[notificationDeliveryRecord](store, AdminCollectionNotificationDeliveries, id)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
+		if isAdminRecordNotFound(err) {
 			return nil, coreerrors.New(coreerrors.CodeNotificationDeliveryNotFound, "Notification delivery not found")
 		}
 		return nil, err
 	}
-	var record notificationDeliveryRecord
-	if err := json.Unmarshal(data, &record); err != nil {
-		return nil, err
-	}
-	return &record, nil
+	return record, nil
 }
 
 func listNotificationDeliveryRecords() ([]map[string]interface{}, error) {
-	if err := os.MkdirAll(notificationDeliveriesDir(), 0755); err != nil {
-		return nil, err
-	}
-	files, err := os.ReadDir(notificationDeliveriesDir())
+	return listNotificationDeliveryRecordsWithStore(defaultManagementAdminStore())
+}
+
+func (api *ManagementAPI) listNotificationDeliveryRecords() ([]map[string]interface{}, error) {
+	return listNotificationDeliveryRecordsWithStore(api.effectiveAdminStore())
+}
+
+func listNotificationDeliveryRecordsWithStore(store AdminStore) ([]map[string]interface{}, error) {
+	deliveryRecords, err := listAdminJSONRecordValues[notificationDeliveryRecord](store, AdminCollectionNotificationDeliveries)
 	if err != nil {
 		return nil, err
 	}
-	records := make([]map[string]interface{}, 0, len(files))
-	for _, file := range files {
-		if file.IsDir() || filepath.Ext(file.Name()) != ".json" {
-			continue
-		}
-		record, err := loadNotificationDeliveryRecord(strings.TrimSuffix(file.Name(), ".json"))
-		if err != nil {
-			continue
-		}
+	records := make([]map[string]interface{}, 0, len(deliveryRecords))
+	for _, record := range deliveryRecords {
 		records = append(records, map[string]interface{}{
 			"id":               record.ID,
 			"event":            record.Event,

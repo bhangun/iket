@@ -3,11 +3,8 @@ package gateway
 import (
 	"context"
 	"crypto/rsa"
-	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -31,6 +28,23 @@ func (g *Gateway) jwtAuthMiddleware(cfg config.JWTConfig) func(http.Handler) htt
 	var jwksResolver *numouJWKSResolver
 	var jwksInitErr error
 	var useRS256 bool
+	resolvedSecret := cfg.Secret
+	if ref := strings.TrimSpace(cfg.SecretRef); ref != "" {
+		if secret, err := config.ResolveSecretRef(ref); err == nil {
+			resolvedSecret = secret
+		} else {
+			g.logger.Warn("Failed to resolve JWT secret ref", logging.Error(err))
+		}
+	}
+	resolvedPublicKeyFile := cfg.PublicKeyFile
+	var resolvedPublicKeyPEM []byte
+	if ref := strings.TrimSpace(cfg.PublicKeyRef); ref != "" {
+		if pemValue, err := config.ResolveSecretRef(ref); err == nil {
+			resolvedPublicKeyPEM = []byte(pemValue)
+		} else {
+			g.logger.Warn("Failed to resolve JWT public key ref", logging.Error(err))
+		}
+	}
 	if cfg.Enabled && cfg.NumouAccessTokens && cfg.JWKSURL != "" {
 		jwksResolver, jwksInitErr = newNumouJWKSResolver(cfg)
 		if jwksInitErr != nil {
@@ -38,8 +52,16 @@ func (g *Gateway) jwtAuthMiddleware(cfg config.JWTConfig) func(http.Handler) htt
 		} else {
 			useRS256 = true
 		}
-	} else if cfg.Enabled && contains(cfg.Algorithms, "RS256") && cfg.PublicKeyFile != "" {
-		k, err := loadRSAPublicKey(cfg.PublicKeyFile)
+	} else if cfg.Enabled && contains(cfg.Algorithms, "RS256") && resolvedPublicKeyFile != "" {
+		k, err := loadRSAPublicKey(resolvedPublicKeyFile)
+		if err == nil {
+			pubKey = k
+			useRS256 = true
+		} else {
+			g.logger.Warn("Failed to load RS256 public key", logging.Error(err))
+		}
+	} else if cfg.Enabled && contains(cfg.Algorithms, "RS256") && len(resolvedPublicKeyPEM) > 0 {
+		k, err := config.LoadRSAPublicKeyPEM(resolvedPublicKeyPEM)
 		if err == nil {
 			pubKey = k
 			useRS256 = true
@@ -98,7 +120,7 @@ func (g *Gateway) jwtAuthMiddleware(cfg config.JWTConfig) func(http.Handler) htt
 					if token.Method.Alg() != "HS256" {
 						return nil, errors.New("unexpected signing method")
 					}
-					return []byte(cfg.Secret), nil
+					return []byte(resolvedSecret), nil
 				})
 			}
 			if err != nil || !token.Valid {
@@ -166,21 +188,5 @@ func contains(arr []string, s string) bool {
 }
 
 func loadRSAPublicKey(path string) (*rsa.PublicKey, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	block, _ := pem.Decode(data)
-	if block == nil || block.Type != "PUBLIC KEY" {
-		return nil, errors.New("failed to decode PEM block containing public key")
-	}
-	pub, err := x509.ParsePKIXPublicKey(block.Bytes)
-	if err != nil {
-		return nil, err
-	}
-	rsaPub, ok := pub.(*rsa.PublicKey)
-	if !ok {
-		return nil, errors.New("not an RSA public key")
-	}
-	return rsaPub, nil
+	return config.LoadRSAPublicKey(path)
 }

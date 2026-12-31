@@ -18,6 +18,8 @@ func NewConfigValidator() *ConfigValidator {
 		rules: []ValidationRule{
 			&ServerConfigRule{},
 			&SecurityConfigRule{},
+			&StorageConfigRule{},
+			&IdentityConfigRule{},
 			&ServicesConfigRule{},
 			&PluginsConfigRule{},
 			&StorageConfigRule{},

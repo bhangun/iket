@@ -508,6 +508,14 @@ func (g *Gateway) accessLogMiddleware() func(http.Handler) http.Handler {
 	}
 }
 
+func (g *Gateway) trustedProxyCIDRs() []string {
+	cfg := g.GetConfig()
+	if cfg == nil {
+		return nil
+	}
+	return cfg.Security.TrustedProxyCIDRs
+}
+
 // metricsMiddleware tracks request metrics
 func (g *Gateway) metricsMiddleware() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {

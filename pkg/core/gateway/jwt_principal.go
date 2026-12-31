@@ -2,9 +2,11 @@ package gateway
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/bhangun/iket/pkg/config"
 	"github.com/bhangun/iket/pkg/core/authcontext"
 	"github.com/golang-jwt/jwt/v4"
 )
@@ -13,7 +15,7 @@ func principalFromMapClaims(claims jwt.MapClaims) authcontext.Principal {
 	subject := stringClaim(claims, "sub")
 	userID := firstNonEmpty(stringClaim(claims, "user_id"), subject)
 	return authcontext.Principal{
-		Source:    "jwt",
+		Source:    principalSourceJWT,
 		Subject:   subject,
 		UserID:    userID,
 		Username:  firstNonEmpty(stringClaim(claims, "username"), stringClaim(claims, "preferred_username"), stringClaim(claims, "name")),
@@ -30,7 +32,57 @@ func principalFromMapClaims(claims jwt.MapClaims) authcontext.Principal {
 		Audience:  stringListClaim(claims, "aud"),
 		ExpiresAt: unixClaimTime(claims, "exp"),
 		IssuedAt:  unixClaimTime(claims, "iat"),
+		Custom:    mapClaimsCustomAttributes(claims),
 	}
+}
+
+func principalFromMapClaimsWithClaimMap(claims jwt.MapClaims, claimMap *config.IdentityClaimMap) authcontext.Principal {
+	if claimMap == nil {
+		return principalFromMapClaims(claims)
+	}
+
+	subject := firstMappedStringClaim(claims, claimMap.Subject)
+	clientID := firstMappedStringClaim(claims, claimMap.ClientID)
+	tenant := firstMappedStringClaims(claims, claimMap.Tenant)
+	roles := firstMappedStringClaims(claims, claimMap.Roles)
+	groups := firstMappedStringClaims(claims, claimMap.Groups)
+	scopes := firstMappedStringClaims(claims, claimMap.Scopes)
+
+	principal := authcontext.Principal{
+		Source:    principalSourceJWT,
+		Subject:   firstNonEmpty(subject, stringClaim(claims, "sub")),
+		UserID:    firstNonEmpty(subject, stringClaim(claims, "user_id"), stringClaim(claims, "sub")),
+		Username:  firstNonEmpty(stringClaim(claims, "username"), stringClaim(claims, "preferred_username"), stringClaim(claims, "name")),
+		Email:     stringClaim(claims, "email"),
+		Roles:     fallbackStringList(roles, stringListClaim(claims, "roles", "role")),
+		Groups:    fallbackStringList(groups, stringListClaim(claims, "groups", "group")),
+		Scopes:    fallbackStringList(scopes, scopesFromMapClaims(claims)),
+		ClientID:  firstNonEmpty(clientID, stringClaim(claims, "client_id"), stringClaim(claims, "azp")),
+		Issuer:    stringClaim(claims, "iss"),
+		Audience:  stringListClaim(claims, "aud"),
+		ExpiresAt: unixClaimTime(claims, "exp"),
+		IssuedAt:  unixClaimTime(claims, "iat"),
+		Custom:    mapClaimsCustomAttributes(claims),
+	}
+	if len(tenant) > 0 {
+		if principal.Custom == nil {
+			principal.Custom = map[string]string{}
+		}
+		principal.Custom["tenant"] = tenant[0]
+	}
+	for key, paths := range claimMap.Custom {
+		if values := firstMappedStringClaims(claims, paths); len(values) > 0 {
+			if principal.Custom == nil {
+				principal.Custom = map[string]string{}
+			}
+			principal.Custom[key] = strings.Join(values, ",")
+		}
+	}
+	return principal
+}
+
+func NormalizePrincipalWithClaimMap(claims jwt.MapClaims, claimMap *config.IdentityClaimMap) authcontext.Principal {
+	return principalFromMapClaimsWithClaimMap(claims, claimMap)
 }
 
 func scopesFromMapClaims(claims jwt.MapClaims) []string {
@@ -91,6 +143,92 @@ func stringListValue(value interface{}) []string {
 		}
 		return nil
 	}
+}
+
+func mapClaimsCustomAttributes(claims jwt.MapClaims) map[string]string {
+	custom := map[string]string{}
+	for _, key := range []string{"tenant", "realm", "azp", "client_id"} {
+		if value := stringClaim(claims, key); value != "" {
+			custom[key] = value
+		}
+	}
+	for _, key := range []string{"groups", "roles", "scope", "scopes"} {
+		if values := stringListClaim(claims, key); len(values) > 0 {
+			custom[key] = strings.Join(values, ",")
+		} else if value := stringClaim(claims, key); value != "" {
+			custom[key] = value
+		}
+	}
+	if len(custom) == 0 {
+		return nil
+	}
+	return custom
+}
+
+func firstMappedStringClaim(claims jwt.MapClaims, path string) string {
+	values := firstMappedStringClaims(claims, []string{path})
+	if len(values) == 0 {
+		return ""
+	}
+	return values[0]
+}
+
+func firstMappedStringClaims(claims jwt.MapClaims, paths []string) []string {
+	for _, path := range paths {
+		if values := mappedStringClaims(claims, path); len(values) > 0 {
+			return values
+		}
+	}
+	return nil
+}
+
+func mappedStringClaims(claims jwt.MapClaims, path string) []string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil
+	}
+	value, ok := resolveNestedClaimValue(map[string]interface{}(claims), strings.Split(path, "."))
+	if !ok {
+		return nil
+	}
+	return stringListValue(value)
+}
+
+func resolveNestedClaimValue(value interface{}, segments []string) (interface{}, bool) {
+	if len(segments) == 0 {
+		return value, true
+	}
+
+	segment := strings.TrimSpace(segments[0])
+	switch typed := value.(type) {
+	case map[string]interface{}:
+		next, ok := typed[segment]
+		if !ok {
+			return nil, false
+		}
+		return resolveNestedClaimValue(next, segments[1:])
+	case jwt.MapClaims:
+		next, ok := typed[segment]
+		if !ok {
+			return nil, false
+		}
+		return resolveNestedClaimValue(next, segments[1:])
+	case []interface{}:
+		index, err := strconv.Atoi(segment)
+		if err != nil || index < 0 || index >= len(typed) {
+			return nil, false
+		}
+		return resolveNestedClaimValue(typed[index], segments[1:])
+	default:
+		return nil, false
+	}
+}
+
+func fallbackStringList(primary []string, fallback []string) []string {
+	if len(primary) > 0 {
+		return primary
+	}
+	return fallback
 }
 
 func trimmedStrings(values []string) []string {

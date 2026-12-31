@@ -134,6 +134,24 @@ func TestMatchRouteTemplate(t *testing.T) {
 	}
 }
 
+func TestMatchRouteTemplateHandlesDecodedSpaces(t *testing.T) {
+	route := config.RouterConfig{
+		Path:    "/{realm}/auth/social/{rest:.*}",
+		Methods: []string{"POST"},
+	}
+
+	vars, matched := MatchRouteTemplate(route, "POST", "/jahsy/auth/social/invite/Iqbl Jr", nil)
+	if !matched {
+		t.Fatalf("expected route to match")
+	}
+	if vars["realm"] != "jahsy" {
+		t.Fatalf("expected realm jahsy, got %q", vars["realm"])
+	}
+	if vars["rest"] != "invite/Iqbl Jr" {
+		t.Fatalf("expected decoded rest path, got %q", vars["rest"])
+	}
+}
+
 func TestResolveRouteMatchPrefersMoreSpecificRoute(t *testing.T) {
 	routes := []config.RouterConfig{
 		{
@@ -244,6 +262,34 @@ func TestResolveRouteMatchPrefersPercentageScopedRouteForMatchingBucket(t *testi
 	}
 	if match.Route.Name != "canary" {
 		t.Fatalf("expected canary route, got %q", match.Route.Name)
+	}
+}
+
+func TestExplainRouteMatchesReportsHeaderAndRolloutReasons(t *testing.T) {
+	routes := []config.RouterConfig{
+		{
+			Path:         "/auth/profile",
+			Methods:      []string{"GET"},
+			Name:         "headered",
+			MatchHeaders: map[string]string{"X-Tenant": "alpha"},
+		},
+		{
+			Path:         "/auth/profile",
+			Methods:      []string{"GET"},
+			Name:         "canary",
+			MatchPercent: 1,
+		},
+	}
+
+	explanations := ExplainRouteMatches(routes, "GET", "/auth/profile", nil, "definitely-not-in-1-percent")
+	if len(explanations) != 2 {
+		t.Fatalf("expected two explanations, got %d", len(explanations))
+	}
+	if explanations[0].MatchReason != "header_mismatch" {
+		t.Fatalf("expected first route to report header_mismatch, got %q", explanations[0].MatchReason)
+	}
+	if explanations[1].MatchReason != "rollout_gate_mismatch" {
+		t.Fatalf("expected second route to report rollout_gate_mismatch, got %q", explanations[1].MatchReason)
 	}
 }
 

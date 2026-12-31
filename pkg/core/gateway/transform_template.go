@@ -58,6 +58,16 @@ func resolveTransformTemplateWithResponseContext(r *http.Request, responseCtx *r
 				return requestID
 			}
 			return r.Header.Get("X-Request-Id")
+		case token == "agent_action_id":
+			if actionID := GetAgentActionID(r); actionID != "" {
+				return actionID
+			}
+			return r.Header.Get(agentActionIDHeader)
+		case strings.HasPrefix(token, "geo."):
+			if info, ok := GetGeoIP(r); ok {
+				return geoIPValue(info, strings.TrimSpace(strings.TrimPrefix(token, "geo.")))
+			}
+			return ""
 		case strings.HasPrefix(token, "query."):
 			return r.URL.Query().Get(strings.TrimSpace(strings.TrimPrefix(token, "query.")))
 		case strings.HasPrefix(token, "var."):

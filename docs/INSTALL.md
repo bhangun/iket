@@ -540,10 +540,12 @@ Then import them:
 iket cert import \
   --name remote-prod \
   --url https://<server-ip>:8443 \
-  --cert-dir ~/.iket/certs/remote-prod
+  --cert-dir ~/.iket/certs/remote-prod \
+  --instance-id prod-01
 ```
 
 Use `https://` for port `8443`. `http://<server-ip>:8443` is invalid because that port serves TLS.
+`iket cert import` derives and stores `server_fingerprint` from `ca.crt` by default; pass `--server-fingerprint sha256:<digest>` when you want the import to fail unless the copied CA matches an expected trust anchor.
 
 If `iket cert import` fails with an error like:
 
@@ -594,11 +596,26 @@ Create a short-lived enrollment token on an already-admin-capable machine:
 iket enroll create-token --name laptop-admin --out ./enroll.json
 ```
 
+The output file is a bearer secret. The CLI writes it privately, refuses to replace an existing path before creating the server-side token unless you pass `--out-overwrite`, and does not echo the token to stdout unless you also pass `--print-token`.
+
+The enrollment bundle includes the server's stable `instance_id`, `ca_pem`, `server_fingerprint`, and intended management `server_url`. The server only redeems the token while that issued identity metadata still matches, claims redemption under a per-token lock, and returns an already-used conflict for duplicate or racing redemption attempts. Enrollment create, redeem, revoke, and failed-redeem actions emit management events for notification webhooks without including the bearer token secret. The redeeming CLI validates `id.secret` token syntax locally with safe components up to 128 characters each, validates the fingerprint metadata against a single currently valid, CA-capable trust-anchor certificate, rejects a redemption response that tries to change the saved management URL, and verifies that the returned client certificate matches the generated key/CSR, chains to the enrollment CA, and is not CA-capable before writing the new context. After enrollment, normal remote CLI commands also verify the stored identity metadata before calling the management API.
+
+If your gateway has `security.enableBasicAuth: true`, export admin credentials from your shell or CI secret store before running remote CLI commands:
+
+```bash
+export IKET_ADMIN_USER=admin
+export IKET_ADMIN_PASSWORD='<admin-password>'
+```
+
+For multiple contexts in the same environment, add a context suffix such as `IKET_ADMIN_USER_REMOTE_PROD` / `IKET_ADMIN_PASSWORD_REMOTE_PROD` for a context named `remote-prod`. These env vars are intentionally not written into `~/.iket/cli-config.yaml`.
+
 Then move only that token bundle to the target machine and redeem it there:
 
 ```bash
 iket enroll use --file ./enroll.json --name remote-prod
 ```
+
+If a context named `remote-prod` already exists, the CLI refuses locally before redeeming the one-time token. Use `--overwrite` only when you intentionally want to replace that saved context and its managed key material.
 
 Quick checks when the cert location feels unclear:
 
@@ -689,7 +706,7 @@ After installation, configuration and certificates are located in `~/.iket/`:
 ```
 ~/.iket/
 ├── config.yaml          # Gateway Server configuration
-├── cli-config.yaml      # Iket CLI Context configuration (active profiles)
+├── cli-config.yaml      # iket management context configuration (active profiles)
 └── certs/               # mTLS certificates
     ├── ca.crt
     ├── server.crt
@@ -714,12 +731,17 @@ Manage multiple server profiles (Local, Docker, Production):
 # List all configured contexts
 iket context list
 
-# Add a new context manually
-iket context add prod --url https://api.example.com:8443 --ca ~/.iket/certs/ca.crt
+# Add a new context manually; the server fingerprint is derived from the CA
+iket context add prod --url https://api.example.com:8443 --ca ~/.iket/certs/ca.crt --instance-id prod-01
 
 # Switch the active context
 iket context use prod
+
+# Verify files, trust metadata, and live instance identity
+iket context test prod
 ```
+
+`iket context test` also reports whether admin Basic Auth env vars are not configured, configured globally, configured for that context, or incomplete. It prints only env var names, never credential values.
 
 ### 4. Multi-Environment Scenario
 The Context system is designed to handle complex setups across Local, Docker, and Remote environments seamlessly.
@@ -973,7 +995,6 @@ curl -fsSL https://raw.githubusercontent.com/andalus-ai/iket/main/scripts/uninst
 
 The uninstall script removes:
 - `/usr/local/bin/iket`
-- `/usr/local/bin/iket-cli`
 - `/usr/local/bin/iket-server`
 - `/usr/local/bin/iket-gateway`
 - `/etc/systemd/system/iket.service` when present

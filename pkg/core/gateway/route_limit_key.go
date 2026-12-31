@@ -142,7 +142,7 @@ func apiKeyBucketKey(r *http.Request) string {
 func apiKeyPrincipalBucketKey(principal authcontext.Principal) string {
 	source := strings.ToLower(strings.TrimSpace(principal.Source))
 	switch source {
-	case "apikey":
+	case principalSourceAPIKey:
 		if clientID := firstNonEmpty(strings.TrimSpace(principal.ClientID), strings.TrimSpace(principal.Subject), strings.TrimSpace(principal.UserID)); clientID != "" {
 			return "apikey:" + clientID
 		}
@@ -151,7 +151,7 @@ func apiKeyPrincipalBucketKey(principal authcontext.Principal) string {
 				return "apikey_fingerprint:" + fingerprint
 			}
 		}
-	case "client_credentials":
+	case principalSourceClientCredentials:
 		if clientID := firstNonEmpty(strings.TrimSpace(principal.ClientID), strings.TrimSpace(principal.Subject), strings.TrimSpace(principal.UserID)); clientID != "" {
 			return "basic:" + clientID
 		}
@@ -178,7 +178,7 @@ func jwtSubjectBucketKey(r *http.Request) string {
 
 func isJWTSubjectPrincipal(source string) bool {
 	switch strings.ToLower(strings.TrimSpace(source)) {
-	case "jwt", "oauth2":
+	case principalSourceJWT, principalSourceOAuth2:
 		return true
 	default:
 		return false

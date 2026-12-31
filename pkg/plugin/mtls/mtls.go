@@ -7,11 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/bhangun/iket/pkg/config"
 	"github.com/bhangun/iket/pkg/core/authcontext"
 	coreerrors "github.com/bhangun/iket/pkg/core/errors"
 	"github.com/bhangun/iket/pkg/plugin"
@@ -20,6 +20,7 @@ import (
 type MTLSPlugin struct {
 	enabled       bool
 	caFile        string
+	caRef         string
 	caPool        *x509.CertPool
 	allowedCNs    []string
 	allowedOUs    []string
@@ -77,6 +78,9 @@ func (m *MTLSPlugin) Initialize(config map[string]interface{}) error {
 	if caFile, ok := config["ca_file"].(string); ok {
 		m.caFile = caFile
 	}
+	if caRef, ok := config["ca_ref"].(string); ok {
+		m.caRef = caRef
+	}
 
 	if allowedCNs, ok := config["allowed_cns"].([]interface{}); ok {
 		for _, cn := range allowedCNs {
@@ -115,11 +119,11 @@ func (m *MTLSPlugin) Initialize(config map[string]interface{}) error {
 }
 
 func (m *MTLSPlugin) loadCACertPool() error {
-	if m.caFile == "" {
-		return coreerrors.NewRequiredFieldError("ca_file is required for mTLS plugin")
+	if m.caFile == "" && m.caRef == "" {
+		return coreerrors.NewRequiredFieldError("ca_file or ca_ref is required for mTLS plugin")
 	}
 
-	caCert, err := os.ReadFile(m.caFile)
+	caCert, err := config.ResolveTLSMaterial(m.caFile, m.caRef)
 	if err != nil {
 		return coreerrors.NewConfigError("failed to read CA certificate", err)
 	}
@@ -297,9 +301,9 @@ func (m *MTLSPlugin) Health() error {
 	}
 
 	// Check if CA file exists
-	if m.caFile != "" {
-		if _, err := os.Stat(m.caFile); os.IsNotExist(err) {
-			return coreerrors.NewConfigError(fmt.Sprintf("CA file not found: %s", m.caFile), nil)
+	if m.caFile != "" || m.caRef != "" {
+		if _, err := config.ResolveTLSMaterial(m.caFile, m.caRef); err != nil {
+			return coreerrors.NewConfigError(fmt.Sprintf("CA file not found: %s", m.caFile), err)
 		}
 	}
 

@@ -26,6 +26,9 @@ func (r *ServicesConfigRule) Validate(cfg *Config) error {
 	if err := validateGlobalAIPolicyPresets(cfg); err != nil {
 		return err
 	}
+	if err := validateGlobalIdentityProjectionPresets(cfg); err != nil {
+		return err
+	}
 	for i, serviceConfig := range cfg.Services {
 		if err := validateServiceConfig(cfg, i, serviceConfig); err != nil {
 			return err

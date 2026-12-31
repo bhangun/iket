@@ -39,7 +39,7 @@ func (api *ManagementAPI) applyReadyProposalQueue(w http.ResponseWriter, r *http
 		return
 	}
 
-	proposals, err := listConfigProposals()
+	proposals, err := api.listConfigProposals()
 	if err != nil {
 		api.writeManagedError(w, managedConfigError("Failed to list proposals", err), http.StatusInternalServerError)
 		return
@@ -56,7 +56,7 @@ func (api *ManagementAPI) applyReadyProposalQueue(w http.ResponseWriter, r *http
 		if strings.TrimSpace(id) == "" {
 			continue
 		}
-		record, err := loadConfigProposal(id)
+		record, err := api.loadConfigProposal(id)
 		if err != nil {
 			continue
 		}
@@ -201,7 +201,7 @@ func (api *ManagementAPI) approveReadyProposalQueue(w http.ResponseWriter, r *ht
 		return
 	}
 
-	proposals, err := listConfigProposals()
+	proposals, err := api.listConfigProposals()
 	if err != nil {
 		api.writeManagedError(w, managedConfigError("Failed to list proposals", err), http.StatusInternalServerError)
 		return
@@ -218,7 +218,7 @@ func (api *ManagementAPI) approveReadyProposalQueue(w http.ResponseWriter, r *ht
 		if strings.TrimSpace(id) == "" {
 			continue
 		}
-		record, err := loadConfigProposal(id)
+		record, err := api.loadConfigProposal(id)
 		if err != nil {
 			continue
 		}

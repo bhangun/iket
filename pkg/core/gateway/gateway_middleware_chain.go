@@ -9,8 +9,13 @@ import (
 	"github.com/bhangun/iket/pkg/plugin"
 )
 
+type gatewayConfigAwarePlugin interface {
+	SetGatewayConfig(*config.Config)
+}
+
 // setupMiddleware configures the middleware chain.
 func (g *Gateway) setupMiddleware() error {
+	g.router.Use(g.clientContextMiddleware())
 	g.router.Use(g.routeContextMiddleware())
 	if len(g.config.Security.Clients) > 0 {
 		g.router.Use(g.clientCredentialAuthMiddleware())
@@ -23,8 +28,10 @@ func (g *Gateway) setupMiddleware() error {
 		jwtCfg := config.JWTConfig{
 			Enabled:       g.config.Security.Jwt.Enabled,
 			Secret:        g.config.Security.Jwt.Secret,
+			SecretRef:     g.config.Security.Jwt.SecretRef,
 			Algorithms:    g.config.Security.Jwt.Algorithms,
 			PublicKeyFile: g.config.Security.Jwt.PublicKeyFile,
+			PublicKeyRef:  g.config.Security.Jwt.PublicKeyRef,
 			Required:      g.config.Security.Jwt.Required,
 			NumouAccessTokens: g.config.Security.Jwt.NumouAccessTokens,
 			Issuer:        g.config.Security.Jwt.Issuer,
@@ -35,10 +42,16 @@ func (g *Gateway) setupMiddleware() error {
 	}
 
 	for pluginName, pluginConfig := range g.config.Plugins {
+		if g.isGeoIPProviderPluginName(pluginName) {
+			continue
+		}
 		p, err := g.pluginRegistry.Get(pluginName)
 		if err != nil {
 			g.logger.Warn("Plugin not found", logging.String("plugin", pluginName), logging.Error(err))
 			continue
+		}
+		if aware, ok := p.(gatewayConfigAwarePlugin); ok {
+			aware.SetGatewayConfig(g.config)
 		}
 		if err := p.Initialize(pluginConfig); err != nil {
 			g.logger.Warn("Failed to initialize global plugin", logging.String("plugin", pluginName), logging.Error(err))
@@ -51,6 +64,12 @@ func (g *Gateway) setupMiddleware() error {
 
 	g.router.Use(g.errorLoggingMiddleware())
 	return nil
+}
+
+func (g *Gateway) isGeoIPProviderPluginName(pluginName string) bool {
+	g.geoIPMu.RLock()
+	defer g.geoIPMu.RUnlock()
+	return g.geoIPResolver != nil && g.geoIPResolver.providerName == pluginName
 }
 
 // clientCredentialAuthMiddleware enforces HTTP Basic Auth using security.clients.

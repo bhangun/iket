@@ -1,4 +1,6 @@
 name: CI
+permissions:
+  contents: read
 on:
   push:
     branches: [ main ]
@@ -18,9 +20,28 @@ jobs:
       run: bash -n scripts/install.sh
     - name: Test installer preflight validation
       run: bash tests/installer_preflight_test.sh
+    - name: Test OpenAPI tooling
+      run: go test ./plugins/openapi ./cmd/iket-cli
     - name: Build server
       run: CGO_ENABLED=0 go build -o iket-server ./cmd/iket
     - name: Build client
       run: CGO_ENABLED=0 go build -o iket ./cmd/iket-cli
     - name: Test all packages
       run: CGO_ENABLED=0 go test ./...
+    - name: Checkout website contract
+      uses: actions/checkout@v4
+      with:
+        repository: iket-gateway/iket-gateway.github.io
+        path: iket-website
+    - name: Check management OpenAPI contract
+      env:
+        IKET_WEBSITE_DIR: iket-website
+        IKET_CONTRACT_REPORT_DIR: reports/openapi
+      run: bash scripts/check-management-openapi-contract.sh
+    - name: Upload OpenAPI contract reports
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: openapi-contract-reports
+        path: reports/openapi
+        if-no-files-found: ignore

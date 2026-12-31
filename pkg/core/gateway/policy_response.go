@@ -32,9 +32,10 @@ func replaceResponseWithPolicyError(g *Gateway, route config.RouterConfig, resp 
 	if strings.TrimSpace(reason) != "" {
 		resp.Header.Set(policyHitHeader, reason)
 	}
+	setAgentActionIDHeader(resp.Header, resp.Request)
 }
 
-func writePolicyError(g *Gateway, route config.RouterConfig, w http.ResponseWriter, statusCode int, reason string, message string) {
+func writePolicyError(g *Gateway, route config.RouterConfig, w http.ResponseWriter, statusCode int, reason string, message string, requests ...*http.Request) {
 	if w == nil {
 		return
 	}
@@ -43,6 +44,9 @@ func writePolicyError(g *Gateway, route config.RouterConfig, w http.ResponseWrit
 	}
 	if strings.TrimSpace(reason) != "" {
 		w.Header().Set(policyHitHeader, reason)
+	}
+	for _, req := range requests {
+		setAgentActionIDHeader(w.Header(), req)
 	}
 	http.Error(w, message, statusCode)
 }

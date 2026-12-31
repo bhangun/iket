@@ -9,6 +9,7 @@ export PATH=$PATH:/opt/homebrew/bin:/usr/local/bin
 
 BIN_DIR="./bin"
 mkdir -p $BIN_DIR
+VERSION=$(git describe --tags --always 2>/dev/null || echo "dev")
 
 # Check if we should cross-compile for Linux
 if [ "${1:-}" == "--linux" ]; then
@@ -27,9 +28,9 @@ else
 fi
 
 echo "Building Iket Gateway..."
-go build -o $BIN_DIR/iket-server ./cmd/iket
+go build -ldflags "-X github.com/bhangun/iket/pkg/app.Version=$VERSION" -o $BIN_DIR/iket-server ./cmd/iket
 
 echo "Building Iket CLI..."
-go build -o $BIN_DIR/iket ./cmd/iket-cli
+go build -ldflags "-X github.com/bhangun/iket/pkg/app.Version=$VERSION" -o $BIN_DIR/iket ./cmd/iket-cli
 
 echo "✅ Build complete! Binaries located in: $BIN_DIR/"

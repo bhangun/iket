@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"net/http"
 
 	coreerrors "github.com/bhangun/iket/pkg/core/errors"
@@ -63,8 +62,8 @@ func (api *ManagementAPI) updatePluginConfig(w http.ResponseWriter, r *http.Requ
 	dryRun := r.URL.Query().Get("dry_run") == "true"
 
 	var config map[string]interface{}
-	if err := json.NewDecoder(r.Body).Decode(&config); err != nil {
-		api.writeManagedError(w, managedValidationError("Invalid configuration format", err), http.StatusBadRequest)
+	if err := decodeLimitedManagementJSONBody(w, r, maxPluginConfigRequestBytes, &config); err != nil {
+		api.writeManagedError(w, managementPayloadDecodeError(err, coreerrors.CodeValidationError, "Invalid configuration format"), http.StatusBadRequest)
 		return
 	}
 

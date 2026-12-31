@@ -57,9 +57,10 @@ func (g *Gateway) Serve(ctx context.Context) error {
 		if tlsPort == g.config.Server.Port {
 			server.TLSConfig = tlsConfig
 			server.Handler = wrapHandlerWithHTTP3Advertisement(AccessLogMiddleware(g, g.router), http3Transport)
+			server.TLSConfig = tlsConfig
 			go func() {
 				g.logger.Info("Starting TLS server", logging.Int("port", tlsPort), logging.String("cert", g.config.Security.TLS.CertFile))
-				if err := server.ListenAndServeTLS(g.config.Security.TLS.CertFile, g.config.Security.TLS.KeyFile); err != nil && err != http.ErrServerClosed {
+				if err := server.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
 					g.logger.Error("TLS Server error", err)
 				}
 			}()
@@ -74,7 +75,7 @@ func (g *Gateway) Serve(ctx context.Context) error {
 
 			go func() {
 				g.logger.Info("Starting TLS server", logging.Int("port", tlsPort), logging.String("cert", g.config.Security.TLS.CertFile))
-				if err := tlsServer.ListenAndServeTLS(g.config.Security.TLS.CertFile, g.config.Security.TLS.KeyFile); err != nil && err != http.ErrServerClosed {
+				if err := tlsServer.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
 					g.logger.Error("TLS Server error", err)
 				}
 			}()
@@ -109,5 +110,6 @@ func (g *Gateway) Shutdown() {
 		close(g.shutdown)
 	}
 
+	g.replaceGeoIPResolver(nil)
 	g.logger.Info("Gateway shutdown complete")
 }

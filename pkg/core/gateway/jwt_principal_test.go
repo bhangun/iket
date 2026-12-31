@@ -1,8 +1,14 @@
 package gateway
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -105,6 +111,84 @@ func TestJWTAuthMiddlewarePublishesPrincipalAndKeepsRawClaims(t *testing.T) {
 		if !ok || !reflect.DeepEqual(groups, []string{"ops"}) {
 			t.Fatalf("expected groups from built-in JWT principal, got %+v ok=%v", groups, ok)
 		}
+		w.WriteHeader(http.StatusNoContent)
+	})).ServeHTTP(resp, req)
+
+	if resp.Code != http.StatusNoContent {
+		t.Fatalf("expected request to pass, got %d: %s", resp.Code, resp.Body.String())
+	}
+}
+
+func TestJWTAuthMiddlewareSupportsSecretRef(t *testing.T) {
+	t.Setenv("IKET_TEST_GATEWAY_JWT_SECRET", "secret-from-env")
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"sub": "subject-a",
+		"exp": time.Now().Add(time.Hour).Unix(),
+	})
+	tokenString, err := token.SignedString([]byte("secret-from-env"))
+	if err != nil {
+		t.Fatalf("failed to sign JWT: %v", err)
+	}
+
+	gateway := &Gateway{
+		config: &config.Config{},
+		logger: logging.NewLogger(false),
+	}
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("Authorization", "Bearer "+tokenString)
+	resp := httptest.NewRecorder()
+
+	gateway.jwtAuthMiddleware(config.JWTConfig{
+		Enabled:   true,
+		SecretRef: "env:IKET_TEST_GATEWAY_JWT_SECRET",
+	})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})).ServeHTTP(resp, req)
+
+	if resp.Code != http.StatusNoContent {
+		t.Fatalf("expected request to pass, got %d: %s", resp.Code, resp.Body.String())
+	}
+}
+
+func TestJWTAuthMiddlewareSupportsPublicKeyRef(t *testing.T) {
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("failed to generate rsa key: %v", err)
+	}
+	publicDER, err := x509.MarshalPKIXPublicKey(&privateKey.PublicKey)
+	if err != nil {
+		t.Fatalf("failed to marshal public key: %v", err)
+	}
+	publicPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: publicDER})
+
+	tmpDir := t.TempDir()
+	publicKeyPath := filepath.Join(tmpDir, "gateway-jwt-public.pem")
+	if err := os.WriteFile(publicKeyPath, publicPEM, 0o600); err != nil {
+		t.Fatalf("failed to write public key pem: %v", err)
+	}
+
+	token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+		"sub": "subject-a",
+		"exp": time.Now().Add(time.Hour).Unix(),
+	})
+	tokenString, err := token.SignedString(privateKey)
+	if err != nil {
+		t.Fatalf("failed to sign JWT: %v", err)
+	}
+
+	gateway := &Gateway{
+		config: &config.Config{},
+		logger: logging.NewLogger(false),
+	}
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("Authorization", "Bearer "+tokenString)
+	resp := httptest.NewRecorder()
+
+	gateway.jwtAuthMiddleware(config.JWTConfig{
+		Enabled:      true,
+		Algorithms:   []string{"RS256"},
+		PublicKeyRef: "file:" + publicKeyPath,
+	})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})).ServeHTTP(resp, req)
 

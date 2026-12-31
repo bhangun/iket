@@ -19,6 +19,8 @@ var serviceRouteValidators = []routeValidator{
 	validateRouteQueryAndProtocolPolicy,
 	validateRouteGraphQLPolicy,
 	validateRouteAIRequestPolicy,
+	validateRouteGeoIPPolicy,
+	validateRouteIdentityProjection,
 	validateRouteTransformPolicy,
 	validateRouteResponsePolicy,
 	validateRouteBFFPolicy,
@@ -60,6 +62,19 @@ func validateRouteIdentity(ctx serviceValidationContext, seenRoutePaths map[stri
 	}
 	if route.Priority < 0 {
 		return validationError(ctx.routeField("priority"), "priority must be non-negative")
+	}
+	if authStrategy := strings.TrimSpace(route.AuthStrategy); authStrategy != "" {
+		if _, _, err := resolveAuthStrategyReference(ctx.cfg, ctx.routeField("auth_strategy"), authStrategy); err != nil {
+			return err
+		}
+	}
+	if authorizationPolicy := strings.TrimSpace(route.AuthorizationPolicy); authorizationPolicy != "" {
+		if _, _, err := resolveAuthorizationPolicyReference(ctx.cfg, ctx.routeField("authorization_policy"), authorizationPolicy); err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(route.AuthorizationPolicy) != "" && strings.TrimSpace(route.AuthStrategy) == "" && strings.TrimSpace(route.AuthPlugin) == "" && !route.RequireAuth {
+		return validationError(ctx.routeField("authorization_policy"), "authorization_policy requires requireAuth, auth_strategy, or auth_plugin")
 	}
 	return nil
 }

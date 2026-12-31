@@ -29,47 +29,79 @@ type ManagementAPI struct {
 	metricsSubscribers map[*websocket.Conn]bool
 	subscriberMu       sync.RWMutex
 
-	apiKeyGenerator          APIKeyGenerator
-	clientLifecycleHooks     []ClientLifecycleHook
-	queueDigestNotifyMu      sync.Mutex
-	queueDigestSLABreachState map[string]proposalQueueSLABreachState
-	slaBreachEscalationState map[string]proposalQueueSLABreachEscalationState
-	lastProposalQueueDigestNotificationAt map[string]time.Time
-	lastProposalQueueDigestNotificationChecksum map[string]string
-	limitClassAlertIncidentState map[string]gatewayLimitClassAlertIncidentState
-	limitAlertIncidentState map[string]gatewayLimitAlertIncidentState
-	lastLimitClassSnoozeNotificationAt time.Time
-	lastLimitClassSnoozeNotificationChecksum string
-	limitClassSnoozeStageState map[string]gatewayLimitClassSnoozeStateSnapshot
-	lastReload               time.Time
-	startedAt                time.Time
+	queueDigestNotifyMu                             sync.Mutex
+	lastQueueDigestNotificationAt                   map[string]time.Time
+	lastQueueDigestNotificationChecksum             map[string]string
+	lastProposalQueueDigestNotificationAt           map[string]time.Time
+	lastProposalQueueDigestNotificationChecksum     map[string]string
+	queueDigestSLABreachState                       map[string]proposalQueueSLABreachState
+	slaBreachEscalationState                        map[string]proposalQueueSLABreachEscalationState
+	lastPolicyAlertNotificationAt                   time.Time
+	lastPolicyAlertNotificationChecksum             string
+	lastLimitAlertNotificationAt                    time.Time
+	lastLimitAlertNotificationChecksum              string
+	lastLimitClassAlertNotificationAt               time.Time
+	lastLimitClassAlertNotificationChecksum         string
+	lastLimitClassSnoozeNotificationAt              time.Time
+	lastLimitClassSnoozeNotificationChecksum        string
+	lastPolicyIncidentAttentionNotificationAt       map[string]time.Time
+	lastPolicyIncidentAttentionNotificationChecksum map[string]string
+	limitClassSnoozeStageState                      map[string]gatewayLimitClassSnoozeStateSnapshot
+	policyAlertIncidentState                        map[string]gatewayPolicyAlertIncidentState
+	limitAlertIncidentState                         map[string]gatewayLimitAlertIncidentState
+	limitClassAlertIncidentState                    map[string]gatewayLimitClassAlertIncidentState
+	adminStore                                      AdminStore
+	apiKeyGenerator                                 APIKeyGenerator
+	clientLifecycleHooks                            []ClientLifecycleHook
+	backgroundWorkersEnabled                        bool
+	lastReload                                      time.Time
+	startedAt                                       time.Time
 }
 
 // NewManagementAPI creates a new management API instance.
 func NewManagementAPI(gateway *runtime.Gateway, logger *logging.Logger, registry *plugin.Registry) *ManagementAPI {
 	api := &ManagementAPI{
-		gateway:                   gateway,
-		backendTelemetry:          gateway,
-		logger:                    logger,
-		registry:                  registry,
-		upgrader:                  websocket.Upgrader{},
-		statusSubscribers:         make(map[*websocket.Conn]bool),
-		metricsSubscribers:        make(map[*websocket.Conn]bool),
-		apiKeyGenerator:           CryptoRandAPIKeyGenerator{},
-		clientLifecycleHooks:      []ClientLifecycleHook{noopClientLifecycleHook{}},
-		queueDigestSLABreachState: make(map[string]proposalQueueSLABreachState),
-		slaBreachEscalationState: make(map[string]proposalQueueSLABreachEscalationState),
-		lastProposalQueueDigestNotificationAt: make(map[string]time.Time),
-		lastProposalQueueDigestNotificationChecksum: make(map[string]string),
-		limitClassAlertIncidentState: make(map[string]gatewayLimitClassAlertIncidentState),
-		limitAlertIncidentState: make(map[string]gatewayLimitAlertIncidentState),
-		limitClassSnoozeStageState: make(map[string]gatewayLimitClassSnoozeStateSnapshot),
-		startedAt:                 time.Now(),
+		gateway:                                         gateway,
+		backendTelemetry:                                gateway,
+		logger:                                          logger,
+		registry:                                        registry,
+		startedAt:                                       time.Now(),
+		lastReload:                                      time.Now(),
+		upgrader:                                        websocket.Upgrader{},
+		statusSubscribers:                               make(map[*websocket.Conn]bool),
+		metricsSubscribers:                              make(map[*websocket.Conn]bool),
+		lastQueueDigestNotificationAt:                   make(map[string]time.Time),
+		lastQueueDigestNotificationChecksum:             make(map[string]string),
+		lastProposalQueueDigestNotificationAt:           make(map[string]time.Time),
+		lastProposalQueueDigestNotificationChecksum:     make(map[string]string),
+		queueDigestSLABreachState:                       make(map[string]proposalQueueSLABreachState),
+		slaBreachEscalationState:                        make(map[string]proposalQueueSLABreachEscalationState),
+		lastPolicyIncidentAttentionNotificationAt:       make(map[string]time.Time),
+		lastPolicyIncidentAttentionNotificationChecksum: make(map[string]string),
+		limitClassSnoozeStageState:                      make(map[string]gatewayLimitClassSnoozeStateSnapshot),
+		policyAlertIncidentState:                        make(map[string]gatewayPolicyAlertIncidentState),
+		limitAlertIncidentState:                         make(map[string]gatewayLimitAlertIncidentState),
+		limitClassAlertIncidentState:                    make(map[string]gatewayLimitClassAlertIncidentState),
+		adminStore:                                      FileAdminStore{},
+		apiKeyGenerator:                                 CryptoRandAPIKeyGenerator{},
+		clientLifecycleHooks:                            []ClientLifecycleHook{noopClientLifecycleHook{}},
+		backgroundWorkersEnabled:                        managementBackgroundWorkersEnabledByDefault(),
+	}
+	api.loadGatewayPolicyAlertIncidentState()
+
+	if api.backgroundWorkersEnabled {
+		api.startBackgroundWorkers()
 	}
 
+	return api
+}
+
+func (api *ManagementAPI) startBackgroundWorkers() {
 	go api.broadcastStatusUpdates()
 	go api.broadcastMetricsUpdates()
 	go api.autoNotifyProposalQueueDigestNotifications()
-
-	return api
+	go api.autoReconcileCanaries()
+	go api.autoNotifyProposalQueueDigests()
+	go api.autoNotifyGatewayPolicyAlerts()
+	go api.autoNotifyGatewayLimitClassSnoozes()
 }

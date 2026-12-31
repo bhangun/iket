@@ -28,6 +28,9 @@ func (api *ManagementAPI) emitProposalEvent(event string, record *configProposal
 }
 
 func (api *ManagementAPI) emitManagementEvent(payload managementWebhookEvent) int {
+	if api == nil || api.gateway == nil {
+		return 0
+	}
 	cfg := api.gateway.GetConfig()
 	if cfg == nil || len(cfg.Security.NotificationWebhooks) == 0 {
 		return 0

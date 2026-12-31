@@ -19,7 +19,9 @@ func expandEnvVarsInStruct(s interface{}) {
 		} else if field.Kind() == reflect.Slice {
 			for j := 0; j < field.Len(); j++ {
 				elem := field.Index(j)
-				if elem.Kind() == reflect.Struct {
+				if elem.Kind() == reflect.String {
+					elem.SetString(expandEnvVars(elem.String()))
+				} else if elem.Kind() == reflect.Struct {
 					expandEnvVarsInStruct(elem.Addr().Interface())
 				}
 			}
@@ -28,6 +30,11 @@ func expandEnvVarsInStruct(s interface{}) {
 				val := field.MapIndex(key)
 				if val.Kind() == reflect.String {
 					field.SetMapIndex(key, reflect.ValueOf(expandEnvVars(val.String())))
+				} else if val.Kind() == reflect.Struct {
+					copied := reflect.New(val.Type()).Elem()
+					copied.Set(val)
+					expandEnvVarsInStruct(copied.Addr().Interface())
+					field.SetMapIndex(key, copied)
 				}
 			}
 		}
