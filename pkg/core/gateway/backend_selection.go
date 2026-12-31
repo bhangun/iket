@@ -47,13 +47,19 @@ func (g *Gateway) selectRouteBackend(route config.RouterConfig, bucketKey string
 		return config.Backend{}, strings.TrimSpace(route.ServiceHost)
 	}
 	now := time.Now().UTC()
-	for _, index := range g.preferredBackendIndexes(route, bucketKey) {
+	for position, index := range g.preferredBackendIndexes(route, bucketKey) {
 		backend := route.Backends[index]
 		destination := g.backendDestination(route, backend)
 		if g.reserveBackend(route, backend, destination, now) {
+			outcome, reason := "selected", "preferred_candidate"
+			if position > 0 {
+				reason = "fallback_candidate"
+			}
+			g.recordBackendObservation(route, outcome, reason, 0, 0)
 			return backend, destination
 		}
 	}
+	g.recordBackendObservation(route, "unavailable", "no_healthy_backend", 0, 0)
 	return config.Backend{}, ""
 }
 
@@ -319,21 +325,36 @@ func (g *Gateway) isBackendAvailable(route config.RouterConfig, backend config.B
 func (g *Gateway) reserveBackend(route config.RouterConfig, backend config.Backend, destination string, now time.Time) bool {
 	key := g.backendStateKey(route, backend, destination)
 	g.backendStateMu.Lock()
-	defer g.backendStateMu.Unlock()
 	state, ok := g.backendState[key]
 	if !ok || state.UnhealthyUntil.IsZero() {
+		g.backendStateMu.Unlock()
 		return true
 	}
 	if now.Before(state.UnhealthyUntil) {
+		g.backendStateMu.Unlock()
 		return false
 	}
 	maxHalfOpen := backendHalfOpenMaxRequests(backend)
 	if state.HalfOpenInFlight >= maxHalfOpen {
+		g.backendStateMu.Unlock()
 		return false
+	}
+	previous := backendCircuitState(state, now)
+	// Cooldown expiry makes the circuit eligible for a half-open probe. Emit
+	// the transition when the first probe is actually reserved, rather than
+	// silently treating the expired open state as already half-open.
+	if !state.UnhealthyUntil.IsZero() && !now.Before(state.UnhealthyUntil) &&
+		state.HalfOpenInFlight == 0 && !state.ProbeInFlight {
+		previous = "open"
 	}
 	state.ProbeInFlight = true
 	state.HalfOpenInFlight++
 	g.backendState[key] = state
+	next := backendCircuitState(state, now)
+	g.backendStateMu.Unlock()
+	if previous != next {
+		g.recordBackendCircuitTransition(route, previous, next, state.LastStatusCode)
+	}
 	return true
 }
 
@@ -354,8 +375,8 @@ func (g *Gateway) recordBackendFailureWithStatus(route config.RouterConfig, back
 		}
 	}
 	g.backendStateMu.Lock()
-	defer g.backendStateMu.Unlock()
 	state := g.backendState[key]
+	previous := backendCircuitState(state, now)
 	state.LastChecked = now
 	state.LastStatusCode = statusCode
 	state.ConsecutiveFailures++
@@ -372,6 +393,11 @@ func (g *Gateway) recordBackendFailureWithStatus(route config.RouterConfig, back
 		state.UnhealthyUntil = now.Add(cooldown)
 	}
 	g.backendState[key] = state
+	next := backendCircuitState(state, now)
+	g.backendStateMu.Unlock()
+	if previous != next {
+		g.recordBackendCircuitTransition(route, previous, next, statusCode)
+	}
 }
 
 func (g *Gateway) recordBackendSuccess(route config.RouterConfig, backend config.Backend, destination string) {
@@ -381,8 +407,8 @@ func (g *Gateway) recordBackendSuccess(route config.RouterConfig, backend config
 func (g *Gateway) recordBackendSuccessWithStatus(route config.RouterConfig, backend config.Backend, destination string, statusCode int, latency time.Duration, now time.Time) {
 	key := g.backendStateKey(route, backend, destination)
 	g.backendStateMu.Lock()
-	defer g.backendStateMu.Unlock()
 	state := g.backendState[key]
+	previous := backendCircuitState(state, now)
 	state.LastChecked = now
 	state.LastSuccess = now
 	state.LastStatusCode = statusCode
@@ -418,4 +444,9 @@ func (g *Gateway) recordBackendSuccessWithStatus(route config.RouterConfig, back
 		}
 	}
 	g.backendState[key] = state
+	next := backendCircuitState(state, now)
+	g.backendStateMu.Unlock()
+	if previous != next {
+		g.recordBackendCircuitTransition(route, previous, next, statusCode)
+	}
 }

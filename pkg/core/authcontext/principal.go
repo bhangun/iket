@@ -10,20 +10,24 @@ type principalContextKey struct{}
 // Principal is the normalized authenticated identity exposed by auth plugins.
 // Plugin-specific claims may still be available through plugin-local accessors.
 type Principal struct {
-	Source    string            `json:"source,omitempty" yaml:"source,omitempty"`
-	Subject   string            `json:"subject,omitempty" yaml:"subject,omitempty"`
-	UserID    string            `json:"user_id,omitempty" yaml:"user_id,omitempty"`
-	Username  string            `json:"username,omitempty" yaml:"username,omitempty"`
-	Email     string            `json:"email,omitempty" yaml:"email,omitempty"`
-	Roles     []string          `json:"roles,omitempty" yaml:"roles,omitempty"`
-	Groups    []string          `json:"groups,omitempty" yaml:"groups,omitempty"`
-	Scopes    []string          `json:"scopes,omitempty" yaml:"scopes,omitempty"`
-	ClientID  string            `json:"client_id,omitempty" yaml:"client_id,omitempty"`
-	Issuer    string            `json:"issuer,omitempty" yaml:"issuer,omitempty"`
-	Audience  []string          `json:"audience,omitempty" yaml:"audience,omitempty"`
-	ExpiresAt *time.Time        `json:"expires_at,omitempty" yaml:"expires_at,omitempty"`
-	IssuedAt  *time.Time        `json:"issued_at,omitempty" yaml:"issued_at,omitempty"`
-	Custom    map[string]string `json:"custom,omitempty" yaml:"custom,omitempty"`
+	Source            string            `json:"source,omitempty" yaml:"source,omitempty"`
+	Subject           string            `json:"subject,omitempty" yaml:"subject,omitempty"`
+	UserID            string            `json:"user_id,omitempty" yaml:"user_id,omitempty"`
+	Username          string            `json:"username,omitempty" yaml:"username,omitempty"`
+	Email             string            `json:"email,omitempty" yaml:"email,omitempty"`
+	Roles             []string          `json:"roles,omitempty" yaml:"roles,omitempty"`
+	Groups            []string          `json:"groups,omitempty" yaml:"groups,omitempty"`
+	Scopes            []string          `json:"scopes,omitempty" yaml:"scopes,omitempty"`
+	ClientID          string            `json:"client_id,omitempty" yaml:"client_id,omitempty"`
+	TenantID          string            `json:"tenant_id,omitempty" yaml:"tenant_id,omitempty"`
+	ApplicationID     string            `json:"application_id,omitempty" yaml:"application_id,omitempty"`
+	CredentialVersion int64             `json:"credential_version,omitempty" yaml:"credential_version,omitempty"`
+	TokenUse          string            `json:"token_use,omitempty" yaml:"token_use,omitempty"`
+	Issuer            string            `json:"issuer,omitempty" yaml:"issuer,omitempty"`
+	Audience          []string          `json:"audience,omitempty" yaml:"audience,omitempty"`
+	ExpiresAt         *time.Time        `json:"expires_at,omitempty" yaml:"expires_at,omitempty"`
+	IssuedAt          *time.Time        `json:"issued_at,omitempty" yaml:"issued_at,omitempty"`
+	Custom            map[string]string `json:"custom,omitempty" yaml:"custom,omitempty"`
 }
 
 type IdentityContext struct {

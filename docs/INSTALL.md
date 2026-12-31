@@ -7,28 +7,35 @@
 Get up and running in seconds with our ultimate installer:
 
 **Full Gateway Setup:**
+
+For a new full installation, the installer validates the bootstrap password during preflight—before dependency installation, downloads, or filesystem changes. An existing `~/.iket/config.yaml` is preserved and does not require a new bootstrap password. The full installer requires an explicit bootstrap password. Generate a unique value and export it before running the installer; the installer rejects missing or weak values and writes the generated server configuration with private file permissions.
+
 ```bash
-curl -fsSL https://raw.githubusercontent.com/bhangun/iket/main/scripts/install.sh | bash
+export IKET_ADMIN_PASSWORD="$(openssl rand -base64 32)"
+curl -fsSL https://raw.githubusercontent.com/andalus-ai/iket/main/scripts/install.sh | bash
+unset IKET_ADMIN_PASSWORD
 ```
 
 **CLI Only (for remote administration):**
 ```bash
-curl -fsSL https://raw.githubusercontent.com/bhangun/iket/main/scripts/install.sh | bash -s -- --cli-only
+curl -fsSL https://raw.githubusercontent.com/andalus-ai/iket/main/scripts/install.sh | bash -s -- --cli-only
 ```
 
 **From Source (optional):**
 ```bash
-curl -fsSL https://raw.githubusercontent.com/bhangun/iket/main/scripts/install.sh | bash -s -- --from-source
+curl -fsSL https://raw.githubusercontent.com/andalus-ai/iket/main/scripts/install.sh | bash -s -- --from-source
 ```
 
 Prebuilt release assets are published for:
-- `iket` client: Linux, macOS, and Windows
-- `iket-server`: Linux, macOS, and Windows
+- `iket` management CLI: Linux (amd64/arm64), macOS (amd64/arm64), and Windows (amd64).
+- `iket-server` gateway: Linux (amd64/arm64), macOS (amd64/arm64), and Windows (amd64).
+
+The shell installer currently supports Linux and macOS. Windows users should download the matching `.exe` assets from [GitHub Releases](https://github.com/andalus-ai/iket/releases). The installer downloads `SHA256SUMS` and verifies each selected binary before installation; it fails closed if the checksum file or matching entry is unavailable.
 
 This script automates everything for you:
 *   **Auto-Dependency Check**: Detects and installs only the tools needed for the selected mode.
 *   **Platform Detection**: Auto-detects Linux (Debian, Ubuntu, Fedora, RHEL, CentOS, Arch) or macOS.
-*   **Prebuilt by Default**: Downloads the latest released `iket-server` and `iket` binaries.
+*   **Prebuilt by Default**: Downloads the latest released `iket-server` and `iket` binaries from the canonical `andalus-ai/iket` repository and verifies their SHA-256 checksums.
 *   **Source Preparation**: Clones the latest code from GitHub only when `--from-source` is used.
 *   **Building**: Compiles `iket-server` and `iket` only in `--from-source` mode.
 *   **Installation**: Moves binaries to `/usr/local/bin`.
@@ -56,25 +63,25 @@ Uses the local toolchain to clone and build from source. Use this if you are con
 ### Ubuntu / Debian / Linux Mint
 The installer uses `apt-get` to automatically install requirements.
 ```bash
-curl -fsSL https://raw.githubusercontent.com/bhangun/iket/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/andalus-ai/iket/main/scripts/install.sh | bash
 ```
 
 ### Fedora / RHEL / CentOS
 The installer uses `dnf` or `yum` to automatically install requirements.
 ```bash
-curl -fsSL https://raw.githubusercontent.com/bhangun/iket/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/andalus-ai/iket/main/scripts/install.sh | bash
 ```
 
 ### Arch Linux
 The installer uses `pacman` to automatically install requirements.
 ```bash
-curl -fsSL https://raw.githubusercontent.com/bhangun/iket/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/andalus-ai/iket/main/scripts/install.sh | bash
 ```
 
 ### macOS
 The installer uses `Homebrew` to automatically install requirements.
 ```bash
-curl -fsSL https://raw.githubusercontent.com/bhangun/iket/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/andalus-ai/iket/main/scripts/install.sh | bash
 ```
 
 ---
@@ -86,8 +93,8 @@ curl -fsSL https://raw.githubusercontent.com/bhangun/iket/main/scripts/install.s
 If you prefer to install manually or don't have internet access on the target machine:
 
 ```bash
-# Prerequisites: Go 1.23+, Make, OpenSSL
-git clone https://github.com/bhangun/iket.git
+# Prerequisites: Go 1.26+, Make, OpenSSL
+git clone https://github.com/andalus-ai/iket.git
 cd iket
 
 # Build binaries
@@ -117,7 +124,9 @@ cd ~/iket-docker
 If you already have `iket` available on the remote server, the quickest way is:
 
 ```bash
+export IKET_ADMIN_PASSWORD="$(openssl rand -base64 32)"
 iket server init --mode docker --output ~/iket-docker --with-systemd
+unset IKET_ADMIN_PASSWORD
 cd ~/iket-docker
 docker compose up -d
 iket server doctor --mode docker --output ~/iket-docker
@@ -127,6 +136,8 @@ This generates the same compose/config scaffold automatically, plus:
 - `.env` for image and port overrides
 - `config/service.yaml` for service and route definitions
 - `iket-docker.service` if `--with-systemd` is used
+
+The generated `config/config.yaml` and `.env` are private (`0600`); `config/` and `certs/` are restricted (`0700`). The Docker scaffold generates a random PostgreSQL password in `.env`. Keep both secret-bearing files out of source control and backups that are not encrypted. If you omit `--with-env`, provide the required database variables in the environment before running Compose.
 
 The generated Docker scaffold also runs the container with the host UID/GID by default. That is important because Iket auto-generates certs and writes cert/log files into mounted host directories, and the container user must be able to write to those paths.
 
@@ -181,7 +192,9 @@ security:
     generateSharedClient: false
   enableBasicAuth: true
   basicAuthUsers:
-    admin: "change-this-password"
+    admin: "${IKET_ADMIN_PASSWORD}"
+  basicAuthRoles:
+    admin: admin
   mutationPolicy:
     enabled: false
     enforcedScopes: ["all"]
@@ -202,9 +215,12 @@ storage:
   mirror_files: true
 ```
 
-Then start the container:
+Before starting, create a protected `.env` file (do not commit it) and provide the required bootstrap secrets. At minimum, set `IKET_ADMIN_PASSWORD`, `IKET_CLIENT_SECRET`, and `IKET_API_KEY` to strong, unique values. If HS* JWT validation is enabled, also set `IKET_JWT_SECRET`. The generated scaffold wires these values into the container; if you maintain Compose manually, pass the variables through explicitly.
+
+Then validate and start the container:
 
 ```bash
+docker compose config
 docker compose up -d
 ```
 
@@ -316,7 +332,7 @@ Most likely causes:
 Run these checks:
 
 ```bash
-cd /home/bhangun/Infra/Iket
+cd ~/iket-docker
 
 cat .env
 ls -ld certs logs
@@ -328,7 +344,7 @@ docker compose config | grep -A3 'user:'
 Then apply the practical cleanup:
 
 ```bash
-cd /home/bhangun/Infra/Iket
+cd ~/iket-docker
 
 sudo rm -f certs/ca.crt certs/ca.key certs/server.crt certs/server.key certs/client.crt certs/client.key
 sudo chown -R $(id -u):$(id -g) certs logs
@@ -340,7 +356,7 @@ sudo chmod -R u+rwX certs logs
 Also confirm `.env` matches your actual host user:
 
 ```bash
-cd /home/bhangun/Infra/Iket
+cd ~/iket-docker
 grep '^IKET_UID=' .env
 grep '^IKET_GID=' .env
 id -u
@@ -357,16 +373,16 @@ sed -i "s/^IKET_GID=.*/IKET_GID=$(id -g)/" .env
 Then recreate the stack:
 
 ```bash
-sudo docker compose -f /home/bhangun/Infra/Iket/docker-compose.yaml down
-sudo docker compose -f /home/bhangun/Infra/Iket/docker-compose.yaml up -d --force-recreate
+sudo docker compose -f ~/iket-docker/docker-compose.yaml down
+sudo docker compose -f ~/iket-docker/docker-compose.yaml up -d --force-recreate
 docker logs --tail 100 iket
-ls -la /home/bhangun/Infra/Iket/certs
+ls -la ~/iket-docker/certs
 ```
 
 If it still fails, the next most useful outputs are:
 
 ```bash
-cd /home/bhangun/Infra/Iket
+cd ~/iket-docker
 cat .env
 ls -ld certs
 ls -la certs
@@ -420,7 +436,11 @@ iket server doctor --mode docker --output ~/iket-docker --url https://103.16.199
 For a host-native deployment without Docker:
 
 ```bash
+export IKET_ADMIN_PASSWORD="$(openssl rand -base64 32)"
 iket server init --mode host --output ~/iket-host --with-systemd
+unset IKET_ADMIN_PASSWORD
+# Configure IKET_POSTGRES_URL before starting the host deployment.
+export IKET_POSTGRES_URL="postgres://<user>:<password>@127.0.0.1:5432/iket?sslmode=disable"
 iket-server --config ~/iket-host/config/config.yaml
 iket server doctor --mode host --output ~/iket-host
 ```
@@ -432,7 +452,7 @@ This scaffold creates:
 - `iket.service` if `--with-systemd` is used
 - `certs/`
 - `logs/`
-- PostgreSQL connection defaults via `.env`
+- an empty `IKET_POSTGRES_URL` setting in `.env`, which must be configured for the host PostgreSQL instance before startup
 
 If you generated a systemd unit for host mode, install it with:
 
@@ -919,7 +939,7 @@ To manage an Iket Gateway from your local computer or a different admin machine:
 ### 1. Install `iket` on Client Machine
 Run the installer with the `--cli-only` flag:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/bhangun/iket/main/scripts/install.sh | bash -s -- --cli-only
+curl -fsSL https://raw.githubusercontent.com/andalus-ai/iket/main/scripts/install.sh | bash -s -- --cli-only
 ```
 
 ### 2. Copy Certificates from Server (if using mTLS)
@@ -955,22 +975,22 @@ iket gateway status
 
 ```bash
 # Safe default: remove binaries/service, keep ~/.iket state
-curl -fsSL https://raw.githubusercontent.com/bhangun/iket/main/scripts/uninstall.sh | bash
+curl -fsSL https://raw.githubusercontent.com/andalus-ai/iket/main/scripts/uninstall.sh | bash
 ```
 
 ```bash
 # Remove binaries/service and create a backup archive first
-curl -fsSL https://raw.githubusercontent.com/bhangun/iket/main/scripts/uninstall.sh | bash -s -- --backup
+curl -fsSL https://raw.githubusercontent.com/andalus-ai/iket/main/scripts/uninstall.sh | bash -s -- --backup
 ```
 
 ```bash
 # Full removal: backup first, then remove ~/.iket state too
-curl -fsSL https://raw.githubusercontent.com/bhangun/iket/main/scripts/uninstall.sh | bash -s -- --backup --purge-state
+curl -fsSL https://raw.githubusercontent.com/andalus-ai/iket/main/scripts/uninstall.sh | bash -s -- --backup --purge-state
 ```
 
 ```bash
 # Preview what would happen without changing anything
-curl -fsSL https://raw.githubusercontent.com/bhangun/iket/main/scripts/uninstall.sh | bash -s -- --dry-run
+curl -fsSL https://raw.githubusercontent.com/andalus-ai/iket/main/scripts/uninstall.sh | bash -s -- --dry-run
 ```
 
 The uninstall script removes:

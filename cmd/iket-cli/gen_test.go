@@ -170,18 +170,12 @@ func TestBuildGeneratedServiceYAMLIncludesRoutePolicies(t *testing.T) {
 	if route["auth_plugin"] != "apikey" {
 		t.Fatalf("expected auth_plugin apikey, got %#v", route["auth_plugin"])
 	}
-	if route["identityProjectionPreset"] != "service_identity" {
-		t.Fatalf("expected protected apikey route to default to service_identity projection, got %#v", route["identityProjectionPreset"])
-	}
 	if _, ok := route["cors"].(map[string]interface{}); !ok {
 		t.Fatalf("expected cors configuration to be present")
 	}
 	rateLimit := route["rateLimitPolicy"].(map[string]interface{})
 	if rateLimit["burst"] != 50 {
 		t.Fatalf("expected rate limit burst to be 50, got %#v", rateLimit["burst"])
-	}
-	if _, ok := cfg["identityProjectionPresets"].(map[string]interface{}); !ok {
-		t.Fatalf("expected top-level identityProjectionPresets catalog to be present")
 	}
 }
 
@@ -357,30 +351,7 @@ func TestBuildGeneratedServiceYAMLIncludesJWTAndOAuth2RoutePlugins(t *testing.T)
 			if route["requireAuth"] != true {
 				t.Fatalf("expected requireAuth true, got %#v", route["requireAuth"])
 			}
-			if route["identityProjectionPreset"] != "minimal_user" {
-				t.Fatalf("expected protected %s route to default to minimal_user projection, got %#v", tc.authPlugin, route["identityProjectionPreset"])
-			}
 		})
-	}
-}
-
-func TestBuildGeneratedServiceYAMLLeavesPublicRoutesWithoutIdentityProjectionPreset(t *testing.T) {
-	answers := newDefaultDockerWizardAnswers()
-	answers.AuthMode = "public"
-
-	text, err := buildGeneratedServiceYAML(answers)
-	if err != nil {
-		t.Fatalf("buildGeneratedServiceYAML returned error: %v", err)
-	}
-
-	var cfg map[string]interface{}
-	if err := yaml.Unmarshal([]byte(text), &cfg); err != nil {
-		t.Fatalf("failed to unmarshal generated service config: %v", err)
-	}
-
-	route := cfg["services"].([]interface{})[0].(map[string]interface{})["routes"].([]interface{})[0].(map[string]interface{})
-	if _, ok := route["identityProjectionPreset"]; ok {
-		t.Fatalf("did not expect public route to include identityProjectionPreset, got %#v", route["identityProjectionPreset"])
 	}
 }
 
@@ -410,7 +381,10 @@ func TestBuildBasicDockerBundleIncludesExpectedFiles(t *testing.T) {
 	rootDir := filepath.Join(t.TempDir(), "iket-docker")
 	layout := newServerScaffoldLayout(rootDir, "iket-docker.service")
 
-	bundle := buildBasicDockerBundle(layout)
+	bundle, err := buildBasicDockerBundle(layout, "a-strong-admin-password-123", "random-database-password")
+	if err != nil {
+		t.Fatalf("buildBasicDockerBundle returned error: %v", err)
+	}
 	if bundle.RootDir != rootDir {
 		t.Fatalf("expected bundle root %q, got %q", rootDir, bundle.RootDir)
 	}
@@ -432,6 +406,15 @@ func TestBuildBasicDockerBundleIncludesExpectedFiles(t *testing.T) {
 
 	if bundleHasPath(bundle, layout.systemdPath) {
 		t.Fatalf("did not expect basic bundle to include a systemd unit")
+	}
+	if strings.Contains(bundle.Files[layout.configPath], "change-this-password") {
+		t.Fatal("basic bundle must not contain the insecure default admin password")
+	}
+	if !strings.Contains(bundle.Files[layout.envPath], "IKET_DB_PASSWORD=random-database-password") {
+		t.Fatal("basic bundle must include the generated database credential")
+	}
+	if strings.Contains(bundle.Files[layout.composePath], "IKET_DB_PASSWORD:-iket") {
+		t.Fatal("basic bundle Compose file must not contain a predictable database password fallback")
 	}
 }
 
@@ -970,7 +953,6 @@ func TestCollectDockerWizardWarningsFlagsRiskyDefaults(t *testing.T) {
 	}
 	for _, expected := range []string{
 		"`latest` tag",
-		"default placeholder",
 		"default UTC",
 		"oauth2 client secret still uses a placeholder value",
 		`service "Orders" still points to a localhost upstream`,
@@ -1024,6 +1006,7 @@ func TestFinalizeAdvancedDockerGenerationFailsOnMatchingWarnings(t *testing.T) {
 	answers := newDefaultDockerWizardAnswers()
 	answers.OutputMode = "preview"
 	answers.OutputDir = t.TempDir()
+	answers.AuthMode = "oauth2"
 	reportPath := filepath.Join(t.TempDir(), "warnings.md")
 
 	err := finalizeAdvancedDockerGeneration(
@@ -1136,6 +1119,7 @@ func TestFinalizeAdvancedDockerGenerationWritesJSONWarningReport(t *testing.T) {
 	answers := newDefaultDockerWizardAnswers()
 	answers.OutputMode = "preview"
 	answers.OutputDir = t.TempDir()
+	answers.AuthMode = "oauth2"
 	reportPath := filepath.Join(t.TempDir(), "warnings.json")
 
 	err := finalizeAdvancedDockerGeneration(
@@ -1207,6 +1191,7 @@ func TestFinalizeAdvancedDockerGenerationPrintsJSONWarningSummary(t *testing.T) 
 	answers := newDefaultDockerWizardAnswers()
 	answers.OutputMode = "preview"
 	answers.OutputDir = t.TempDir()
+	answers.AuthMode = "oauth2"
 
 	output := captureStdout(t, func() {
 		err := finalizeAdvancedDockerGeneration(
@@ -1262,6 +1247,19 @@ func TestFinalizeAdvancedDockerGenerationRejectsUnsupportedPrintedWarningSummary
 	)
 	if err == nil || !strings.Contains(err.Error(), "unsupported warning report format") {
 		t.Fatalf("expected unsupported printed warning summary format error, got %v", err)
+	}
+}
+
+func TestValidateDockerWizardAnswersRequiresStrongAdminPasswordWhenBasicAuthEnabled(t *testing.T) {
+	answers := newDefaultDockerWizardAnswers()
+	answers.EnableBasicAuth = true
+	answers.AdminPassword = "short"
+	if err := validateDockerWizardAnswers(answers); err == nil || !strings.Contains(err.Error(), "at least 16 bytes") {
+		t.Fatalf("expected strong bootstrap password validation error, got %v", err)
+	}
+	answers.AdminPassword = "a-strong-admin-password-123"
+	if err := validateDockerWizardAnswers(answers); err != nil {
+		t.Fatalf("expected strong bootstrap password to pass validation, got %v", err)
 	}
 }
 
@@ -1536,4 +1534,20 @@ func captureStdout(t *testing.T, fn func()) string {
 		t.Fatalf("read captured stdout: %v", err)
 	}
 	return string(data)
+}
+
+func TestSaveDockerWizardPresetUsesPrivatePermissions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "private-preset.yaml")
+	answers := newDefaultDockerWizardAnswers()
+	answers.AdminPassword = "a-strong-admin-password-123"
+	if err := saveDockerWizardPreset(path, answers); err != nil {
+		t.Fatalf("saveDockerWizardPreset: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat preset: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0600 {
+		t.Fatalf("expected preset mode 0600, got %04o", got)
+	}
 }

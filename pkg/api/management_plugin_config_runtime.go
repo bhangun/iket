@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"net/http"
 
 	"github.com/bhangun/iket/pkg/config"
 	"github.com/bhangun/iket/pkg/logging"
@@ -24,13 +25,25 @@ func clonePluginConfigMap(pluginCfg map[string]interface{}) (map[string]interfac
 }
 
 func (api *ManagementAPI) applyPluginRuntimeConfigChange(p plugin.Plugin, action string, cfg *config.Config, nextPluginCfg, previousPluginCfg map[string]interface{}, label, note, changeRef string, summary map[string]interface{}) error {
+	return api.applyPluginRuntimeConfigChangeAsActor(unknownManagementActor, p, action, cfg, nextPluginCfg, previousPluginCfg, label, note, changeRef, summary)
+}
+
+func (api *ManagementAPI) applyPluginRuntimeConfigChangeForRequest(r *http.Request, p plugin.Plugin, action string, cfg *config.Config, nextPluginCfg, previousPluginCfg map[string]interface{}, label, note, changeRef string, summary map[string]interface{}) error {
+	return api.applyPluginRuntimeConfigChangeAsActor(managementActorFromRequest(r), p, action, cfg, nextPluginCfg, previousPluginCfg, label, note, changeRef, summary)
+}
+
+func (api *ManagementAPI) applyPluginRuntimeConfigChangeAsActor(actor string, p plugin.Plugin, action string, cfg *config.Config, nextPluginCfg, previousPluginCfg map[string]interface{}, label, note, changeRef string, summary map[string]interface{}) error {
 	if err := api.enforceMutationPolicy(action, label, note, changeRef); err != nil {
 		return err
 	}
-	return api.applyPluginRuntimeConfigChangeAfterPolicy(p, action, cfg, nextPluginCfg, previousPluginCfg, label, note, changeRef, summary)
+	return api.applyPluginRuntimeConfigChangeAfterPolicyAsActor(actor, p, action, cfg, nextPluginCfg, previousPluginCfg, label, note, changeRef, summary)
 }
 
 func (api *ManagementAPI) applyPluginRuntimeConfigChangeAfterPolicy(p plugin.Plugin, action string, cfg *config.Config, nextPluginCfg, previousPluginCfg map[string]interface{}, label, note, changeRef string, summary map[string]interface{}) error {
+	return api.applyPluginRuntimeConfigChangeAfterPolicyAsActor(unknownManagementActor, p, action, cfg, nextPluginCfg, previousPluginCfg, label, note, changeRef, summary)
+}
+
+func (api *ManagementAPI) applyPluginRuntimeConfigChangeAfterPolicyAsActor(actor string, p plugin.Plugin, action string, cfg *config.Config, nextPluginCfg, previousPluginCfg map[string]interface{}, label, note, changeRef string, summary map[string]interface{}) error {
 	runtimePluginCfg, err := clonePluginConfigMap(nextPluginCfg)
 	if err != nil {
 		return err
@@ -38,7 +51,7 @@ func (api *ManagementAPI) applyPluginRuntimeConfigChangeAfterPolicy(p plugin.Plu
 	if err := p.Initialize(runtimePluginCfg); err != nil {
 		return err
 	}
-	if err := api.applyManagedConfigChangeAfterPolicy(cfg, action, label, note, changeRef, summary); err != nil {
+	if err := api.applyManagedConfigChangeAfterPolicyAsActor(actor, cfg, action, label, note, changeRef, summary); err != nil {
 		api.rollbackPluginRuntimeConfig(p, previousPluginCfg, action)
 		return err
 	}

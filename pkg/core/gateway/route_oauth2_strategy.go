@@ -17,7 +17,7 @@ import (
 
 const defaultIntrospectionCacheTTL = 30 * time.Second
 
-type introspectionCacheEntry struct {
+type oauth2IntrospectionCacheEntry struct {
 	Claims    map[string]interface{}
 	FetchedAt time.Time
 	ExpiresAt time.Time
@@ -138,7 +138,7 @@ func (g *Gateway) introspectOAuth2Token(provider config.IdentityProviderConfig, 
 		}
 	}
 	g.introspectionCacheMu.Lock()
-	g.introspectionCache[cacheKey] = introspectionCacheEntry{
+	g.introspectionCache[cacheKey] = oauth2IntrospectionCacheEntry{
 		Claims:    cloneInterfaceMap(claims),
 		FetchedAt: now,
 		ExpiresAt: now.Add(cacheTTL),

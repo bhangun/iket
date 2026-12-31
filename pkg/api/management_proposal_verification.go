@@ -96,7 +96,11 @@ func (api *ManagementAPI) buildProposalShadowVerification(record *configProposal
 	}
 	result["checked"] = true
 	result["expected_routes"] = len(expected)
-	evaluations := api.gateway.ShadowRouteEvaluations()
+	// The phase-based runtime gateway does not currently expose shadow-route
+	// telemetry. Keep the verification fail-closed: configured shadow routes
+	// below are represented as unavailable until a supported telemetry bridge
+	// is added to this runtime.
+	evaluations := []gateway.ShadowRouteEvaluation{}
 	index := make(map[string]gateway.ShadowRouteEvaluation, len(evaluations))
 	for _, evaluation := range evaluations {
 		index[evaluation.ServiceName+"|"+evaluation.RoutePath] = evaluation

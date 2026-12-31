@@ -1,8 +1,9 @@
 package api
 
 import (
-	"github.com/gorilla/mux"
 	"net/http"
+
+	"github.com/gorilla/mux"
 )
 
 // RegisterRoutes registers all management API routes
@@ -10,21 +11,15 @@ func (api *ManagementAPI) RegisterRoutes(router *mux.Router) {
 	// API v1 routes
 	v1 := router.PathPrefix("/api/v1").Subrouter()
 
-	// Add CORS middleware for management API
-	v1.Use(func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Access-Control-Allow-Origin", "*")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+	// CORS runs before authentication so explicitly allowed browser preflights
+	// can complete. Actual requests still pass through management mTLS + RBAC.
+	v1.Use(api.managementCORSMiddleware)
+	v1.Use(api.managementSecurityMiddleware)
 
-			if r.Method == "OPTIONS" {
-				w.WriteHeader(http.StatusOK)
-				return
-			}
-
-			next.ServeHTTP(w, r)
-		})
-	})
+	// Gorilla Mux applies subrouter middleware only after a route matches.
+	// This method-constrained catch-all lets OPTIONS preflights reach CORS
+	// middleware without adding OPTIONS to every individual endpoint.
+	v1.PathPrefix("/").Handler(http.NotFoundHandler()).Methods(http.MethodOptions)
 
 	// Gateway management
 	v1.HandleFunc("/gateway/status", api.getGatewayStatus).Methods("GET")
@@ -38,6 +33,11 @@ func (api *ManagementAPI) RegisterRoutes(router *mux.Router) {
 	v1.HandleFunc("/gateway/config/self-test", api.selfTestGatewayConfig).Methods("GET")
 	v1.HandleFunc("/gateway/reload", api.reloadGateway).Methods("POST")
 	v1.HandleFunc("/gateway/metrics", api.getGatewayMetrics).Methods("GET")
+	v1.HandleFunc("/gateway/admission", api.getGatewayAdmission).Methods("GET")
+	v1.HandleFunc("/gateway/telemetry/requests", api.getGatewayRequestTelemetry).Methods("GET")
+	v1.HandleFunc("/gateway/telemetry/rate-limits", api.getGatewayRateLimitTelemetry).Methods("GET")
+	v1.HandleFunc("/gateway/telemetry/policies", api.getGatewayPolicyTelemetry).Methods("GET")
+	v1.HandleFunc("/gateway/telemetry/backends", api.getGatewayBackendTelemetry).Methods("GET")
 	v1.HandleFunc("/gateway/backends", api.getGatewayBackends).Methods("GET")
 	v1.HandleFunc("/gateway/route-policy", api.getGatewayRoutePolicy).Methods("GET")
 	v1.HandleFunc("/gateway/route-policy/diff", api.diffGatewayRoutePolicy).Methods("GET")
@@ -51,32 +51,6 @@ func (api *ManagementAPI) RegisterRoutes(router *mux.Router) {
 	v1.HandleFunc("/gateway/limit-class-digest-assertion-preset/diff", api.diffGatewayLimitClassDigestAssertionPreset).Methods("GET")
 	v1.HandleFunc("/gateway/limit-class-digest-assertion-group-preset", api.getGatewayLimitClassDigestAssertionGroupPreset).Methods("GET")
 	v1.HandleFunc("/gateway/limit-class-digest-assertion-group-preset/diff", api.diffGatewayLimitClassDigestAssertionGroupPreset).Methods("GET")
-	v1.HandleFunc("/gateway/limit-class-digest-assertion-group-preset-explain-assertion-preset", api.getGatewayLimitClassDigestAssertionGroupPresetExplainAssertionPreset).Methods("GET")
-	v1.HandleFunc("/gateway/limit-class-digest-assertion-group-preset-explain-assertion-preset/diff", api.diffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionPreset).Methods("GET")
-	v1.HandleFunc("/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile", api.getGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfile).Methods("GET")
-	v1.HandleFunc("/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/diff", api.diffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfile).Methods("GET")
-	v1.HandleFunc("/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile", api.getGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfile).Methods("GET")
-	v1.HandleFunc("/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/diff", api.diffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfile).Methods("GET")
-	v1.HandleFunc("/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle/diff-profile", api.getGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfile).Methods("GET")
-	v1.HandleFunc("/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle/diff-profile/diff", api.diffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfile).Methods("GET")
-	v1.HandleFunc("/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle/diff-profile/explain/diff-profile", api.getGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfile).Methods("GET")
-	v1.HandleFunc("/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle/diff-profile/explain/diff-profile/diff", api.diffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfile).Methods("GET")
-	v1.HandleFunc("/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle/diff-profile/explain", api.explainGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfile).Methods("GET")
-	v1.HandleFunc("/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle/diff-profile/explain/diff", api.diffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfileExplanation).Methods("GET")
-	v1.HandleFunc("/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle/diff-profile/explain/bundle", api.explainGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfileBundle).Methods("GET")
-	v1.HandleFunc("/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle/diff-profile/explain/bundle/diff", api.diffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfileBundle).Methods("GET")
-	v1.HandleFunc("/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain", api.explainGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfile).Methods("GET")
-	v1.HandleFunc("/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle", api.explainGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfileBundle).Methods("GET")
-	v1.HandleFunc("/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle/diff", api.diffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfileBundle).Methods("GET")
-	v1.HandleFunc("/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/diff", api.diffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfileExplanation).Methods("GET")
-	v1.HandleFunc("/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain", api.explainGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfile).Methods("GET")
-	v1.HandleFunc("/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain/bundle", api.explainGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileBundle).Methods("GET")
-	v1.HandleFunc("/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain/bundle/diff", api.diffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplanationBundle).Methods("GET")
-	v1.HandleFunc("/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain/diff", api.diffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplanation).Methods("GET")
-	v1.HandleFunc("/gateway/limit-class-digest-assertion-group-preset-explain-assertion-preset/explain", api.explainGatewayLimitClassDigestAssertionGroupPresetExplainAssertionPreset).Methods("GET")
-	v1.HandleFunc("/gateway/limit-class-digest-assertion-group-preset-explain-assertion-preset/explain/bundle", api.explainGatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetBundle).Methods("GET")
-	v1.HandleFunc("/gateway/limit-class-digest-assertion-group-preset-explain-assertion-preset/explain/bundle/diff", api.diffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetBundle).Methods("GET")
-	v1.HandleFunc("/gateway/limit-class-digest-assertion-group-preset-explain-assertion-preset/explain/diff", api.diffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplanation).Methods("GET")
 	v1.HandleFunc("/gateway/limit-class-digest-assertion-group-preset/explain", api.explainGatewayLimitClassDigestAssertionGroupPreset).Methods("GET")
 	v1.HandleFunc("/gateway/limit-class-digest-assertion-group-preset/explain/bundle", api.explainGatewayLimitClassDigestAssertionGroupPresetBundle).Methods("GET")
 	v1.HandleFunc("/gateway/limit-class-digest-assertion-group-preset/explain/bundle/diff", api.diffGatewayLimitClassDigestAssertionGroupPresetExplanationBundle).Methods("GET")
@@ -100,24 +74,6 @@ func (api *ManagementAPI) RegisterRoutes(router *mux.Router) {
 	v1.HandleFunc("/gateway/policy-hits", api.getGatewayPolicyHits).Methods("GET")
 	v1.HandleFunc("/gateway/policy-alerts", api.getGatewayPolicyAlerts).Methods("GET")
 	v1.HandleFunc("/gateway/policy-alerts/notify", api.notifyGatewayPolicyAlerts).Methods("POST")
-	v1.HandleFunc("/gateway/policy-incidents", api.getGatewayPolicyIncidents).Methods("GET")
-	v1.HandleFunc("/gateway/policy-incidents/refresh", api.refreshGatewayPolicyIncidents).Methods("POST")
-	v1.HandleFunc("/gateway/policy-incidents/attention/notify", api.notifyGatewayPolicyIncidentAttention).Methods("POST")
-	v1.HandleFunc("/gateway/policy-incidents/history/checkpoints/alert-policies", api.getGatewayPolicyIncidentHistoryCheckpointAlertPolicies).Methods("GET")
-	v1.HandleFunc("/gateway/policy-incidents/history/checkpoints/notify", api.notifyGatewayPolicyIncidentHistoryCheckpointAttention).Methods("POST")
-	v1.HandleFunc("/gateway/policy-incidents/history/checkpoints/heartbeat", api.heartbeatGatewayPolicyIncidentHistoryCheckpoint).Methods("POST")
-	v1.HandleFunc("/gateway/policy-incidents/history/checkpoints/lease", api.getGatewayPolicyIncidentHistoryCheckpointLease).Methods("GET")
-	v1.HandleFunc("/gateway/policy-incidents/history/checkpoints/lease", api.leaseGatewayPolicyIncidentHistoryCheckpoint).Methods("POST")
-	v1.HandleFunc("/gateway/policy-incidents/history/checkpoints/lease", api.releaseGatewayPolicyIncidentHistoryCheckpointLease).Methods("DELETE")
-	v1.HandleFunc("/gateway/policy-incidents/history/checkpoints/summary", api.getGatewayPolicyIncidentHistoryCheckpointSummary).Methods("GET")
-	v1.HandleFunc("/gateway/policy-incidents/history/checkpoints", api.getGatewayPolicyIncidentHistoryCheckpoints).Methods("GET")
-	v1.HandleFunc("/gateway/policy-incidents/history/checkpoints", api.deleteGatewayPolicyIncidentHistoryCheckpoint).Methods("DELETE")
-	v1.HandleFunc("/gateway/policy-incidents/history/summary", api.getGatewayPolicyIncidentHistorySummary).Methods("GET")
-	v1.HandleFunc("/gateway/policy-incidents/history", api.getGatewayPolicyIncidentHistoryIndex).Methods("GET")
-	v1.HandleFunc("/gateway/policy-incidents/{id}/history", api.getGatewayPolicyIncidentHistory).Methods("GET")
-	v1.HandleFunc("/gateway/policy-incidents/{id}/acknowledge", api.acknowledgeGatewayPolicyIncident).Methods("POST")
-	v1.HandleFunc("/gateway/policy-incidents/{id}/assign", api.assignGatewayPolicyIncident).Methods("POST")
-	v1.HandleFunc("/gateway/policy-incidents/{id}/snooze", api.snoozeGatewayPolicyIncident).Methods("POST")
 	v1.HandleFunc("/gateway/shadow-report", api.getGatewayShadowReport).Methods("GET")
 	v1.HandleFunc("/gateway/shadow-evaluate", api.getGatewayShadowEvaluation).Methods("GET")
 
@@ -156,6 +112,10 @@ func (api *ManagementAPI) RegisterRoutes(router *mux.Router) {
 	v1.HandleFunc("/enrollment/tokens", api.createEnrollmentToken).Methods("POST")
 	v1.HandleFunc("/enrollment/tokens", api.listEnrollmentTokens).Methods("GET")
 	v1.HandleFunc("/enrollment/tokens/{id}", api.revokeEnrollmentToken).Methods("DELETE")
+
+	// Configuration audit history (admin-only).
+	v1.HandleFunc("/configuration-audit", api.listConfigurationAudit).Methods("GET")
+	v1.HandleFunc("/configuration-audit/verify", api.verifyConfigurationAudit).Methods("GET")
 
 	// Backup & restore
 	v1.HandleFunc("/backup", api.createBackup).Methods("POST")
@@ -207,21 +167,19 @@ func (api *ManagementAPI) RegisterRoutes(router *mux.Router) {
 	v1.HandleFunc("/clients/{key}", api.removeClient).Methods("DELETE")
 
 	api.registerManagementRouteExtensions(v1)
+
+	// Freeze the endpoint authorization registry only after core and extension
+	// routes have been registered, so newly added routes cannot bypass policy.
+	api.mu.Lock()
+	api.managementPolicies = buildManagementPolicyRegistry(router)
+	api.mu.Unlock()
 }
 
 func (api *ManagementAPI) RegisterEnrollmentRoutes(router *mux.Router) {
 	v1 := router.PathPrefix("/api/v1").Subrouter()
-	v1.Use(func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Access-Control-Allow-Origin", "*")
-			w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-			if r.Method == "OPTIONS" {
-				w.WriteHeader(http.StatusOK)
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
-	})
-	v1.HandleFunc("/enroll", api.enrollClientCertificate).Methods("POST")
+	// Enrollment is a separate listener and has its own opt-in origin policy.
+	// No browser origin is trusted unless explicitly configured.
+	v1.Use(api.enrollmentCORSMiddleware)
+	v1.Handle("/enroll", http.NotFoundHandler()).Methods(http.MethodOptions)
+	v1.HandleFunc("/enroll", api.enrollClientCertificate).Methods(http.MethodPost)
 }

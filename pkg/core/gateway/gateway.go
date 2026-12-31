@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/bhangun/iket/pkg/logging"
 	"github.com/bhangun/iket/pkg/metrics"
 	"github.com/bhangun/iket/pkg/plugin"
+	"github.com/bhangun/iket/pkg/core/telemetry"
 
 	"github.com/gorilla/mux"
 )
@@ -24,6 +26,7 @@ type Gateway struct {
 	server         *http.Server
 	tlsServer      *http.Server
 	http3Server    http3Transport
+	trustedProxyNetworks []*net.IPNet
 
 	mu       sync.RWMutex
 	shutdown chan struct{}
@@ -65,10 +68,11 @@ type Gateway struct {
 	oidcDiscoveryCache   map[string]oidcDiscoveryCacheEntry
 
 	introspectionCacheMu sync.RWMutex
-	introspectionCache   map[string]introspectionCacheEntry
+	introspectionCache   map[string]oauth2IntrospectionCacheEntry
 
 	version        string
 	pluginRegistry *plugin.Registry
+	telemetry      *telemetry.Recorder
 }
 
 // Dependencies contains all the dependencies required to create a Gateway.
@@ -92,20 +96,24 @@ func NewGateway(deps Dependencies, version string) (*Gateway, error) {
 		return nil, errors.NewConfigError("invalid configuration", err)
 	}
 
+	trustedProxyNetworks, err := parseTrustedProxyCIDRs(deps.Config.Security.TrustedProxyCIDRs)
+	if err != nil { return nil, errors.NewConfigError("invalid trusted proxy configuration", err) }
+
 	gateway := &Gateway{
-		config:             deps.Config,
-		configProvider:     deps.ConfigProvider,
-		router:             mux.NewRouter(),
-		metrics:            deps.Metrics,
-		logger:             deps.Logger,
-		shutdown:           make(chan struct{}),
-		backendState:       make(map[string]backendRuntimeState),
-		bffCache:           make(map[string]bffCacheEntry),
-		bffCoalesce:        make(map[string]*bffCoalescedCall),
-		rateLimitState:     make(map[string]*routeRateLimitBucket),
-		concurrencyState:   make(map[string]*routeConcurrencyBucket),
-		agentActionState:   make(map[string]time.Time),
-		agentApprovalState: make(map[string]time.Time),
+		config:               deps.Config,
+		trustedProxyNetworks: trustedProxyNetworks,
+		configProvider:       deps.ConfigProvider,
+		router:               mux.NewRouter(),
+		metrics:              deps.Metrics,
+		logger:               deps.Logger,
+		shutdown:             make(chan struct{}),
+		backendState:         make(map[string]backendRuntimeState),
+		bffCache:             make(map[string]bffCacheEntry),
+		bffCoalesce:          make(map[string]*bffCoalescedCall),
+		rateLimitState:       make(map[string]*routeRateLimitBucket),
+		concurrencyState:     make(map[string]*routeConcurrencyBucket),
+		agentActionState:     make(map[string]time.Time),
+		agentApprovalState:   make(map[string]time.Time),
 		limitHitState: routeLimitHitRuntimeState{
 			ByType:  make(map[string]int),
 			ByRoute: make(map[string]routeLimitHitRouteRuntimeEntry),
@@ -116,12 +124,13 @@ func NewGateway(deps Dependencies, version string) (*Gateway, error) {
 		},
 		jwksCache:          make(map[string]jwksCacheEntry),
 		oidcDiscoveryCache: make(map[string]oidcDiscoveryCacheEntry),
-		introspectionCache: make(map[string]introspectionCacheEntry),
+		introspectionCache: make(map[string]oauth2IntrospectionCacheEntry),
 		version:            version,
 		pluginRegistry:     deps.Registry,
+		telemetry:          telemetry.NewRecorder(0),
 	}
 	if gateway.pluginRegistry == nil {
-		gateway.pluginRegistry = plugin.NewRegistry()
+		gateway.pluginRegistry = plugin.NewRegistry(gateway.logger)
 	}
 	geoIPResolver, err := newGeoIPResolver(deps.Config, gateway.pluginRegistry)
 	if err != nil {

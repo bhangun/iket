@@ -18,30 +18,21 @@ import (
 	"github.com/bhangun/iket/pkg/api"
 	"github.com/bhangun/iket/pkg/app"
 	"github.com/bhangun/iket/pkg/config"
-	"github.com/bhangun/iket/pkg/core/gateway"
+	coreprovider "github.com/bhangun/iket/pkg/core/provider"
+	"github.com/bhangun/iket/pkg/core/runtime"
 	"github.com/bhangun/iket/pkg/helper"
 	"github.com/bhangun/iket/pkg/logging"
 	"github.com/bhangun/iket/pkg/metrics"
 	"github.com/bhangun/iket/pkg/plugin"
-	_ "github.com/bhangun/iket/pkg/plugin/apikey"
-	_ "github.com/bhangun/iket/pkg/plugin/circuitbreaker"
-	_ "github.com/bhangun/iket/pkg/plugin/cors"
-	_ "github.com/bhangun/iket/pkg/plugin/geoipmmdb"
-	_ "github.com/bhangun/iket/pkg/plugin/ipwhitelist"
-	_ "github.com/bhangun/iket/pkg/plugin/jwt"
-	_ "github.com/bhangun/iket/pkg/plugin/mtls"
-	_ "github.com/bhangun/iket/pkg/plugin/oauth2"
-	_ "github.com/bhangun/iket/pkg/plugin/ratelimit"
-	_ "github.com/bhangun/iket/pkg/plugin/tls"
-	_ "github.com/bhangun/iket/pkg/plugin/validation"
-	_ "github.com/bhangun/iket/pkg/plugin/websocket"
 	"github.com/gorilla/mux"
 	"gopkg.in/yaml.v3"
 )
 
+
 var (
 	defaultConfigPath  = "config/config.yaml"
 	defaultServicePath = "config/service.yaml"
+	defaultSQLitePath  = ".iket-admin/sqlite/iket.db"
 	defaultPostgresURL = "postgres://iket:iket@127.0.0.1:55432/iket?sslmode=disable"
 	version            = app.Version // use version from app package
 )
@@ -71,12 +62,12 @@ security:
     generateSharedClient: false
   enableBasicAuth: true
   basicAuthUsers:
-    admin: admin123
+    admin: "${IKET_ADMIN_PASSWORD}"
   clients:
-    my-client-id: my-secret
+    my-client-id: "${IKET_CLIENT_SECRET}"
   jwt:
     enabled: false
-    secret: "changeme"
+    secret: "${IKET_JWT_SECRET}"
     algorithms: ["HS256"]
     publicKeyFile: ""
     required: false
@@ -86,7 +77,7 @@ storage:
 
 plugins:
   auth:
-    api_key: "your-secret-api-key-here"
+    api_key: "${IKET_API_KEY}"
   openapi:
     spec_path: "openapi.yaml"
     enabled: true
@@ -116,12 +107,12 @@ security:
     generateSharedClient: false
   enableBasicAuth: true
   basicAuthUsers:
-    admin: admin123
+    admin: "${IKET_ADMIN_PASSWORD}"
   clients:
-    my-client-id: my-secret
+    my-client-id: "${IKET_CLIENT_SECRET}"
   jwt:
     enabled: false
-    secret: "changeme"
+    secret: "${IKET_JWT_SECRET}"
     algorithms: ["HS256"]
     publicKeyFile: ""
     required: false
@@ -133,7 +124,7 @@ storage:
 
 plugins:
   auth:
-    api_key: "your-secret-api-key-here"
+    api_key: "${IKET_API_KEY}"
   openapi:
     spec_path: "openapi.yaml"
     enabled: true
@@ -155,17 +146,6 @@ services:
 
 const defaultService = `
 version: 1
-identityProjectionPresets:
-  minimal_user:
-    subjectHeader: "X-Iket-Subject"
-    clientIDHeader: "X-Iket-Client-ID"
-  service_identity:
-    subjectHeader: "X-Iket-Subject"
-    clientIDHeader: "X-Iket-Client-ID"
-    providerHeader: "X-Iket-Provider"
-    authMethodHeader: "X-Iket-Auth-Method"
-  tenant_only:
-    tenantHeader: "X-Iket-Tenant"
 services:
   - name: "Example Service"
     host: "http://localhost:9000"
@@ -192,6 +172,10 @@ services:
     environment:
       - TZ=${TZ:-UTC}
       - IKET_CERTS_DIR=/app/certs
+      - IKET_ADMIN_PASSWORD=${IKET_ADMIN_PASSWORD:?Set IKET_ADMIN_PASSWORD before starting}
+      - IKET_CLIENT_SECRET=${IKET_CLIENT_SECRET:?Set IKET_CLIENT_SECRET before starting}
+      - IKET_API_KEY=${IKET_API_KEY:?Set IKET_API_KEY before starting}
+      - IKET_JWT_SECRET=${IKET_JWT_SECRET:-}
     command: ["--config", "/app/config/config.yaml", "--services", "/app/config/service.yaml"]
     volumes:
       - ./config:/app/config:ro
@@ -204,7 +188,7 @@ var backupTimestampNow = func() time.Time {
 }
 
 func buildDefaultConfig(storage config.StorageConfig) string {
-	if storage.EffectiveMode() == config.StorageModePostgres {
+	if storage.EffectiveMode() == "postgres" {
 		return fmt.Sprintf(defaultPostgresConfigTemplate, storage.PostgresURL)
 	}
 	return defaultFileConfig
@@ -231,7 +215,7 @@ func ensureDefaultScaffold(configPath, servicesPath string, storage config.Stora
 				return nil, err
 			}
 		}
-		if err := os.WriteFile(configPath, []byte(configContent), 0644); err != nil {
+		if err := writeFileWithPermissions(configPath, []byte(configContent), 0600); err != nil {
 			return nil, err
 		}
 		created = append(created, configPath)
@@ -290,7 +274,7 @@ func normalizeScaffoldContent(content string) string {
 }
 
 func shouldAutoRefreshLegacyConfig(path string, storage config.StorageConfig) bool {
-	if storage.EffectiveMode() != config.StorageModeFile {
+	if storage.EffectiveMode() != "file" {
 		return false
 	}
 	legacyPostgresConfig := fmt.Sprintf(defaultPostgresConfigTemplate, defaultPostgresURL)
@@ -321,7 +305,7 @@ func backupFileIfExists(path string) error {
 		return err
 	}
 	timestamp := backupTimestampNow().Format("20060102-150405")
-	return os.WriteFile(path+"."+timestamp+".bak", data, 0644)
+	return writeFileWithPermissions(path+"."+timestamp+".bak", data, 0600)
 }
 
 func printFileIfExists(path string, label string) {
@@ -346,9 +330,6 @@ func main() {
 	databasePort := flag.String("database-port", "", "Database port used when --database is enabled")
 	resetDefaults := flag.Bool("reset-defaults", false, "Rewrite config, service, and docker-compose defaults before starting")
 	initOnly := flag.Bool("init-only", false, "Generate or refresh default scaffold files and exit without starting")
-	migrateOnly := flag.Bool("migrate-only", false, "Apply scaffold and storage migrations, then exit without starting listeners")
-	migrationStatus := flag.Bool("migration-status", false, "Print the resolved storage backend and schema migration status, then exit")
-	jsonOutput := flag.Bool("json", false, "Print structured JSON for inspection-only commands such as --migration-status")
 	portFlag := flag.Int("port", 0, "Port to run the gateway on (overrides config and IKET_PORT env var)")
 	printConfig := flag.Bool("print-config", false, "Print the loaded configuration and exit")
 	printVersion := flag.Bool("version", false, "Print version and exit")
@@ -409,9 +390,7 @@ func main() {
 		fmt.Println()
 	}
 
-	printFileIfExists(*configPath, "Default Config")
-	printFileIfExists(*servicesPath, "Default Service Config")
-	printFileIfExists(inferComposePath(*configPath), "Default Docker Compose")
+	fmt.Println("Configuration scaffold files are ready. Sensitive values are not printed; inspect the files locally or use --print-config for a redacted view.")
 	if len(legacyRefreshedPaths) > 0 && !*resetDefaults {
 		fmt.Println("Refreshed legacy scaffold defaults:")
 		for _, path := range legacyRefreshedPaths {
@@ -419,38 +398,6 @@ func main() {
 		}
 		fmt.Println("Previous starter copies were preserved with timestamped .bak suffixes.")
 		fmt.Println()
-	}
-	if *migrationStatus {
-		status, err := config.InspectStorageMigrationStatus(storageSettings)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "failed to inspect migration status: %v\n", err)
-			os.Exit(1)
-		}
-		if *jsonOutput {
-			payload := map[string]any{
-				"storage": status,
-			}
-			encoder := json.NewEncoder(os.Stdout)
-			encoder.SetIndent("", "  ")
-			if err := encoder.Encode(payload); err != nil {
-				fmt.Fprintf(os.Stderr, "failed to encode migration status JSON: %v\n", err)
-				os.Exit(1)
-			}
-			os.Exit(0)
-		}
-		fmt.Printf("Migration status\n")
-		fmt.Printf("  storage: %s\n", status.Mode)
-		if strings.TrimSpace(status.RedactedLocation) != "" {
-			fmt.Printf("  location: %s\n", status.RedactedLocation)
-		}
-		if !status.SupportsMigrations {
-			fmt.Printf("  migrations: not applicable for file-backed storage\n")
-		} else {
-			fmt.Printf("  current_version: %d\n", status.CurrentVersion)
-			fmt.Printf("  target_version: %d\n", status.TargetVersion)
-			fmt.Printf("  needs_migration: %t\n", status.NeedsMigration)
-		}
-		os.Exit(0)
 	}
 	if *initOnly {
 		fmt.Println("Initialization complete.")
@@ -469,14 +416,31 @@ func main() {
 		logging.Bool("generate_shared_client", bootstrapTLS.ShouldGenerateSharedClient()),
 	)
 
-	fileProvider := config.NewFileProvider(*configPath, *servicesPath, logger)
-	provider, err := config.NewStorageProvider(storageSettings, fileProvider, logger)
-	if err != nil {
-		logger.Fatal("Unsupported storage backend", logging.String("storage", storageSettings.EffectiveMode()), logging.Error(err))
+	configFileProvider := config.NewFileProvider(*configPath, *servicesPath, logger)
+	var configProvider config.Provider
+	switch storageSettings.EffectiveMode() {
+	case "file":
+		configProvider = configFileProvider
+	case "sqlite":
+		sqliteProvider := config.NewSQLiteProvider(storageSettings.SQLitePath, configFileProvider, logger)
+		if storageSettings.EffectiveMirrorFiles() {
+			configProvider = config.NewMirroringProvider(sqliteProvider, configFileProvider)
+		} else {
+			configProvider = sqliteProvider
+		}
+	case "postgres":
+		postgresProvider := config.NewPostgresProvider(storageSettings.PostgresURL, configFileProvider, logger)
+		if storageSettings.EffectiveMirrorFiles() {
+			configProvider = config.NewMirroringProvider(postgresProvider, configFileProvider)
+		} else {
+			configProvider = postgresProvider
+		}
+	default:
+		logger.Fatal("Unsupported storage backend", logging.String("storage", storageSettings.EffectiveMode()))
 	}
 
 	// Load configuration
-	cfg, err := provider.Load()
+	cfg, err := configProvider.Load()
 	if err != nil {
 		logger.Fatal("Failed to load configuration", logging.Error(err))
 	}
@@ -488,17 +452,6 @@ func main() {
 		cfg.Security.BasicAuthUsers = nil
 		b, _ := json.MarshalIndent(cfg, "", "  ")
 		fmt.Println(string(b))
-		os.Exit(0)
-	}
-
-	if *migrateOnly {
-		logger.Info("Configuration migration complete",
-			logging.String("storage", storageSettings.EffectiveMode()),
-			logging.String("sqlite_path", storageSettings.SQLitePath),
-			logging.String("postgres_url", configRedactedPostgresURL(storageSettings.PostgresURL)),
-			logging.Bool("mirror_files", storageSettings.EffectiveMirrorFiles()),
-		)
-		fmt.Printf("Configuration migration complete for storage=%s\n", storageSettings.EffectiveMode())
 		os.Exit(0)
 	}
 
@@ -521,20 +474,25 @@ func main() {
 	metricsCollector := metrics.NewCollector()
 
 	// Use the global plugin registry
-	// registry := plugin.NewRegistry()
-	// registry.RegisterAllGlobal()
-
-	// Create gateway with dependencies
-	if err := config.EnsureTLSAssets(cfg.Security.TLS); err != nil {
-		logger.Fatal("Failed to prepare TLS assets", logging.Error(err))
+	if err := plugin.InitializeDefaultRegistry(logger); err != nil {
+		logger.Fatal("Failed to initialize plugin registry", logging.Error(err))
 	}
 
-	gw, err := gateway.NewGateway(gateway.Dependencies{
-		Config:         cfg,
-		ConfigProvider: provider,
-		Logger:         logger,
-		Metrics:        metricsCollector,
-		Registry:       plugin.DefaultRegistry,
+	// Initialize config manager
+	configManager := coreprovider.NewConfigManager(logger, nil)
+
+	// Register file provider
+	runtimeConfigProvider := coreprovider.NewFileProvider(*configPath, coreprovider.RoleBootstrap, logger)
+	if err := configManager.RegisterProvider(runtimeConfigProvider); err != nil {
+		logger.Fatal("Failed to register runtime configuration provider", logging.Error(err))
+	}
+
+	// Create gateway with dependencies
+	gw, err := runtime.NewGateway(runtime.Dependencies{
+		ConfigManager: configManager,
+		Logger:        logger,
+		Metrics:       metricsCollector,
+		Registry:      plugin.DefaultRegistry,
 	}, version)
 	if err != nil {
 		logger.Fatal("Failed to create gateway", logging.Error(err))
@@ -542,15 +500,16 @@ func main() {
 
 	// Create and register management API
 	managementAPI := api.NewManagementAPI(gw, logger, plugin.DefaultRegistry)
+	managementAPI.SetSecurityConfig(cfg.Security)
 	managementAPI.RegisterRoutes(gw.GetRouter())
+	if err := api.ValidateManagementRoutePolicies(gw.GetRouter()); err != nil {
+		logger.Fatal("Management API route permissions are invalid", logging.Error(err))
+	}
+	if err := gw.RegisterProxyFallbackRoute(); err != nil {
+		logger.Fatal("Failed to register proxy fallback route", logging.Error(err))
+	}
 	enrollmentServer := startEnrollmentServer(cfg, logger, managementAPI)
 
-	// Initialize the gateway (sets up proxy routes, middleware, etc.)
-	// Calling this AFTER RegisterRoutes ensures management API routes are registered first
-	// in the router and thus take precedence over wildcard proxy routes.
-	if err := gw.Initialize(); err != nil {
-		logger.Fatal("Failed to initialize gateway", logging.Error(err))
-	}
 
 	logger.Info("Registered plugins", logging.Any("plugins", managementAPI.ListPlugins()))
 	logger.Info("Management API registered", logging.String("base_path", "/api/v1"))
@@ -597,8 +556,8 @@ func main() {
 
 func readStorageSettings(configPath string) config.StorageConfig {
 	settings := config.StorageConfig{
-		Mode:        config.StorageModeFile,
-		SQLitePath:  config.DefaultSQLitePath,
+		Mode:        "file",
+		SQLitePath:  defaultSQLitePath,
 		PostgresURL: defaultPostgresURL,
 	}
 
@@ -661,7 +620,7 @@ func resolveServerStorageSettings(
 		strings.TrimSpace(postgresURL) != ""
 
 	if explicitDatabase {
-		settings.Mode = config.StorageModePostgres
+		settings.Mode = "postgres"
 		if strings.TrimSpace(postgresURL) == "" {
 			settings.PostgresURL = buildDatabaseURL(
 				coalesceString(databaseUsername, "iket"),
@@ -672,7 +631,7 @@ func resolveServerStorageSettings(
 			)
 		}
 	} else if strings.TrimSpace(storageMode) == "" && strings.TrimSpace(sqlitePath) == "" {
-		settings.Mode = config.StorageModeFile
+		settings.Mode = "file"
 	}
 
 	if strings.TrimSpace(storageMode) != "" {
@@ -685,7 +644,7 @@ func resolveServerStorageSettings(
 		settings.PostgresURL = postgresURL
 	}
 	if strings.TrimSpace(settings.SQLitePath) == "" {
-		settings.SQLitePath = config.DefaultSQLitePath
+		settings.SQLitePath = defaultSQLitePath
 	}
 	if strings.TrimSpace(settings.PostgresURL) == "" {
 		settings.PostgresURL = defaultPostgresURL
@@ -758,21 +717,14 @@ func startEnrollmentServer(cfg *config.Config, logger *logging.Logger, managemen
 	}
 
 	server := &http.Server{
-		Addr:    fmt.Sprintf(":%d", port),
-		Handler: router,
+		Addr:      fmt.Sprintf(":%d", port),
+		Handler:   router,
+		TLSConfig: tlsConfig,
 	}
-
-	runtimeTLSConfig, err := config.BuildRuntimeTLSConfig(cfg.Security.TLS)
-	if err != nil {
-		logger.Error("Failed to prepare enrollment TLS configuration", err)
-		return nil
-	}
-	runtimeTLSConfig.MinVersion = tlsConfig.MinVersion
-	server.TLSConfig = runtimeTLSConfig
 
 	go func() {
 		logger.Info("Starting enrollment TLS server", logging.Int("port", port))
-		if err := server.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
+		if err := server.ListenAndServeTLS(cfg.Security.TLS.CertFile, cfg.Security.TLS.KeyFile); err != nil && err != http.ErrServerClosed {
 			logger.Error("Enrollment TLS server error", err)
 		}
 	}()

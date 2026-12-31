@@ -104,8 +104,6 @@ Examples:
 		importContextName string
 		importURL         string
 		importCertDir     string
-		importInstanceID  string
-		importFingerprint string
 		importStrict      bool
 		importSkipVerify  bool
 		importNoVerify    bool
@@ -153,12 +151,9 @@ Examples:
 			ctx.KeyFile = installed.KeyFile
 			ctx.SkipVerify = importSkipVerify
 			ctx.Strict = importStrict
-			if err := applyContextIdentityMetadata(&ctx, importInstanceID, importFingerprint, true); err != nil {
-				return err
-			}
 
 			if !importNoVerify {
-				if err := verifyCLIContextNamed(importContextName, ctx); err != nil {
+				if err := verifyCLIContext(ctx); err != nil {
 					return fmt.Errorf("certificates imported from %s, but gateway verification failed: %w", bundle.SourceHint, err)
 				}
 			}
@@ -170,20 +165,12 @@ Examples:
 			fmt.Printf("Imported certificates from %s into context %q\n", bundle.SourceHint, importContextName)
 			fmt.Printf("Stored managed CLI certificates in %s\n", filepath.Dir(installed.CAFile))
 			fmt.Printf("Context URL: %s\n", ctx.ServerURL)
-			if ctx.InstanceID != "" {
-				fmt.Printf("Instance ID: %s\n", ctx.InstanceID)
-			}
-			if ctx.ServerFingerprint != "" {
-				fmt.Printf("Server fingerprint: %s\n", ctx.ServerFingerprint)
-			}
 			return nil
 		},
 	}
 	importCmd.Flags().StringVar(&importContextName, "name", "docker", "Context name to create or update")
 	importCmd.Flags().StringVar(&importURL, "url", "", "Gateway URL to store on the context (defaults to existing value or https://localhost:8443)")
 	importCmd.Flags().StringVar(&importCertDir, "cert-dir", "", "Directory containing ca.crt, client.crt, and client.key")
-	importCmd.Flags().StringVar(&importInstanceID, "instance-id", "", "Iket instance id to store on the context")
-	importCmd.Flags().StringVar(&importFingerprint, "server-fingerprint", "", "Expected sha256 fingerprint for the server trust CA")
 	importCmd.Flags().BoolVar(&importStrict, "strict", false, "Enable strict mode on the stored context")
 	importCmd.Flags().BoolVar(&importSkipVerify, "skip-verify", false, "Skip server TLS verification")
 	importCmd.Flags().BoolVar(&importNoVerify, "no-verify", false, "Skip the post-import gateway connectivity check")

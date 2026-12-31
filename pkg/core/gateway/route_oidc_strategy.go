@@ -35,7 +35,7 @@ type oidcDiscoveryDocument struct {
 	JWKSURI string `json:"jwks_uri"`
 }
 
-type jwksDocument struct {
+type oidcJWKSDocument struct {
 	Keys []jwkKey `json:"keys"`
 }
 
@@ -203,7 +203,7 @@ func (g *Gateway) loadJWKSKeys(jwksURI string) (map[string]*rsa.PublicKey, error
 		return nil, errors.New("jwks endpoint returned non-200 status")
 	}
 
-	var document jwksDocument
+	var document oidcJWKSDocument
 	if err := json.NewDecoder(resp.Body).Decode(&document); err != nil {
 		return nil, err
 	}
@@ -223,7 +223,7 @@ func (g *Gateway) loadJWKSKeys(jwksURI string) (map[string]*rsa.PublicKey, error
 	return keys, nil
 }
 
-func parseJWKSKeys(document jwksDocument) (map[string]*rsa.PublicKey, error) {
+func parseJWKSKeys(document oidcJWKSDocument) (map[string]*rsa.PublicKey, error) {
 	keys := make(map[string]*rsa.PublicKey, len(document.Keys))
 	for _, key := range document.Keys {
 		if !strings.EqualFold(strings.TrimSpace(key.Kty), "RSA") {

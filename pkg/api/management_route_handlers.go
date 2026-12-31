@@ -115,7 +115,7 @@ func (api *ManagementAPI) createRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	label, note, changeRef := revisionMetadataFromRequest(r)
-	if err := api.applyManagedConfigChange(simCfg, "route_create", label, note, changeRef, map[string]interface{}{"summary": summary}); err != nil {
+	if err := api.applyManagedConfigChangeForRequest(r, simCfg, "route_create", label, note, changeRef, map[string]interface{}{"summary": summary}); err != nil {
 		api.writeManagedError(w, managedConfigError("Failed to create route", err), http.StatusInternalServerError)
 		return
 	}
@@ -208,7 +208,7 @@ func (api *ManagementAPI) updateRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	label, note, changeRef := revisionMetadataFromRequest(r)
-	if err := api.applyManagedConfigChange(simCfg, "route_update", label, note, changeRef, map[string]interface{}{"route_id": record.ID, "summary": summary}); err != nil {
+	if err := api.applyManagedConfigChangeForRequest(r, simCfg, "route_update", label, note, changeRef, map[string]interface{}{"route_id": record.ID, "summary": summary}); err != nil {
 		api.writeManagedError(w, managedConfigError("Failed to update route", err), http.StatusInternalServerError)
 		return
 	}
@@ -239,7 +239,7 @@ func (api *ManagementAPI) deleteRoute(w http.ResponseWriter, r *http.Request) {
 	svc := &simCfg.Services[record.ServiceConfigIndex].Services[record.ServiceIndex]
 	svc.Routes = append(svc.Routes[:record.RouteIndex], svc.Routes[record.RouteIndex+1:]...)
 	label, note, changeRef := revisionMetadataFromRequest(r)
-	if err := api.applyManagedConfigChange(simCfg, "route_delete", label, note, changeRef, map[string]interface{}{"route_id": record.ID}); err != nil {
+	if err := api.applyManagedConfigChangeForRequest(r, simCfg, "route_delete", label, note, changeRef, map[string]interface{}{"route_id": record.ID}); err != nil {
 		api.writeManagedError(w, managedError(coreerrors.CodeRouteError, "Failed to delete route", err), http.StatusInternalServerError)
 		return
 	}

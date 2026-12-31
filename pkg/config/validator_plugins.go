@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"net/url"
 	"time"
 
@@ -40,10 +41,103 @@ func (r *PluginsConfigRule) Validate(cfg *Config) error {
 			if err := r.validateAPIKeyPlugin(pluginConfig); err != nil {
 				return err
 			}
+		case "upstream_proxy":
+			if err := r.validateUpstreamProxyPlugin(pluginConfig); err != nil {
+				return err
+			}
 		}
 	}
 
 	return nil
+}
+
+
+func (r *PluginsConfigRule) validateUpstreamProxyPlugin(config map[string]interface{}) error {
+	// The legacy timeout and idle connection timeout accept numeric seconds
+	// or a Go duration string.
+	for _, key := range []string{"timeout", "idle_conn_timeout"} {
+		if value, ok := config[key]; ok {
+			if _, err := validateProxyDurationValue(value, true); err != nil {
+				return errors.NewValidationError("plugins.upstream_proxy."+key, err.Error())
+			}
+		}
+	}
+	for _, key := range []string{"request_timeout", "connect_timeout", "tls_handshake_timeout", "response_header_timeout"} {
+		if value, ok := config[key]; ok {
+			if _, err := validateProxyDurationValue(value, false); err != nil {
+				return errors.NewValidationError("plugins.upstream_proxy."+key, err.Error())
+			}
+		}
+	}
+	for _, setting := range []struct {
+		key string
+		min int64
+		max int64
+	}{
+		{key: "max_idle_conns", min: 1, max: 10000},
+		{key: "max_idle_conns_per_host", min: 1, max: 1000},
+		{key: "max_conns_per_host", min: 1, max: 10000},
+	} {
+		if value, ok := config[setting.key]; ok {
+			if !validBoundedPoolLimit(value, setting.min, setting.max) {
+				return errors.NewValidationError("plugins.upstream_proxy."+setting.key,
+					fmt.Sprintf("must be an integer between %d and %d", setting.min, setting.max))
+			}
+		}
+	}
+	return nil
+}
+
+func validBoundedPoolLimit(value interface{}, minimum, maximum int64) bool {
+	var parsed int64
+	switch typed := value.(type) {
+	case int:
+		parsed = int64(typed)
+	case int64:
+		parsed = typed
+	case float64:
+		if math.IsNaN(typed) || math.IsInf(typed, 0) || typed != math.Trunc(typed) || typed < float64(minimum) || typed > float64(maximum) {
+			return false
+		}
+		parsed = int64(typed)
+	default:
+		return false
+	}
+	return parsed >= minimum && parsed <= maximum
+}
+
+func validateProxyDurationValue(value interface{}, allowNumericSeconds bool) (time.Duration, error) {
+	const maximum = 10 * time.Minute
+	var parsed time.Duration
+	switch typed := value.(type) {
+	case string:
+		duration, err := time.ParseDuration(typed)
+		if err != nil {
+			return 0, fmt.Errorf("must use a valid positive duration no greater than %s", maximum)
+		}
+		parsed = duration
+	case float64:
+		if !allowNumericSeconds || math.IsNaN(typed) || math.IsInf(typed, 0) || typed <= 0 || typed > maximum.Seconds() {
+			return 0, fmt.Errorf("must use a valid positive duration no greater than %s", maximum)
+		}
+		parsed = time.Duration(typed * float64(time.Second))
+	case int:
+		if !allowNumericSeconds || typed <= 0 || int64(typed) > int64(maximum/time.Second) {
+			return 0, fmt.Errorf("must use a valid positive duration no greater than %s", maximum)
+		}
+		parsed = time.Duration(typed) * time.Second
+	case int64:
+		if !allowNumericSeconds || typed <= 0 || typed > int64(maximum/time.Second) {
+			return 0, fmt.Errorf("must use a valid positive duration no greater than %s", maximum)
+		}
+		parsed = time.Duration(typed) * time.Second
+	default:
+		return 0, fmt.Errorf("must use a valid positive duration no greater than %s", maximum)
+	}
+	if parsed <= 0 || parsed > maximum {
+		return 0, fmt.Errorf("must use a valid positive duration no greater than %s", maximum)
+	}
+	return parsed, nil
 }
 
 func (r *PluginsConfigRule) validateAPIKeyPlugin(config map[string]interface{}) error {

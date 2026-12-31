@@ -55,6 +55,7 @@ func (g *Gateway) Serve(ctx context.Context) error {
 		}
 
 		if tlsPort == g.config.Server.Port {
+			server.TLSConfig = tlsConfig
 			server.Handler = wrapHandlerWithHTTP3Advertisement(AccessLogMiddleware(g, g.router), http3Transport)
 			server.TLSConfig = tlsConfig
 			go func() {

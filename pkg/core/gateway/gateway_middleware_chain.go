@@ -33,6 +33,10 @@ func (g *Gateway) setupMiddleware() error {
 			PublicKeyFile: g.config.Security.Jwt.PublicKeyFile,
 			PublicKeyRef:  g.config.Security.Jwt.PublicKeyRef,
 			Required:      g.config.Security.Jwt.Required,
+			NumouAccessTokens: g.config.Security.Jwt.NumouAccessTokens,
+			Issuer:        g.config.Security.Jwt.Issuer,
+			Audience:      g.config.Security.Jwt.Audience,
+			Introspection: g.config.Security.Jwt.Introspection,
 		}
 		g.router.Use(g.jwtAuthMiddleware(jwtCfg))
 	}
@@ -131,11 +135,20 @@ func requireRolesMiddleware(requiredRoles []string) func(http.Handler) http.Hand
 	}
 }
 
-// requireScopesMiddleware returns a middleware that enforces at least one required scope.
+// requireScopesMiddleware enforces configured scopes for the authenticated principal.
 func requireScopesMiddleware(requiredScopes []string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			matched, present := authcontext.HasAnyScope(r.Context(), requiredScopes)
+			principal, hasPrincipal := authcontext.PrincipalFromContext(r.Context())
+			machineToken := hasPrincipal && principal.TokenUse == "access" && principal.ClientID != ""
+			var matched, present bool
+			if machineToken {
+				scopes, ok := authcontext.Scopes(r.Context())
+				present = ok && len(scopes) > 0
+				matched = present && hasAllRequiredScopes(scopes, requiredScopes)
+			} else {
+				matched, present = authcontext.HasAnyScope(r.Context(), requiredScopes)
+			}
 			if !present {
 				w.WriteHeader(http.StatusForbidden)
 				w.Write([]byte(`{"error":"Forbidden","message":"No scopes found for authenticated principal"}`))
@@ -149,6 +162,24 @@ func requireScopesMiddleware(requiredScopes []string) func(http.Handler) http.Ha
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// Numou client-credentials tokens must satisfy every configured route/service scope.
+ // Legacy providers retain the established any-of behavior above.
+func hasAllRequiredScopes(actual, required []string) bool {
+	for _, wanted := range required {
+		found := false
+		for _, granted := range actual {
+			if granted == wanted {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return len(required) > 0
 }
 
 // requireGroupMiddleware returns a middleware that enforces the required client group.

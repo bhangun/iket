@@ -1,36 +1,39 @@
 package api
 
 import (
-	"github.com/bhangun/iket/pkg/core/gateway"
+	"sync"
+	"time"
+
+	"github.com/bhangun/iket/pkg/config"
+	"github.com/bhangun/iket/pkg/core/runtime"
 	"github.com/bhangun/iket/pkg/logging"
 	"github.com/bhangun/iket/pkg/plugin"
 	"github.com/gorilla/websocket"
-	"net/http"
-	"sync"
-	"time"
 )
 
-// ManagementAPI provides REST endpoints for gateway management
+// ManagementAPI provides REST endpoints for gateway management.
 type ManagementAPI struct {
-	gateway    *gateway.Gateway
-	logger     *logging.Logger
-	registry   *plugin.Registry
-	mu         sync.RWMutex
-	startedAt  time.Time
-	lastReload time.Time
+	gateway  *runtime.Gateway
+	backendTelemetry BackendTelemetryProvider
+	logger   *logging.Logger
+	registry *plugin.Registry
+	security *config.SecurityConfig
+	// managementPolicies is the immutable method + route-template authorization
+	// registry populated by RegisterRoutes before the server starts.
+	managementPolicies map[string]string
+	mu       sync.RWMutex
 
-	// WebSocket upgrader
 	upgrader websocket.Upgrader
 
-	// Real-time update channels
 	statusSubscribers  map[*websocket.Conn]bool
 	metricsSubscribers map[*websocket.Conn]bool
-	logsSubscribers    map[*websocket.Conn]bool
 	subscriberMu       sync.RWMutex
 
 	queueDigestNotifyMu                             sync.Mutex
 	lastQueueDigestNotificationAt                   map[string]time.Time
 	lastQueueDigestNotificationChecksum             map[string]string
+	lastProposalQueueDigestNotificationAt           map[string]time.Time
+	lastProposalQueueDigestNotificationChecksum     map[string]string
 	queueDigestSLABreachState                       map[string]proposalQueueSLABreachState
 	slaBreachEscalationState                        map[string]proposalQueueSLABreachEscalationState
 	lastPolicyAlertNotificationAt                   time.Time
@@ -51,28 +54,26 @@ type ManagementAPI struct {
 	apiKeyGenerator                                 APIKeyGenerator
 	clientLifecycleHooks                            []ClientLifecycleHook
 	backgroundWorkersEnabled                        bool
+	lastReload                                      time.Time
+	startedAt                                       time.Time
 }
 
-const defaultProposalCanaryAutoReconcileInterval = 30 * time.Second
-
-// NewManagementAPI creates a new management API instance
-func NewManagementAPI(gateway *gateway.Gateway, logger *logging.Logger, registry *plugin.Registry, options ...ManagementAPIOption) *ManagementAPI {
+// NewManagementAPI creates a new management API instance.
+func NewManagementAPI(gateway *runtime.Gateway, logger *logging.Logger, registry *plugin.Registry) *ManagementAPI {
 	api := &ManagementAPI{
-		gateway:    gateway,
-		logger:     logger,
-		registry:   registry,
-		startedAt:  time.Now(),
-		lastReload: time.Now(),
-		upgrader: websocket.Upgrader{
-			CheckOrigin: func(r *http.Request) bool {
-				return true // Allow all origins for now
-			},
-		},
+		gateway:                                         gateway,
+		backendTelemetry:                                gateway,
+		logger:                                          logger,
+		registry:                                        registry,
+		startedAt:                                       time.Now(),
+		lastReload:                                      time.Now(),
+		upgrader:                                        websocket.Upgrader{},
 		statusSubscribers:                               make(map[*websocket.Conn]bool),
 		metricsSubscribers:                              make(map[*websocket.Conn]bool),
-		logsSubscribers:                                 make(map[*websocket.Conn]bool),
 		lastQueueDigestNotificationAt:                   make(map[string]time.Time),
 		lastQueueDigestNotificationChecksum:             make(map[string]string),
+		lastProposalQueueDigestNotificationAt:           make(map[string]time.Time),
+		lastProposalQueueDigestNotificationChecksum:     make(map[string]string),
 		queueDigestSLABreachState:                       make(map[string]proposalQueueSLABreachState),
 		slaBreachEscalationState:                        make(map[string]proposalQueueSLABreachEscalationState),
 		lastPolicyIncidentAttentionNotificationAt:       make(map[string]time.Time),
@@ -83,12 +84,8 @@ func NewManagementAPI(gateway *gateway.Gateway, logger *logging.Logger, registry
 		limitClassAlertIncidentState:                    make(map[string]gatewayLimitClassAlertIncidentState),
 		adminStore:                                      FileAdminStore{},
 		apiKeyGenerator:                                 CryptoRandAPIKeyGenerator{},
+		clientLifecycleHooks:                            []ClientLifecycleHook{noopClientLifecycleHook{}},
 		backgroundWorkersEnabled:                        managementBackgroundWorkersEnabledByDefault(),
-	}
-	for _, option := range options {
-		if option != nil {
-			option(api)
-		}
 	}
 	api.loadGatewayPolicyAlertIncidentState()
 
@@ -102,10 +99,9 @@ func NewManagementAPI(gateway *gateway.Gateway, logger *logging.Logger, registry
 func (api *ManagementAPI) startBackgroundWorkers() {
 	go api.broadcastStatusUpdates()
 	go api.broadcastMetricsUpdates()
+	go api.autoNotifyProposalQueueDigestNotifications()
 	go api.autoReconcileCanaries()
 	go api.autoNotifyProposalQueueDigests()
 	go api.autoNotifyGatewayPolicyAlerts()
-	go api.autoNotifyGatewayLimitAlerts()
-	go api.autoNotifyGatewayLimitClassAlerts()
 	go api.autoNotifyGatewayLimitClassSnoozes()
 }

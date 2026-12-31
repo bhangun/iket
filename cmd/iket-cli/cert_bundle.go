@@ -5,7 +5,6 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -16,8 +15,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/bhangun/iket/pkg/api_client"
 )
 
 type certBundle struct {
@@ -225,11 +222,14 @@ func copyFile(src, dst string, mode os.FileMode) error {
 	}
 	defer in.Close()
 
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode.Perm())
 	if err != nil {
 		return err
 	}
 	defer out.Close()
+	if err := out.Chmod(mode.Perm()); err != nil {
+		return err
+	}
 
 	if _, err := io.Copy(out, in); err != nil {
 		return err
@@ -238,58 +238,35 @@ func copyFile(src, dst string, mode os.FileMode) error {
 }
 
 func installCertBundle(name string, bundle certBundle) (Context, error) {
-	targetDir, err := managedCertDirForContext(name)
+	readPEM := func(path, label string) (string, error) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return "", fmt.Errorf("read %s: %w", label, err)
+		}
+		if len(data) == 0 {
+			return "", fmt.Errorf("%s is empty", label)
+		}
+		return string(data), nil
+	}
+
+	caPEM, err := readPEM(bundle.CAFile, "CA certificate")
 	if err != nil {
 		return Context{}, err
 	}
-	if err := os.MkdirAll(targetDir, 0700); err != nil {
+	certPEM, err := readPEM(bundle.CertFile, "client certificate")
+	if err != nil {
+		return Context{}, err
+	}
+	keyPEM, err := readPEM(bundle.KeyFile, "client private key")
+	if err != nil {
 		return Context{}, err
 	}
 
-	caPath := filepath.Join(targetDir, "ca.crt")
-	certPath := filepath.Join(targetDir, "client.crt")
-	keyPath := filepath.Join(targetDir, "client.key")
-
-	if err := copyFile(bundle.CAFile, caPath, 0644); err != nil {
-		return Context{}, fmt.Errorf("copy ca certificate: %w", err)
-	}
-	if err := copyFile(bundle.CertFile, certPath, 0644); err != nil {
-		return Context{}, fmt.Errorf("copy client certificate: %w", err)
-	}
-	if err := copyFile(bundle.KeyFile, keyPath, 0600); err != nil {
-		return Context{}, fmt.Errorf("copy client key: %w", err)
-	}
-
-	return Context{
-		CAFile:   caPath,
-		CertFile: certPath,
-		KeyFile:  keyPath,
-	}, nil
+	return stageManagedContextCerts(name, caPEM, certPEM, keyPEM)
 }
 
 func writeManagedContextCerts(name, caPEM, certPEM, keyPEM string) (Context, error) {
-	targetDir, err := managedCertDirForContext(name)
-	if err != nil {
-		return Context{}, err
-	}
-	written, err := api_client.WriteEnrolledClientMaterial(api_client.WriteEnrolledClientMaterialRequest{
-		Material: api_client.EnrolledClientMaterial{
-			CAPEM:   caPEM,
-			CertPEM: certPEM,
-			KeyPEM:  keyPEM,
-		},
-		Dir:       targetDir,
-		Overwrite: true,
-	})
-	if err != nil {
-		return Context{}, err
-	}
-
-	return Context{
-		CAFile:   written.CAFile,
-		CertFile: written.CertFile,
-		KeyFile:  written.KeyFile,
-	}, nil
+	return stageManagedContextCerts(name, caPEM, certPEM, keyPEM)
 }
 
 func issueManagedContextCertFromCA(name, caDir, commonName string) (Context, error) {
@@ -343,98 +320,15 @@ func saveContextEntry(name string, ctx Context, activate bool) error {
 }
 
 func verifyCLIContext(ctx Context) error {
-	return verifyCLIContextNamed("", ctx)
-}
-
-func verifyCLIContextNamed(name string, ctx Context) error {
-	if err := validateContextServerFingerprint(ctx); err != nil {
-		return err
-	}
-
-	client, err := NewAPIClientForNamedContext(name, ctx)
+	client, err := NewAPIClient(ctx.ServerURL, ctx.SkipVerify, ctx.CAFile, ctx.CertFile, ctx.KeyFile)
 	if err != nil {
 		return err
 	}
-	if err := verifyAPIClientContextIdentity(ctx, client); err != nil {
-		return annotateVerifyContextError(ctx, err)
-	}
-	if strings.TrimSpace(ctx.InstanceID) != "" {
+	_, err = client.Do("GET", "/api/v1/gateway/status", nil)
+	if err == nil {
 		return nil
 	}
-	body, err := client.Do("GET", "/api/v1/gateway/status", nil)
-	if err != nil {
-		return annotateVerifyContextError(ctx, err)
-	}
-	return validateContextLiveInstanceID(ctx, body)
-}
-
-func applyContextIdentityMetadata(ctx *Context, instanceID, serverFingerprint string, deriveFingerprint bool) error {
-	if ctx == nil {
-		return nil
-	}
-	if value := strings.TrimSpace(instanceID); value != "" {
-		ctx.InstanceID = value
-	}
-	if value := strings.TrimSpace(serverFingerprint); value != "" {
-		ctx.ServerFingerprint = api_client.NormalizeServerFingerprint(value)
-	} else if deriveFingerprint && strings.TrimSpace(ctx.CAFile) != "" {
-		fingerprint, err := contextCAFileFingerprint(ctx.CAFile)
-		if err != nil {
-			return err
-		}
-		ctx.ServerFingerprint = fingerprint
-	}
-	return validateContextServerFingerprint(*ctx)
-}
-
-func validateContextServerFingerprint(ctx Context) error {
-	expected := api_client.NormalizeServerFingerprint(ctx.ServerFingerprint)
-	if expected == "" || strings.TrimSpace(ctx.CAFile) == "" {
-		return nil
-	}
-
-	actual, err := contextCAFileFingerprint(ctx.CAFile)
-	if err != nil {
-		return err
-	}
-	if actual != expected {
-		return fmt.Errorf("stored server_fingerprint does not match CA file %s: expected %s, got %s. Hint: re-enroll or refresh this context before using the gateway", ctx.CAFile, expected, actual)
-	}
-	return nil
-}
-
-func validateContextLiveInstanceID(ctx Context, statusBody []byte) error {
-	expected := strings.TrimSpace(ctx.InstanceID)
-	if expected == "" {
-		return nil
-	}
-
-	var status struct {
-		InstanceID string `json:"instance_id"`
-	}
-	if err := json.Unmarshal(statusBody, &status); err != nil {
-		return fmt.Errorf("failed to parse gateway status for instance_id check: %w", err)
-	}
-	actual := strings.TrimSpace(status.InstanceID)
-	if actual == "" {
-		return fmt.Errorf("gateway status did not include instance_id; expected %s. Hint: upgrade the gateway or refresh this context with current enrollment metadata", expected)
-	}
-	if actual != expected {
-		return fmt.Errorf("stored instance_id does not match gateway status: expected %s, got %s. Hint: verify the target URL or re-enroll this context against the intended Iket instance", expected, actual)
-	}
-	return nil
-}
-
-func contextCAFileFingerprint(path string) (string, error) {
-	caPEM, err := os.ReadFile(expandPath(path))
-	if err != nil {
-		return "", fmt.Errorf("failed to read CA file for server fingerprint check: %w", err)
-	}
-	fingerprint := api_client.NormalizeServerFingerprint(api_client.CertificatePEMFingerprint(string(caPEM)))
-	if fingerprint == "" {
-		return "", fmt.Errorf("failed to compute server fingerprint from CA file %s", path)
-	}
-	return fingerprint, nil
+	return annotateVerifyContextError(ctx, err)
 }
 
 func annotateVerifyContextError(ctx Context, err error) error {
@@ -470,4 +364,23 @@ func normalizeAdminURL(raw string) (string, error) {
 		}
 	}
 	return trimmed, nil
+}
+
+ 
+// writeManagedFile applies the requested mode even when the destination already
+// exists; OpenFile's creation mode alone does not tighten an existing file.
+func writeManagedFile(path string, content []byte, mode os.FileMode) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode.Perm())
+	if err != nil {
+		return err
+	}
+	if err := file.Chmod(mode.Perm()); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if _, err := file.Write(content); err != nil {
+		_ = file.Close()
+		return err
+	}
+	return file.Close()
 }

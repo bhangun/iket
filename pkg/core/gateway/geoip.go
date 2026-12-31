@@ -92,17 +92,6 @@ func loadGeoIPProviderPlugin(registry *plugin.Registry, providerName string, plu
 		if candidate == nil {
 			continue
 		}
-		if p, created, err := candidate.NewPlugin(providerName, pluginConfig); created {
-			if err != nil {
-				return nil, false, fmt.Errorf("create geoip plugin %q: %w", providerName, err)
-			}
-			provider, err := geoIPProviderFromPlugin(providerName, p)
-			if err != nil {
-				return nil, false, err
-			}
-			return provider, true, nil
-		}
-
 		p, err := candidate.Get(providerName)
 		if err != nil {
 			lastErr = err

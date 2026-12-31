@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bhangun/iket/pkg/config"
+	"github.com/bhangun/iket/pkg/core/clientip"
 )
 
 type ctxKey string
@@ -31,33 +32,27 @@ type matchedRouteContext struct {
 	Vars  map[string]string
 }
 
+// getIP returns the address of the direct TCP peer and never consults headers.
 func getIP(r *http.Request) string {
-	hdrs := []string{
-		"X-Forwarded-For",
-		"X-Real-Ip",
-		"Proxy-Client-IP",
-		"WL-Proxy-Client-IP",
+	if r == nil {
+		return ""
 	}
-
-	for _, h := range hdrs {
-		v := r.Header.Get(h)
-		if v == "" {
-			continue
-		}
-		parts := strings.Split(v, ",")
-		if len(parts) == 0 {
-			continue
-		}
-		ip := strings.TrimSpace(parts[0])
-		if ip != "" {
-			return ip
-		}
-	}
-
-	if host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr)); err == nil {
+	remoteAddr := strings.TrimSpace(r.RemoteAddr)
+	if host, _, err := net.SplitHostPort(remoteAddr); err == nil {
 		return host
 	}
-	return r.RemoteAddr
+	if ip := net.ParseIP(remoteAddr); ip != nil {
+		return ip.String()
+	}
+	return remoteAddr
+}
+
+// resolveClientIP delegates to the shared trusted-proxy resolver.
+func resolveClientIP(r *http.Request, trusted []*net.IPNet) string {
+	if r == nil {
+		return ""
+	}
+	return clientip.Resolve(r.RemoteAddr, r.Header.Values("X-Forwarded-For"), trusted)
 }
 
 func GetClientIP(r *http.Request) string {
@@ -140,9 +135,6 @@ func rolloutBucketKey(r *http.Request) string {
 	}
 	if requestID := strings.TrimSpace(r.Header.Get("X-Request-Id")); requestID != "" {
 		return requestID
-	}
-	if forwardedFor := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); forwardedFor != "" {
-		return forwardedFor
 	}
 	if clientIP := strings.TrimSpace(GetClientIP(r)); clientIP != "" {
 		return clientIP

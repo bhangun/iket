@@ -16,8 +16,9 @@ func AccessLogMiddleware(g *Gateway, next http.Handler) http.Handler {
 		start := time.Now()
 		rw := &responseWriter{ResponseWriter: w, statusCode: http.StatusOK}
 		ctx := g.enrichClientContext(r)
+		clientIP := resolveClientIP(r, g.trustedProxyNetworks)
+		ctx = withClientIP(ctx, clientIP)
 		req := r.WithContext(ctx)
-		clientIP := GetClientIP(req)
 		geoIP, _ := GetGeoIP(req)
 
 		next.ServeHTTP(rw, req)

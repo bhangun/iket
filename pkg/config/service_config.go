@@ -30,6 +30,9 @@ type Service struct {
 
 // Backend represents a backend configuration for routes
 type Backend struct {
+	// ID is a stable logical identity used for selection and health state.
+	// It must not be derived from Host because endpoints can change during rotation.
+	ID                              string `yaml:"id,omitempty" json:"id,omitempty"`
 	URLPattern                      string `yaml:"url_pattern" json:"url_pattern"`
 	Host                            string `yaml:"host,omitempty" json:"host,omitempty"`
 	Weight                          int    `yaml:"weight,omitempty" json:"weight,omitempty"`

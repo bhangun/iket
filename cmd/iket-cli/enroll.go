@@ -1,27 +1,33 @@
 package main
 
 import (
-	"context"
+	"bytes"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
+	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/bhangun/iket/pkg/api_client"
 	"github.com/spf13/cobra"
 )
 
 type enrollmentBundle struct {
-	Token             string `json:"token"`
-	ServerURL         string `json:"server_url"`
-	EnrollURL         string `json:"enroll_url"`
-	ClientCN          string `json:"client_cn"`
-	CAPEM             string `json:"ca_pem"`
-	ExpiresAt         string `json:"expires_at"`
-	InstanceID        string `json:"instance_id"`
-	ServerFingerprint string `json:"server_fingerprint"`
+	Token     string `json:"token"`
+	ServerURL string `json:"server_url"`
+	EnrollURL string `json:"enroll_url"`
+	ClientCN  string `json:"client_cn"`
+	CAPEM     string `json:"ca_pem"`
+	ExpiresAt string `json:"expires_at"`
 }
 
 func initEnrollCmd(rootCmd *cobra.Command) {
@@ -37,8 +43,6 @@ func initEnrollCmd(rootCmd *cobra.Command) {
 		tokenEnrollURL string
 		tokenClientCN  string
 		tokenOutput    string
-		tokenOverwrite bool
-		tokenPrint     bool
 	)
 	createTokenCmd := &cobra.Command{
 		Use:   "create-token",
@@ -55,21 +59,14 @@ func initEnrollCmd(rootCmd *cobra.Command) {
 			if strings.TrimSpace(tokenEnrollURL) == "" {
 				tokenEnrollURL = inferEnrollURL(ctx.ServerURL)
 			}
-			if err := preflightEnrollmentTokenOutputFile(tokenOutput, tokenOverwrite); err != nil {
-				return err
-			}
 
-			tokenBundle, err := client.CreateEnrollmentToken(cmd.Context(), api_client.CreateEnrollmentTokenRequest{
-				Name:       tokenName,
-				TTLMinutes: tokenTTL,
-				ServerURL:  tokenServerURL,
-				EnrollURL:  tokenEnrollURL,
-				ClientCN:   tokenClientCN,
+			resp, err := client.Do("POST", "/api/v1/enrollment/tokens", map[string]interface{}{
+				"name":        tokenName,
+				"ttl_minutes": tokenTTL,
+				"server_url":  tokenServerURL,
+				"enroll_url":  tokenEnrollURL,
+				"client_cn":   tokenClientCN,
 			})
-			if err != nil {
-				return err
-			}
-			resp, err := enrollmentTokenBundleOutput(tokenBundle)
 			if err != nil {
 				return err
 			}
@@ -83,14 +80,12 @@ func initEnrollCmd(rootCmd *cobra.Command) {
 				if err != nil {
 					return err
 				}
-				if err := writeEnrollmentTokenOutputFile(tokenOutput, data, tokenOverwrite); err != nil {
+				if err := writeManagedFile(tokenOutput, data, 0600); err != nil {
 					return err
 				}
 				fmt.Printf("Enrollment token saved to %s\n", tokenOutput)
 			}
-			if shouldPrintEnrollmentTokenBundle(tokenOutput, tokenPrint) {
-				printResponse(resp)
-			}
+			printResponse(resp)
 			return nil
 		},
 	}
@@ -100,8 +95,6 @@ func initEnrollCmd(rootCmd *cobra.Command) {
 	createTokenCmd.Flags().StringVar(&tokenEnrollURL, "enroll-url", "", "Enrollment URL to embed in the token bundle")
 	createTokenCmd.Flags().StringVar(&tokenClientCN, "client-cn", "", "Common name to use for the issued client certificate")
 	createTokenCmd.Flags().StringVar(&tokenOutput, "out", "", "Write the token bundle JSON to a file")
-	createTokenCmd.Flags().BoolVar(&tokenOverwrite, "out-overwrite", false, "Replace an existing token output file")
-	createTokenCmd.Flags().BoolVar(&tokenPrint, "print-token", false, "Also print the full token bundle to stdout when --out is set")
 
 	listTokensCmd := &cobra.Command{
 		Use:   "list-tokens",
@@ -111,11 +104,7 @@ func initEnrollCmd(rootCmd *cobra.Command) {
 			if err != nil {
 				return err
 			}
-			tokens, err := client.ListEnrollmentTokens(cmd.Context())
-			if err != nil {
-				return err
-			}
-			resp, err := enrollmentTokenListOutput(tokens)
+			resp, err := client.Do("GET", "/api/v1/enrollment/tokens", nil)
 			if err != nil {
 				return err
 			}
@@ -133,11 +122,7 @@ func initEnrollCmd(rootCmd *cobra.Command) {
 			if err != nil {
 				return err
 			}
-			revoked, err := client.RevokeEnrollmentToken(cmd.Context(), args[0])
-			if err != nil {
-				return err
-			}
-			resp, err := revokeEnrollmentTokenOutput(revoked)
+			resp, err := client.Do("DELETE", "/api/v1/enrollment/tokens/"+url.PathEscape(args[0]), nil)
 			if err != nil {
 				return err
 			}
@@ -147,175 +132,77 @@ func initEnrollCmd(rootCmd *cobra.Command) {
 	}
 
 	var (
-		useContextName                       string
-		useToken                             string
-		useTokenFile                         string
-		useServerURL                         string
-		useEnrollURL                         string
-		useActivate                          bool
-		useOverwrite                         bool
-		useAllowInsecureTokenFilePermissions bool
+		useContextName string
+		useToken       string
+		useTokenFile   string
+		useServerURL   string
+		useActivate    bool
 	)
 	useCmd := &cobra.Command{
 		Use:   "use",
 		Short: "Redeem an enrollment token and create a local CLI context",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			bundle, err := loadEnrollmentBundle(useToken, useTokenFile, useAllowInsecureTokenFilePermissions)
+			bundle, err := loadEnrollmentBundle(useToken, useTokenFile)
 			if err != nil {
 				return err
 			}
-			bundle = completeEnrollmentBundleURLs(bundle, useServerURL, useEnrollURL)
-			if err := validateEnrollmentBundleForUse(bundle); err != nil {
-				return err
+			if strings.TrimSpace(useServerURL) != "" {
+				bundle.ServerURL = useServerURL
 			}
-			ctx, err := enrollAndInstallCLIContext(cmd.Context(), bundle, useContextName, useActivate, useOverwrite)
+			if bundle.EnrollURL == "" {
+				return fmt.Errorf("enroll_url is required")
+			}
+			if bundle.Token == "" {
+				return fmt.Errorf("token is required")
+			}
+
+			keyPEM, csrPEM, err := generateClientCSR(firstNonEmptyString(bundle.ClientCN, useContextName))
 			if err != nil {
 				return err
 			}
-			if err := verifyCLIContextNamed(useContextName, ctx); err != nil {
-				return fmt.Errorf("enrollment succeeded but gateway verification failed: %w", err)
+
+			respData, err := redeemEnrollment(bundle, csrPEM)
+			if err != nil {
+				return err
+			}
+
+			contextServerURL := firstNonEmptyString(respData.ServerURL, bundle.ServerURL)
+			if _, err := validateEnrollmentHTTPSURL(contextServerURL, "server_url returned by enrollment"); err != nil {
+				return err
+			}
+			installed, err := writeManagedContextCerts(useContextName, respData.CAPEM, respData.CertPEM, keyPEM)
+			if err != nil {
+				return err
+			}
+			ctx := Context{
+				ServerURL:  contextServerURL,
+				CAFile:     installed.CAFile,
+				CertFile:   installed.CertFile,
+				KeyFile:    installed.KeyFile,
+				SkipVerify: false,
+			}
+			if err := verifyCLIContext(ctx); err != nil {
+				discardStagedManagedContextCerts(useContextName, ctx)
+				return fmt.Errorf("enrollment succeeded but the staged client identity could not authenticate to the gateway: %w", err)
+			}
+			if err := saveContextEntry(useContextName, ctx, useActivate); err != nil {
+				discardStagedManagedContextCerts(useContextName, ctx)
+				return err
 			}
 
 			fmt.Printf("Enrolled context %q\n", useContextName)
 			fmt.Printf("Server URL: %s\n", ctx.ServerURL)
-			if ctx.ServerFingerprint != "" {
-				fmt.Printf("Server fingerprint: %s\n", ctx.ServerFingerprint)
-			}
 			return nil
 		},
 	}
-	useCmd.Flags().StringVar(&useContextName, "name", "remote", "Context name to create")
+	useCmd.Flags().StringVar(&useContextName, "name", "remote", "Context name to create or update")
 	useCmd.Flags().StringVar(&useToken, "token", "", "Raw enrollment token")
 	useCmd.Flags().StringVar(&useTokenFile, "file", "", "Path to an enrollment token bundle JSON file")
 	useCmd.Flags().StringVar(&useServerURL, "server-url", "", "Override the stored server URL")
-	useCmd.Flags().StringVar(&useEnrollURL, "enroll-url", "", "Override the enrollment redemption URL")
 	useCmd.Flags().BoolVar(&useActivate, "activate", true, "Set the enrolled context as the active context")
-	useCmd.Flags().BoolVar(&useOverwrite, "overwrite", false, "Replace an existing context and enrolled material")
-	useCmd.Flags().BoolVar(&useAllowInsecureTokenFilePermissions, "allow-insecure-token-file-permissions", false, "Allow group/world-readable enrollment token bundle files")
 
 	enrollCmd.AddCommand(createTokenCmd, listTokensCmd, revokeTokenCmd, useCmd)
 	rootCmd.AddCommand(enrollCmd)
-}
-
-func enrollmentTokenBundleOutput(bundle api_client.EnrollmentTokenBundle) ([]byte, error) {
-	return json.Marshal(struct {
-		Success bool                             `json:"success"`
-		Data    api_client.EnrollmentTokenBundle `json:"data"`
-	}{
-		Success: true,
-		Data:    bundle,
-	})
-}
-
-func shouldPrintEnrollmentTokenBundle(outputPath string, printToken bool) bool {
-	return strings.TrimSpace(outputPath) == "" || printToken
-}
-
-func preflightEnrollmentTokenOutputFile(path string, overwrite bool) error {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return nil
-	}
-	dir := filepath.Dir(path)
-	info, err := os.Stat(dir)
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("enrollment token output directory %s is not a directory", dir)
-	}
-	targetInfo, err := os.Lstat(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
-	if targetInfo.IsDir() {
-		return fmt.Errorf("enrollment token output file %s is a directory", path)
-	}
-	if !overwrite {
-		return enrollmentTokenOutputExistsError(path)
-	}
-	return nil
-}
-
-func writeEnrollmentTokenOutputFile(path string, data []byte, overwrite bool) error {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return fmt.Errorf("enrollment token output file is required")
-	}
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	removeTmp := true
-	defer func() {
-		if removeTmp {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmp.Chmod(0600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if overwrite {
-		if err := os.Rename(tmpPath, path); err != nil {
-			return err
-		}
-		removeTmp = false
-		return os.Chmod(path, 0600)
-	}
-	if err := os.Link(tmpPath, path); err != nil {
-		if os.IsExist(err) {
-			return enrollmentTokenOutputExistsError(path)
-		}
-		return err
-	}
-	return os.Chmod(path, 0600)
-}
-
-func enrollmentTokenOutputExistsError(path string) error {
-	return fmt.Errorf("%s already exists; re-run with --out-overwrite to replace it", path)
-}
-
-func enrollmentTokenListOutput(tokens api_client.EnrollmentTokenList) ([]byte, error) {
-	return json.Marshal(tokens)
-}
-
-func revokeEnrollmentTokenOutput(resp api_client.RevokeEnrollmentTokenResponse) ([]byte, error) {
-	return json.Marshal(struct {
-		Success bool   `json:"success"`
-		Message string `json:"message"`
-		Data    struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"data"`
-	}{
-		Success: resp.Success,
-		Message: resp.Message,
-		Data: struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		}{
-			ID:   resp.ID,
-			Name: resp.Name,
-		},
-	})
 }
 
 func loadAPIClientFromCurrentContext() (*APIClient, Context, error) {
@@ -324,32 +211,45 @@ func loadAPIClientFromCurrentContext() (*APIClient, Context, error) {
 		return nil, Context{}, err
 	}
 	ctx := cfg.GetCurrentContext()
-	client, err := NewAPIClientForNamedContext(cfg.CurrentContext, ctx)
+	client, err := NewAPIClient(ctx.ServerURL, ctx.SkipVerify, ctx.CAFile, ctx.CertFile, ctx.KeyFile)
 	if err != nil {
 		return nil, Context{}, err
-	}
-	if err := verifyAPIClientContextIdentity(ctx, client); err != nil {
-		return nil, Context{}, fmt.Errorf("failed to verify CLI context identity: %w", err)
 	}
 	return client, ctx, nil
 }
 
 func inferEnrollURL(serverURL string) string {
-	return api_client.InferEnrollmentURL(serverURL)
+	parsed, err := url.Parse(serverURL)
+	if err != nil || parsed.Host == "" {
+		return "https://localhost:9443/api/v1/enroll"
+	}
+	host := parsed.Hostname()
+	if host == "" {
+		host = "localhost"
+	}
+	return fmt.Sprintf("https://%s:9443/api/v1/enroll", host)
 }
 
-func loadEnrollmentBundle(rawToken, tokenFile string, allowInsecureFilePermissions bool) (enrollmentBundle, error) {
+func loadEnrollmentBundle(rawToken, tokenFile string) (enrollmentBundle, error) {
 	if strings.TrimSpace(rawToken) != "" && strings.TrimSpace(tokenFile) != "" {
 		return enrollmentBundle{}, fmt.Errorf("--token and --file cannot be combined")
 	}
 	if strings.TrimSpace(tokenFile) != "" {
-		bundle, err := api_client.ReadEnrollmentTokenBundleWithOptions(tokenFile, api_client.ReadEnrollmentTokenBundleOptions{
-			AllowInsecureFilePermissions: allowInsecureFilePermissions,
-		})
+		data, err := os.ReadFile(tokenFile)
 		if err != nil {
 			return enrollmentBundle{}, err
 		}
-		return enrollmentBundleFromSDK(bundle), nil
+		var wrapper struct {
+			Data enrollmentBundle `json:"data"`
+		}
+		if err := json.Unmarshal(data, &wrapper); err == nil && wrapper.Data.Token != "" {
+			return wrapper.Data, nil
+		}
+		var direct enrollmentBundle
+		if err := json.Unmarshal(data, &direct); err != nil {
+			return enrollmentBundle{}, err
+		}
+		return direct, nil
 	}
 	if strings.TrimSpace(rawToken) == "" {
 		return enrollmentBundle{}, fmt.Errorf("either --token or --file is required")
@@ -357,150 +257,128 @@ func loadEnrollmentBundle(rawToken, tokenFile string, allowInsecureFilePermissio
 	return enrollmentBundle{Token: strings.TrimSpace(rawToken)}, nil
 }
 
-func completeEnrollmentBundleURLs(bundle enrollmentBundle, serverURLOverride string, enrollURLOverride string) enrollmentBundle {
-	if serverURL := strings.TrimSpace(serverURLOverride); serverURL != "" {
-		bundle.ServerURL = serverURL
-	}
-	if enrollURL := strings.TrimSpace(enrollURLOverride); enrollURL != "" {
-		bundle.EnrollURL = enrollURL
-	} else if strings.TrimSpace(bundle.EnrollURL) == "" && strings.TrimSpace(bundle.ServerURL) != "" {
-		bundle.EnrollURL = inferEnrollURL(bundle.ServerURL)
-	}
-	bundle.ServerURL = strings.TrimSpace(bundle.ServerURL)
-	bundle.EnrollURL = strings.TrimSpace(bundle.EnrollURL)
-	return bundle
-}
-
-func validateEnrollmentBundleForUse(bundle enrollmentBundle) error {
-	if _, err := api_client.ValidateEnrollmentTokenBundle(enrollmentBundleToSDK(bundle)); err != nil {
-		return err
-	}
-	if strings.TrimSpace(bundle.EnrollURL) == "" {
-		return fmt.Errorf("enroll_url is required; pass --file with enroll_url, --server-url to infer it, or --enroll-url explicitly")
-	}
-	if strings.TrimSpace(bundle.ServerURL) == "" {
-		return fmt.Errorf("server_url is required before redeeming an enrollment token for a CLI context; pass --server-url or use a token bundle with server_url")
-	}
-	return nil
-}
-
-func enrollmentBundleFromSDK(bundle api_client.EnrollmentTokenBundle) enrollmentBundle {
-	expiresAt := ""
-	if !bundle.ExpiresAt.IsZero() {
-		expiresAt = bundle.ExpiresAt.Format(time.RFC3339Nano)
-	}
-	return enrollmentBundle{
-		Token:             bundle.Token,
-		ServerURL:         bundle.ServerURL,
-		EnrollURL:         bundle.EnrollURL,
-		ClientCN:          bundle.ClientCN,
-		CAPEM:             bundle.CAPEM,
-		ExpiresAt:         expiresAt,
-		InstanceID:        bundle.InstanceID,
-		ServerFingerprint: bundle.ServerFingerprint,
-	}
-}
-
-func enrollmentBundleToSDK(bundle enrollmentBundle) api_client.EnrollmentTokenBundle {
-	return api_client.EnrollmentTokenBundle{
-		Token:             bundle.Token,
-		ServerURL:         bundle.ServerURL,
-		EnrollURL:         bundle.EnrollURL,
-		ClientCN:          bundle.ClientCN,
-		CAPEM:             bundle.CAPEM,
-		InstanceID:        bundle.InstanceID,
-		ServerFingerprint: bundle.ServerFingerprint,
-	}
-}
-
 func generateClientCSR(commonName string) (string, string, error) {
-	csr, err := api_client.GenerateEnrollmentCSR(api_client.EnrollmentCSRRequest{
-		CommonName: commonName,
-	})
+	if commonName == "" {
+		commonName = "iket"
+	}
+	key, err := rsa.GenerateKey(rand.Reader, 4096)
 	if err != nil {
 		return "", "", err
 	}
-	return csr.KeyPEM, csr.CSRPEM, nil
-}
-
-type enrollmentMaterial = api_client.EnrolledClientMaterial
-type enrollmentRedeemResponse = api_client.EnrollmentRedeemResponse
-type enrollmentRedeemResult = api_client.RedeemEnrollmentTokenBundleResult
-
-func enrollWithBundle(ctx context.Context, bundle enrollmentBundle, contextName string) (enrollmentMaterial, error) {
-	return api_client.EnrollWithTokenBundle(ctx, api_client.EnrollWithTokenBundleRequest{
-		Bundle:     enrollmentBundleToSDK(bundle),
-		CommonName: firstNonEmptyString(bundle.ClientCN, contextName),
-	})
-}
-
-func installEnrolledCLIContext(name string, material enrollmentMaterial, serverURL string, activate bool) (Context, error) {
-	installed, err := api_client.InstallEnrolledCLIContext(api_client.InstallEnrolledCLIContextRequest{
-		Name:      name,
-		Material:  material,
-		ServerURL: serverURL,
-		Activate:  activate,
-		Overwrite: true,
-	})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	csrDER, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		Subject: pkix.Name{
+			CommonName:   commonName,
+			Organization: []string{"Iket"},
+		},
+	}, key)
 	if err != nil {
-		return Context{}, err
+		return "", "", err
 	}
-	return contextFromSDKCLIContext(installed.Context), nil
+	csrPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER})
+	return string(keyPEM), string(csrPEM), nil
 }
 
-func enrollAndInstallCLIContext(ctx context.Context, bundle enrollmentBundle, contextName string, activate bool, overwrite bool) (Context, error) {
-	installed, err := api_client.EnrollAndInstallCLIContext(ctx, api_client.EnrollAndInstallCLIContextRequest{
-		Bundle:    enrollmentBundleToSDK(bundle),
-		Name:      contextName,
-		ServerURL: bundle.ServerURL,
-		Activate:  activate,
-		Overwrite: overwrite,
-	})
+type enrollmentRedeemResponse struct {
+	CertPEM   string `json:"cert_pem"`
+	CAPEM     string `json:"ca_pem"`
+	ServerURL string `json:"server_url"`
+}
+
+func redeemEnrollment(bundle enrollmentBundle, csrPEM string) (enrollmentRedeemResponse, error) {
+	if strings.TrimSpace(bundle.Token) == "" {
+		return enrollmentRedeemResponse{}, fmt.Errorf("enrollment token is required")
+	}
+	if _, err := validateEnrollmentHTTPSURL(bundle.EnrollURL, "enroll_url"); err != nil {
+		return enrollmentRedeemResponse{}, err
+	}
+	if _, err := validateEnrollmentHTTPSURL(bundle.ServerURL, "server_url"); err != nil {
+		return enrollmentRedeemResponse{}, err
+	}
+
+	payload := map[string]interface{}{
+		"token":      bundle.Token,
+		"csr_pem":    csrPEM,
+		"server_url": bundle.ServerURL,
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
-		return Context{}, err
+		return enrollmentRedeemResponse{}, err
 	}
-	return contextFromSDKCLIContext(installed.Context), nil
-}
 
-func contextFromSDKCLIContext(ctx api_client.CLIContext) Context {
-	return Context{
-		ServerURL:         ctx.ServerURL,
-		CertFile:          ctx.CertFile,
-		KeyFile:           ctx.KeyFile,
-		CAFile:            ctx.CAFile,
-		SkipVerify:        ctx.SkipVerify,
-		Strict:            ctx.Strict,
-		InstanceID:        ctx.InstanceID,
-		ServerFingerprint: ctx.ServerFingerprint,
+	enrollURL, _ := validateEnrollmentHTTPSURL(bundle.EnrollURL, "enroll_url")
+	req, err := http.NewRequest(http.MethodPost, enrollURL.String(), bytes.NewReader(body))
+	if err != nil {
+		return enrollmentRedeemResponse{}, err
 	}
-}
+	req.Header.Set("Content-Type", "application/json")
 
-func redeemEnrollment(ctx context.Context, bundle enrollmentBundle, csrPEM string) (enrollmentRedeemResult, error) {
-	return api_client.RedeemEnrollmentTokenBundle(ctx, api_client.RedeemEnrollmentTokenBundleRequest{
-		Bundle: enrollmentBundleToSDK(bundle),
-		CSRPEM: csrPEM,
-	})
+	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
+	if bundle.CAPEM != "" {
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM([]byte(bundle.CAPEM)) {
+			return enrollmentRedeemResponse{}, fmt.Errorf("failed to parse ca_pem from token bundle")
+		}
+		tlsConfig.RootCAs = pool
+	}
+	client := &http.Client{
+		Transport: &http.Transport{TLSClientConfig: tlsConfig},
+		Timeout: 30 * time.Second,
+		CheckRedirect: rejectHTTPRedirect,
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return enrollmentRedeemResponse{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return enrollmentRedeemResponse{}, fmt.Errorf("enrollment endpoint returned HTTP redirect (%d); redirects are disabled for credential safety", resp.StatusCode)
+	}
+
+	const maxEnrollmentResponseBytes = 1 << 20
+	responseBody, err := io.ReadAll(io.LimitReader(resp.Body, maxEnrollmentResponseBytes+1))
+	if err != nil {
+		return enrollmentRedeemResponse{}, err
+	}
+	if len(responseBody) > maxEnrollmentResponseBytes {
+		return enrollmentRedeemResponse{}, fmt.Errorf("enrollment response exceeds %d bytes", maxEnrollmentResponseBytes)
+	}
+	var wrapper struct {
+		Data  enrollmentRedeemResponse `json:"data"`
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(responseBody, &wrapper); err != nil {
+		return enrollmentRedeemResponse{}, err
+	}
+	if resp.StatusCode >= 300 {
+		if wrapper.Error.Message != "" {
+			return enrollmentRedeemResponse{}, errors.New(wrapper.Error.Message)
+		}
+		return enrollmentRedeemResponse{}, fmt.Errorf("enrollment failed with status %d", resp.StatusCode)
+	}
+	return wrapper.Data, nil
 }
 
 func firstNonEmptyString(values ...string) string {
 	for _, value := range values {
 		if strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value)
+			return value
 		}
 	}
 	return ""
 }
 
-func enrollmentTrustMetadata(respData enrollmentRedeemResponse, bundle enrollmentBundle) (api_client.EnrollmentTrustMetadata, error) {
-	return api_client.ResolveEnrollmentTrustMetadata(enrollmentBundleToSDK(bundle), respData)
-}
-
-func enrollmentServerFingerprint(respData enrollmentRedeemResponse, bundle enrollmentBundle) (string, error) {
-	metadata, err := enrollmentTrustMetadata(respData, bundle)
-	return metadata.ServerFingerprint, err
-}
-
-func enrollmentInstanceID(respData enrollmentRedeemResponse, bundle enrollmentBundle) (string, error) {
-	metadata, err := enrollmentTrustMetadata(respData, bundle)
-	return metadata.InstanceID, err
+ 
+func validateEnrollmentHTTPSURL(raw, label string) (*url.URL, error) {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return nil, fmt.Errorf("invalid %s: %w", label, err)
+	}
+	if parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" {
+		return nil, fmt.Errorf("%s must be an absolute HTTPS URL without userinfo or a fragment", label)
+	}
+	return parsed, nil
 }

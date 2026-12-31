@@ -44,8 +44,8 @@ OS=""
 ARCH=""
 ORIGINAL_USER="${SUDO_USER:-$(whoami)}"
 ORIGINAL_HOME=$(eval echo "~$ORIGINAL_USER")
-REPO_URL="https://github.com/bhangun/iket.git"
-RELEASE_BASE_URL="https://github.com/bhangun/iket/releases/latest/download"
+REPO_URL="https://github.com/andalus-ai/iket.git"
+RELEASE_BASE_URL="https://github.com/andalus-ai/iket/releases/latest/download"
 INSTALL_DIR="/usr/local/bin"
 CONFIG_DIR="$ORIGINAL_HOME/.iket"
 HAS_SYSTEMD=false
@@ -72,6 +72,20 @@ parse_args() {
     done
 }
 
+validate_bootstrap_password() {
+    if [ "${CLI_ONLY}" = true ] || [ -f "$CONFIG_DIR/config.yaml" ]; then
+        return 0
+    fi
+    if [ -z "${IKET_ADMIN_PASSWORD:-}" ]; then
+        print_error "IKET_ADMIN_PASSWORD is required for a new full installation. Export a unique password of at least 16 characters before running the installer."
+        return 1
+    fi
+    if [ "${#IKET_ADMIN_PASSWORD}" -lt 16 ] || [[ "$IKET_ADMIN_PASSWORD" =~ [[:cntrl:]] ]]; then
+        print_error "IKET_ADMIN_PASSWORD must contain at least 16 characters and no control characters."
+        return 1
+    fi
+}
+
 # 1. Detect Platform
 detect_platform() {
     print_step "Detecting Platform"
@@ -93,6 +107,8 @@ detect_platform() {
 
 # 2. Check & Install Prerequisites
 preflight_checks() {
+    # Reject invalid bootstrap input before installing dependencies, downloading binaries, or writing files.
+    validate_bootstrap_password || exit 1
     print_step "Checking Dependencies"
 
     local tools=()
@@ -222,6 +238,27 @@ download_file() {
     fi
 }
 
+verify_release_asset() {
+    local checksum_file="$1"
+    local asset_path="$2"
+    local asset_name
+    local expected
+    asset_name=$(basename "$asset_path")
+    expected=$(awk -v asset="$asset_name" '$2 == asset { print $1; exit }' "$checksum_file")
+    if [[ ! "$expected" =~ ^[[:xdigit:]]{64}$ ]]; then
+        print_error "No valid SHA-256 entry found for release asset: $asset_name"
+        return 1
+    fi
+    if command -v sha256sum >/dev/null 2>&1; then
+        (cd "$(dirname "$asset_path")" && printf '%s  %s\n' "$expected" "$asset_name" | sha256sum --check --status)
+    elif command -v shasum >/dev/null 2>&1; then
+        (cd "$(dirname "$asset_path")" && printf '%s  %s\n' "$expected" "$asset_name" | shasum -a 256 --check --status)
+    else
+        print_error "sha256sum or shasum is required to verify downloaded release assets."
+        return 1
+    fi
+}
+
 download_prebuilt_binaries() {
     print_step "Downloading Prebuilt Binaries"
 
@@ -231,11 +268,22 @@ download_prebuilt_binaries() {
     local server_asset="iket-server-${OS}-${ARCH}"
     local cli_path="$tmp_dir/$cli_asset"
     local server_path="$tmp_dir/$server_asset"
+    local checksum_file="$tmp_dir/SHA256SUMS"
+
+    print_info "Downloading release checksums..."
+    if ! download_file "${RELEASE_BASE_URL}/SHA256SUMS" "$checksum_file"; then
+        print_error "Failed to download release checksums; refusing to install unverified binaries."
+        exit 1
+    fi
 
     print_info "Downloading CLI binary (${cli_asset})..."
     if ! download_file "${RELEASE_BASE_URL}/${cli_asset}" "$cli_path"; then
         print_error "Failed to download ${cli_asset} from ${RELEASE_BASE_URL}."
         print_error "If you want to build locally instead, rerun the installer with --from-source."
+        exit 1
+    fi
+    if ! verify_release_asset "$checksum_file" "$cli_path"; then
+        print_error "CLI release asset checksum verification failed."
         exit 1
     fi
     chmod +x "$cli_path"
@@ -245,6 +293,10 @@ download_prebuilt_binaries() {
         if ! download_file "${RELEASE_BASE_URL}/${server_asset}" "$server_path"; then
             print_error "Failed to download ${server_asset} from ${RELEASE_BASE_URL}."
             print_error "If you want to build locally instead, rerun the installer with --from-source."
+            exit 1
+        fi
+        if ! verify_release_asset "$checksum_file" "$server_path"; then
+            print_error "Gateway release asset checksum verification failed."
             exit 1
         fi
         chmod +x "$server_path"
@@ -293,6 +345,15 @@ build_and_install() {
 
 # 5. Security & Configuration
 setup_security() {
+    umask 077
+    local yaml_admin_password=""
+    if [ "$CLI_ONLY" != true ]; then
+        if [ -n "${IKET_ADMIN_PASSWORD:-}" ]; then
+            validate_bootstrap_password || exit 1
+        fi
+        yaml_admin_password=${IKET_ADMIN_PASSWORD//\\/\\\\}
+        yaml_admin_password=${yaml_admin_password//\"/\\\"}
+    fi
     if [ "$CLI_ONLY" = true ]; then
         print_step "Configuring CLI Security"
     else
@@ -334,7 +395,7 @@ security:
     autoGenerate: true
   enableBasicAuth: true
   basicAuthUsers:
-    admin: admin123
+    admin: "${yaml_admin_password}"
 storage:
   mode: postgres
   postgres_url: "postgres://iket:iket@127.0.0.1:55432/iket?sslmode=disable"
@@ -356,6 +417,12 @@ EOF
         print_success "CLI configuration created."
     fi
     
+    if [ "$CLI_ONLY" != true ] && [ -f "$CONFIG_DIR/config.yaml" ]; then
+        chmod 600 "$CONFIG_DIR/config.yaml"
+    fi
+    if [ -f "$CONFIG_DIR/cli-config.yaml" ]; then
+        chmod 600 "$CONFIG_DIR/cli-config.yaml"
+    fi
     chown -R "$ORIGINAL_USER" "$CONFIG_DIR"
 }
 
@@ -439,4 +506,6 @@ main() {
     echo -e "${PURPLE}Enjoy your secure gateway!${NC}"
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi

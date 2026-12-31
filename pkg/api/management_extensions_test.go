@@ -1,29 +1,52 @@
 package api
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/bhangun/iket/pkg/app"
+	"github.com/bhangun/iket/pkg/config"
 	coreerrors "github.com/bhangun/iket/pkg/core/errors"
 	"github.com/gorilla/mux"
 )
+
+
+func newSecureManagementExtensionTestRouter(t *testing.T) *mux.Router {
+	t.Helper()
+	api := &ManagementAPI{}
+	api.SetSecurityConfig(config.SecurityConfig{
+		EnableBasicAuth: true,
+		BasicAuthUsers:  map[string]string{"test-operator": "test-password"},
+	})
+	router := mux.NewRouter()
+	api.RegisterRoutes(router)
+	return router
+}
+
+func secureManagementExtensionTestRequest(request *http.Request) *http.Request {
+	request.SetBasicAuth("test-operator", "test-password")
+	request.TLS = &tls.ConnectionState{
+		VerifiedChains: [][]*x509.Certificate{{}},
+	}
+	return request
+}
 
 func TestRegisterManagementRouteExtensionMountsRoute(t *testing.T) {
 	registerManagementRouteExtensionForTest(t, "test.mount", func(api *ManagementAPI, router *mux.Router) {
 		router.HandleFunc("/enterprise/ping", func(w http.ResponseWriter, r *http.Request) {
 			api.writeJSON(w, map[string]string{"status": "ok"})
-		}).Methods(http.MethodGet)
+		}).Methods(http.MethodGet).Name("iket.permission:gateway.read")
 	})
 
-	router := mux.NewRouter()
-	(&ManagementAPI{}).RegisterRoutes(router)
+	router := newSecureManagementExtensionTestRouter(t)
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/enterprise/ping", nil)
-	router.ServeHTTP(recorder, request)
+	router.ServeHTTP(recorder, secureManagementExtensionTestRequest(request))
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
@@ -45,15 +68,14 @@ func TestRegisterManagementRouteExtensionCanUseCapabilityGuard(t *testing.T) {
 	registerManagementRouteExtensionForTest(t, "test.capability_guard", func(api *ManagementAPI, router *mux.Router) {
 		router.HandleFunc("/enterprise/billing", api.WithCapability(app.CapabilityBillingIntegration, func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
-		})).Methods(http.MethodGet)
+		})).Methods(http.MethodGet).Name("iket.permission:gateway.read")
 	})
 
-	router := mux.NewRouter()
-	(&ManagementAPI{}).RegisterRoutes(router)
+	router := newSecureManagementExtensionTestRouter(t)
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/enterprise/billing", nil)
-	router.ServeHTTP(recorder, request)
+	router.ServeHTTP(recorder, secureManagementExtensionTestRequest(request))
 
 	if recorder.Code != http.StatusForbidden {
 		t.Fatalf("expected status 403, got %d: %s", recorder.Code, recorder.Body.String())
@@ -917,12 +939,11 @@ func TestListGatewayExtensions(t *testing.T) {
 		Capability:  app.CapabilityAdvancedAnalytics,
 	}, func(api *ManagementAPI, router *mux.Router) {})
 
-	router := mux.NewRouter()
-	(&ManagementAPI{}).RegisterRoutes(router)
+	router := newSecureManagementExtensionTestRouter(t)
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/extensions", nil)
-	router.ServeHTTP(recorder, request)
+	router.ServeHTTP(recorder, secureManagementExtensionTestRequest(request))
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
@@ -953,12 +974,11 @@ func TestGetGatewayExtension(t *testing.T) {
 		Capability:  app.CapabilityAdvancedAnalytics,
 	}, func(api *ManagementAPI, router *mux.Router) {})
 
-	router := mux.NewRouter()
-	(&ManagementAPI{}).RegisterRoutes(router)
+	router := newSecureManagementExtensionTestRouter(t)
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/extensions/test.detail_api", nil)
-	router.ServeHTTP(recorder, request)
+	router.ServeHTTP(recorder, secureManagementExtensionTestRequest(request))
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
@@ -976,12 +996,11 @@ func TestGetGatewayExtension(t *testing.T) {
 }
 
 func TestGetGatewayExtensionReturnsNotFound(t *testing.T) {
-	router := mux.NewRouter()
-	(&ManagementAPI{}).RegisterRoutes(router)
+	router := newSecureManagementExtensionTestRouter(t)
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/extensions/missing.extension", nil)
-	router.ServeHTTP(recorder, request)
+	router.ServeHTTP(recorder, secureManagementExtensionTestRequest(request))
 
 	if recorder.Code != http.StatusNotFound {
 		t.Fatalf("expected status 404, got %d: %s", recorder.Code, recorder.Body.String())
@@ -1008,12 +1027,11 @@ func TestListGatewayExtensionsAppliesFilters(t *testing.T) {
 		Capability: app.CapabilityBillingIntegration,
 	}, func(api *ManagementAPI, router *mux.Router) {})
 
-	router := mux.NewRouter()
-	(&ManagementAPI{}).RegisterRoutes(router)
+	router := newSecureManagementExtensionTestRouter(t)
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/extensions?capability=commercial.billing&supported=false", nil)
-	router.ServeHTTP(recorder, request)
+	router.ServeHTTP(recorder, secureManagementExtensionTestRequest(request))
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
@@ -1049,12 +1067,11 @@ func TestListGatewayExtensionsAppliesDiscoveryFilters(t *testing.T) {
 		Tags:     []string{"billing"},
 	}, func(api *ManagementAPI, router *mux.Router) {})
 
-	router := mux.NewRouter()
-	(&ManagementAPI{}).RegisterRoutes(router)
+	router := newSecureManagementExtensionTestRouter(t)
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/extensions?category=governance&tag=compliance", nil)
-	router.ServeHTTP(recorder, request)
+	router.ServeHTTP(recorder, secureManagementExtensionTestRequest(request))
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
@@ -1093,12 +1110,11 @@ func TestListGatewayExtensionsAppliesSupportStatusFilter(t *testing.T) {
 		Capability: app.CapabilityAdvancedAnalytics,
 	}, func(api *ManagementAPI, router *mux.Router) {})
 
-	router := mux.NewRouter()
-	(&ManagementAPI{}).RegisterRoutes(router)
+	router := newSecureManagementExtensionTestRouter(t)
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/extensions?support_status=capability_unavailable", nil)
-	router.ServeHTTP(recorder, request)
+	router.ServeHTTP(recorder, secureManagementExtensionTestRequest(request))
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
@@ -1132,12 +1148,11 @@ func TestListGatewayExtensionsAppliesReleaseStageFilter(t *testing.T) {
 		ReleaseStage: ManagementRouteExtensionStageDeprecated,
 	}, func(api *ManagementAPI, router *mux.Router) {})
 
-	router := mux.NewRouter()
-	(&ManagementAPI{}).RegisterRoutes(router)
+	router := newSecureManagementExtensionTestRouter(t)
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/extensions?release_stage=preview", nil)
-	router.ServeHTTP(recorder, request)
+	router.ServeHTTP(recorder, secureManagementExtensionTestRequest(request))
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
@@ -1177,12 +1192,11 @@ func TestListGatewayExtensionsAppliesRoutePrefixAndLinkRelFilters(t *testing.T) 
 		},
 	}, func(api *ManagementAPI, router *mux.Router) {})
 
-	router := mux.NewRouter()
-	(&ManagementAPI{}).RegisterRoutes(router)
+	router := newSecureManagementExtensionTestRouter(t)
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/extensions?route_prefix=enterprise&link_rel=docs", nil)
-	router.ServeHTTP(recorder, request)
+	router.ServeHTTP(recorder, secureManagementExtensionTestRequest(request))
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
@@ -1224,12 +1238,11 @@ func TestListGatewayExtensionsAppliesProviderFilters(t *testing.T) {
 		},
 	}, func(api *ManagementAPI, router *mux.Router) {})
 
-	router := mux.NewRouter()
-	(&ManagementAPI{}).RegisterRoutes(router)
+	router := newSecureManagementExtensionTestRouter(t)
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/extensions?provider_kind=enterprise&provider=Iket%20Enterprise", nil)
-	router.ServeHTTP(recorder, request)
+	router.ServeHTTP(recorder, secureManagementExtensionTestRequest(request))
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
@@ -1269,12 +1282,11 @@ func TestListGatewayExtensionsAppliesPermissionFilter(t *testing.T) {
 		},
 	}, func(api *ManagementAPI, router *mux.Router) {})
 
-	router := mux.NewRouter()
-	(&ManagementAPI{}).RegisterRoutes(router)
+	router := newSecureManagementExtensionTestRouter(t)
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/extensions?permission=billing.read", nil)
-	router.ServeHTTP(recorder, request)
+	router.ServeHTTP(recorder, secureManagementExtensionTestRequest(request))
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
@@ -1315,12 +1327,11 @@ func TestListGatewayExtensionsAppliesCompatibilityFilter(t *testing.T) {
 		},
 	}, func(api *ManagementAPI, router *mux.Router) {})
 
-	router := mux.NewRouter()
-	(&ManagementAPI{}).RegisterRoutes(router)
+	router := newSecureManagementExtensionTestRouter(t)
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/extensions?compatibility_status=incompatible", nil)
-	router.ServeHTTP(recorder, request)
+	router.ServeHTTP(recorder, secureManagementExtensionTestRequest(request))
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
@@ -1354,12 +1365,11 @@ func TestListGatewayExtensionsAppliesUnsupportedCapabilityFilter(t *testing.T) {
 		Capability: app.CapabilityAdvancedAnalytics,
 	}, func(api *ManagementAPI, router *mux.Router) {})
 
-	router := mux.NewRouter()
-	(&ManagementAPI{}).RegisterRoutes(router)
+	router := newSecureManagementExtensionTestRouter(t)
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/extensions?unsupported_capability=commercial.billing", nil)
-	router.ServeHTTP(recorder, request)
+	router.ServeHTTP(recorder, secureManagementExtensionTestRequest(request))
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
@@ -1395,12 +1405,11 @@ func TestListGatewayExtensionsAppliesSearchFilter(t *testing.T) {
 		Tags:        []string{"audit"},
 	}, func(api *ManagementAPI, router *mux.Router) {})
 
-	router := mux.NewRouter()
-	(&ManagementAPI{}).RegisterRoutes(router)
+	router := newSecureManagementExtensionTestRouter(t)
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/extensions?q=invoice", nil)
-	router.ServeHTTP(recorder, request)
+	router.ServeHTTP(recorder, secureManagementExtensionTestRequest(request))
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
@@ -1421,12 +1430,11 @@ func TestListGatewayExtensionsAppliesSearchFilter(t *testing.T) {
 }
 
 func TestListGatewayExtensionsRejectsInvalidSupportedFilter(t *testing.T) {
-	router := mux.NewRouter()
-	(&ManagementAPI{}).RegisterRoutes(router)
+	router := newSecureManagementExtensionTestRouter(t)
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/extensions?supported=maybe", nil)
-	router.ServeHTTP(recorder, request)
+	router.ServeHTTP(recorder, secureManagementExtensionTestRequest(request))
 
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("expected status 400, got %d: %s", recorder.Code, recorder.Body.String())

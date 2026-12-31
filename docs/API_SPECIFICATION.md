@@ -1,904 +1,368 @@
-# Iket Management API Specification
+# Iket Management API
 
-This document defines the REST API for the Iket API Gateway management console.
+This reference describes the Management API routes registered by the current Iket implementation. The route inventory is derived from `pkg/api/management_routing.go`; authorization requirements are derived from `pkg/api/management_route_policy.go`. Handler implementations remain authoritative for endpoint-specific payload details.
 
-## Base URL
+## Base URL and listener
+
+The management API is mounted under:
+
+```text
+https://<management-host>:<management-port>/api/v1
 ```
-https://localhost:8080/api/v1
+
+The host and port are deployment configuration. The examples below use `https://localhost:8443` only as a local illustration.
+
+The API server must itself receive a TLS connection with a verified client certificate. The management middleware checks the TLS connection's verified certificate chain; terminating mTLS at an upstream reverse proxy and forwarding plain HTTP to Iket does not satisfy this check. If a proxy is used, configure the deployment so Iket can perform and verify client-certificate authentication at its own TLS boundary.
+
+## Authentication and authorization
+
+Every matched management REST, Server-Sent Events (SSE), and WebSocket endpoint is protected by both:
+
+1. **Mutual TLS:** the client certificate must be verified by the CA configured for the Iket management listener.
+2. **HTTP Basic Auth:** the username and password must match a configured `security.basicAuthUsers` entry.
+
+Example:
+
+```yaml
+security:
+  tls:
+    enabled: true
+    certFile: "/etc/iket/tls/server.crt"
+    keyFile: "/etc/iket/tls/server.key"
+    clientCAFile: "/etc/iket/tls/client-ca.crt"
+    clientAuthType: RequireAndVerifyClientCert
+  enableBasicAuth: true
+  basicAuthUsers:
+    observer: "${IKET_OBSERVER_PASSWORD}"
+    operator: "${IKET_OPERATOR_PASSWORD}"
+    administrator: "${IKET_ADMIN_PASSWORD}"
+  basicAuthRoles:
+    observer: viewer
+    operator: operator
+    administrator: admin
 ```
-*Note: HTTPS is required when mTLS is enabled.*
 
-## Authentication
-All endpoints are secured by a two-layer authentication mechanism:
+Do not put credentials in URLs, source control, shell history, or logs. Supply them through a secret manager or protected environment/configuration mechanism.
 
-### 1. Transport Layer (mTLS)
-The client must provide a valid X.509 certificate signed by the CA trusted by the gateway.
+### Roles and minimum permissions
 
-### 2. Application Layer (Basic Auth)
-All requests must include standard Basic Authentication headers.
+Roles are mapped to the minimum role for each permission; admin can access every declared permission.
+
+| Role | Effective access |
+|---|---|
+| `viewer` | `gateway.read`, `proposals.read` |
+| `operator` | Viewer access plus `gateway.operate`, `proposals.manage`, and `notifications.manage` |
+| `admin` | All permissions, including configuration, plugins, clients, certificates, enrollment, backups, revisions, audit, logs, notification reads, and proposal approval |
+
+Important consequences of the current permission map:
+
+- Gateway status, capabilities, telemetry, route/service inventory, and system metrics are viewer-readable.
+- Gateway configuration read/write and self-test are admin-only.
+- Plugin inventory, detail, health, status, configuration, and lifecycle are admin-only.
+- Route and service mutations, gateway reload, and gateway operational alert actions require operator or admin.
+- Client lifecycle, certificate operations, and enrollment-token management are admin-only.
+- Logs and configuration-audit endpoints are admin-only.
+- Proposal reads are viewer-accessible; proposal management actions require operator or admin; approve/apply/promote/reject and queue approve/apply actions are admin-only.
+- Notification delivery reads are admin-only; replay actions require operator or admin.
+
+When `basicAuthRoles` is configured, a missing, empty, or unknown role assignment is denied. For compatibility, installations with no role map retain authenticated-admin behavior. Explicitly assign least-privilege roles in production.
+
+Every registered endpoint must have an explicit method-and-path permission declaration. Undeclared routes are denied. Extension routes must use `RegisterManagementRouteWithPermission`; startup validation checks the route table. See [Management RBAC](security/management-rbac.md) and [Management route permissions](security/management-route-permissions.md).
+
+### Authentication and authorization failures
+
+| Condition | HTTP status | Notes |
+|---|---:|---|
+| Basic Auth disabled or no usable management account configured | 503 | Management API fails closed |
+| Missing or invalid Basic Auth credentials | 401 | Includes a Basic authentication challenge |
+| Verified client certificate absent | 403 | TLS must be verified by Iket |
+| Route has no declared permission or role lacks permission | 403 | Denied by management middleware |
+| Handler validation or resource error | Varies | Usually a structured JSON error; see Error format |
+
+CORS preflight is handled before management authentication for explicitly allowed origins. It does not grant access to management resources. Browser CORS is not enabled by default; configure explicit origins and methods if a browser dashboard is required. WebSocket upgrades use the WebSocket origin policy; do not use wildcard origins.
+
+## Endpoint inventory
+
+All paths in the tables are relative to `/api/v1`. The listed method/path pairs are the routes registered by the current Management API. A route's presence does not imply that every deployment edition or plugin has the backing capability enabled.
+
+### Gateway status, configuration, and diagnostics
+
+| Method | Path | Minimum role | Purpose |
+|---|---|---|---|
+| GET | `/gateway/status` | viewer | Gateway status |
+| GET | `/gateway/edition` | viewer | Edition information |
+| GET | `/gateway/capabilities` | viewer | List runtime capabilities |
+| GET | `/gateway/capabilities/{key}` | viewer | Read one capability |
+| GET | `/gateway/extensions` | viewer | List extensions |
+| GET | `/gateway/extensions/{name}` | viewer | Read extension details |
+| GET | `/gateway/config` | admin | Read redacted gateway configuration |
+| PUT | `/gateway/config` | admin | Update gateway configuration |
+| GET | `/gateway/config/self-test` | admin | Validate/self-test configuration |
+| POST | `/gateway/reload` | operator | Reload gateway configuration |
+| GET | `/gateway/metrics` | viewer | Gateway metrics |
+| GET | `/gateway/admission` | viewer | Upstream admission state |
+| GET | `/gateway/telemetry/requests` | viewer | Request telemetry |
+| GET | `/gateway/telemetry/rate-limits` | viewer | Rate-limit telemetry |
+| GET | `/gateway/telemetry/policies` | viewer | Policy telemetry |
+| GET | `/gateway/telemetry/backends` | viewer | Backend telemetry |
+| GET | `/gateway/backends` | viewer | Backend inventory |
+| GET | `/gateway/route-policy` | viewer | Route policy view |
+| GET | `/gateway/route-policy/diff` | viewer | Route policy diff |
+
+### Limit, policy, and shadow diagnostics
+
+| Method | Path | Minimum role | Purpose |
+|---|---|---|---|
+| GET | `/gateway/limit-class-digest-profile` | viewer | Read limit-class digest profile |
+| GET | `/gateway/limit-class-digest-profile/diff` | viewer | Diff digest profile |
+| GET | `/gateway/limit-class-digest-profile/explain` | viewer | Explain digest profile |
+| GET | `/gateway/limit-class-digest-profile/explain/diff` | viewer | Diff profile explanation |
+| GET | `/gateway/limit-class-digest-profile/explain/bundle` | viewer | Explain profile bundle |
+| GET | `/gateway/limit-class-digest-profile/explain/bundle/diff` | viewer | Diff profile explanation bundle |
+| GET | `/gateway/limit-class-digest-assertion-preset` | viewer | Read assertion preset |
+| GET | `/gateway/limit-class-digest-assertion-preset/diff` | viewer | Diff assertion preset |
+| GET | `/gateway/limit-class-digest-assertion-preset/explain` | viewer | Explain assertion preset |
+| GET | `/gateway/limit-class-digest-assertion-preset/explain/diff` | viewer | Diff assertion explanation |
+| GET | `/gateway/limit-class-digest-assertion-preset/explain/bundle` | viewer | Explain assertion preset bundle |
+| GET | `/gateway/limit-class-digest-assertion-preset/explain/bundle/diff` | viewer | Diff assertion explanation bundle |
+| GET | `/gateway/limit-class-digest-assertion-group-preset` | viewer | Read assertion-group preset |
+| GET | `/gateway/limit-class-digest-assertion-group-preset/diff` | viewer | Diff assertion-group preset |
+| GET | `/gateway/limit-class-digest-assertion-group-preset/explain` | viewer | Explain assertion-group preset |
+| GET | `/gateway/limit-class-digest-assertion-group-preset/explain/diff` | viewer | Diff assertion-group explanation |
+| GET | `/gateway/limit-class-digest-assertion-group-preset/explain/bundle` | viewer | Explain assertion-group bundle |
+| GET | `/gateway/limit-class-digest-assertion-group-preset/explain/bundle/diff` | viewer | Diff assertion-group explanation bundle |
+| GET | `/gateway/limit-hits` | viewer | Limit hits |
+| GET | `/gateway/limit-buckets` | viewer | Limit buckets |
+| GET | `/gateway/limit-classes` | viewer | Limit classes |
+| GET | `/gateway/limit-class-alerts` | viewer | Limit-class alerts |
+| GET | `/gateway/limit-class-incidents` | viewer | Limit-class incidents |
+| GET | `/gateway/limit-class-snoozes` | viewer | Limit-class snoozes |
+| POST | `/gateway/limit-class-snoozes/notify` | operator | Notify limit-class snoozes |
+| POST | `/gateway/limit-class-incidents/{id}/acknowledge` | operator | Acknowledge an incident |
+| POST | `/gateway/limit-class-incidents/{id}/snooze` | operator | Snooze an incident |
+| POST | `/gateway/limit-class-alerts/notify` | operator | Notify limit-class alerts |
+| GET | `/gateway/limit-alerts` | viewer | Limit alerts |
+| POST | `/gateway/limit-alerts/notify` | operator | Notify limit alerts |
+| GET | `/gateway/policy-hits` | viewer | Policy hits |
+| GET | `/gateway/policy-alerts` | viewer | Policy alerts |
+| POST | `/gateway/policy-alerts/notify` | operator | Notify policy alerts |
+| GET | `/gateway/shadow-report` | viewer | Shadow report |
+| GET | `/gateway/shadow-evaluate` | viewer | Evaluate shadow policy |
+
+### Plugins, routes, and services
+
+| Method | Path | Minimum role | Purpose |
+|---|---|---|---|
+| GET | `/plugins` | admin | List plugins |
+| GET | `/plugins/{name}` | admin | Plugin details |
+| PUT | `/plugins/{name}/config` | admin | Update plugin configuration |
+| POST | `/plugins/{name}/enable` | admin | Enable plugin |
+| POST | `/plugins/{name}/disable` | admin | Disable plugin |
+| GET | `/plugins/{name}/health` | admin | Plugin health |
+| GET | `/plugins/{name}/status` | admin | Plugin status |
+| GET | `/routes` | viewer | List routes |
+| POST | `/routes` | operator | Create route |
+| GET | `/routes/{id}` | viewer | Route details |
+| PUT | `/routes/{id}` | operator | Update route |
+| DELETE | `/routes/{id}` | operator | Delete route |
+| POST | `/routes/{id}/enable` | operator | Enable route |
+| POST | `/routes/{id}/disable` | operator | Disable route |
+| GET | `/services` | viewer | List services |
+| POST | `/services` | operator | Create service |
+| PUT | `/services/{name}` | operator | Update service |
+| DELETE | `/services/{name}` | operator | Delete service |
+
+### Logs, metrics, and real-time connections
+
+| Method | Path | Minimum role | Purpose |
+|---|---|---|---|
+| GET | `/logs` | admin | Read recent logs |
+| GET | `/logs/stream` | admin | Stream logs using SSE |
+| GET | `/metrics/system` | viewer | Read process/runtime resource metrics |
+| GET | `/ws/status` | viewer | WebSocket status channel |
+| GET | `/ws/metrics` | viewer | WebSocket metrics channel |
+| GET | `/ws/logs` | admin | WebSocket log channel |
+
+The log list handler currently reads from a bounded in-memory recent-log buffer. Supported query filters are `limit`, `level`, `service`, `route`, and `request_id`. The SSE handler supports `level`, `service`, `route`, `request_id`, and `backlog`; it emits an initial `connected` event, optional backlog `log` events, then live `log` events.
+
+The system metrics handler currently reports process/runtime values (goroutine count, CPU count, allocated/system/heap memory) and the admin storage directory. It does not currently report host CPU utilization, disk capacity, or network throughput.
+
+The WebSocket log channel sends recent log entries followed by matching live entries; its optional `level` query filters the stream. The current status and metrics broadcast implementations contain fixed sample values; do not treat those channels as authoritative live operational telemetry until their producers are connected to runtime measurements.
+
+### Certificates and enrollment tokens
+
+| Method | Path | Minimum role | Purpose |
+|---|---|---|---|
+| GET | `/certificates` | admin | List managed certificates |
+| POST | `/certificates` | admin | Store a managed certificate |
+| DELETE | `/certificates/{id}` | admin | Delete a managed certificate |
+| GET | `/enrollment/tokens` | admin | List enrollment tokens |
+| POST | `/enrollment/tokens` | admin | Create an enrollment token |
+| DELETE | `/enrollment/tokens/{id}` | admin | Revoke an enrollment token |
+
+Certificate upload currently accepts JSON, not multipart form data:
 
 ```http
-Authorization: Basic <base64(username:password)>
-```
-
-## API Endpoints
-
-### 1. Gateway Management
-
-#### Get Gateway Status
-```http
-GET /gateway/status
-```
-
-**Response:**
-```json
-{
-  "status": "UP",
-  "timestamp": "2026-04-18T15:30:00Z"
-}
-```
-
-#### Get Gateway Configuration
-```http
-GET /gateway/config
-```
-
-**Response:**
-```json
-{
-  "server": {
-    "port": 8080,
-    "readTimeout": "10s",
-    "writeTimeout": "10s",
-    "idleTimeout": "60s",
-    "enableLogging": true
-  },
-  "security": {
-    "tls": {
-      "enabled": true,
-      "certFile": "/app/certs/server.crt",
-      "keyFile": "/app/certs/server.key",
-      "clientCAFile": "/app/certs/ca.crt",
-      "clientAuthType": "RequireAndVerifyClientCert"
-    },
-    "enableBasicAuth": true,
-    "basicAuthUsers": null,
-    "ipWhitelist": [],
-    "headers": {},
-    "clients": {},
-    "jwt": {
-      "enabled": false,
-      "secret": "REDACTED"
-    }
-  },
-  "services": [
-    {
-      "version": 1,
-      "services": [
-        {
-          "name": "User Service",
-          "host": "http://user-service:8000",
-          "routes": []
-        }
-      ]
-    }
-  ],
-  "plugins": {}
-}
-```
-
-#### Update Gateway Configuration
-```http
-PUT /gateway/config
+POST /api/v1/certificates
 Content-Type: application/json
 ```
 
-**Request Body:**
 ```json
 {
-  "server": {
-    "port": 8080
-  },
-  "routes": [
-    {
-      "path": "/api/*",
-      "destination": "http://backend:3000",
-      "methods": ["GET", "POST"]
-    }
-  ]
+  "name": "backend-client",
+  "type": "tls",
+  "cert_pem": "-----BEGIN CERTIFICATE-----...",
+  "key_pem": "-----BEGIN PRIVATE KEY-----..."
 }
 ```
 
-Gateway config update requests use the management API strict JSON guard: the
-media type must be JSON, the body must be no larger than 2 MiB, duplicate
-fields are rejected, and only one JSON document is accepted. The config schema
-validation still runs after decoding for both `strategy=replace` and
-`strategy=merge`.
+The private key is sensitive input; send it only over the verified management TLS connection and do not log request bodies. The certificate inventory response never returns private-key material. Iket stores uploaded private keys separately with owner-only file permissions; older certificate records are permission-tightened when loaded and their `key_pem` field is omitted from API responses.
 
-**Response:**
-```json
-{
-  "success": true,
-  "message": "Configuration updated successfully",
-  "reload_required": true
-}
+Enrollment-token creation accepts JSON fields `name`, `ttl_minutes`, `server_url`, `enroll_url`, and `client_cn`. A non-positive `ttl_minutes` defaults to 15; values above 1440 are rejected. The creation response includes the one-time token secret and CA PEM. The list endpoint does not return the token secret. Treat the creation response as a secret and deliver it securely.
+
+Certificate enrollment redemption is a separate listener route, `POST /api/v1/enroll`, registered by `RegisterEnrollmentRoutes`; it is not part of the normal management router. It accepts JSON containing `token`, `name`, `csr_pem`, and optional `server_url`. The one-time token is consumed on successful redemption. Malformed, unknown, incorrect, expired, revoked, and already-consumed tokens all return HTTP 401 with `ENROLLMENT_TOKEN_INVALID` and the same `Invalid enrollment token` message; detailed rejection reasons are retained only in server logs. Invalid CSR data remains a request-validation error after a valid token is verified. Configure and expose this enrollment listener separately from the management listener.
+
+### Audit, backups, revisions, and proposals
+
+| Method | Path | Minimum role | Purpose |
+|---|---|---|---|
+| GET | `/configuration-audit` | admin | List configuration activation audit events |
+| GET | `/configuration-audit/verify` | admin | Verify audit hash-chain integrity |
+| POST | `/backup` | admin | Create backup |
+| GET | `/backup` | admin | List backups |
+| POST | `/backup/{id}/restore` | admin | Restore backup |
+| GET | `/revisions` | admin | List configuration revisions |
+| GET | `/revisions/diff` | admin | Diff revisions |
+| GET | `/revisions/{id}` | admin | Read a revision |
+| POST | `/revisions/{id}/restore` | admin | Restore a revision |
+
+Revision snapshots retain credential values internally so restore operations remain lossless. The `GET /revisions/{id}` response applies the same secret redaction as `GET /gateway/config`: JWT and webhook signing secrets are masked; Basic Auth users and client credentials are omitted; PostgreSQL connection strings are masked; and sensitive credential fields nested in plugin configuration (for example passwords, tokens, API keys, and private keys) are masked. Redaction affects only the response copy; it does not alter the stored revision.
+| GET | `/proposals` | viewer | List proposals |
+| GET | `/proposals/queue` | viewer | Read proposal queue |
+| GET | `/proposals/queue/blocked-report` | viewer | Read blocked queue report |
+| POST | `/proposals/queue/notify-digest` | operator | Send queue digest |
+| POST | `/proposals/queue/approve-ready` | admin | Approve ready proposals |
+| POST | `/proposals/queue/apply-ready` | admin | Apply ready proposals |
+| GET | `/proposals/{id}` | viewer | Proposal details |
+| GET | `/proposals/{id}/verify` | viewer | Verify proposal |
+| GET | `/proposals/{id}/readiness` | viewer | Read proposal readiness |
+| GET | `/proposals/{id}/explain-blocked` | viewer | Explain proposal blockers |
+| GET | `/proposals/{id}/canary` | viewer | Canary status |
+| GET | `/proposals/{id}/canary/evaluate` | viewer | Evaluate canary |
+| POST | `/proposals/{id}/canary/advance` | operator | Advance canary |
+| POST | `/proposals/{id}/canary/reconcile` | operator | Reconcile canary |
+| POST | `/proposals/{id}/canary/expand` | operator | Expand canary |
+| POST | `/proposals/{id}/canary/complete` | operator | Complete canary |
+| POST | `/proposals/{id}/approve` | admin | Approve proposal |
+| POST | `/proposals/{id}/apply` | admin | Apply proposal |
+| POST | `/proposals/{id}/promote` | admin | Promote proposal |
+| POST | `/proposals/{id}/reject` | admin | Reject proposal |
+| GET | `/notifications/deliveries` | admin | List notification deliveries |
+| GET | `/notifications/deliveries/{id}` | admin | Read delivery details |
+| POST | `/notifications/deliveries/{id}/replay` | operator | Replay one delivery |
+| POST | `/notifications/deliveries/replay-failed` | operator | Replay failed deliveries |
+
+Configuration activation audit listing supports `status`, `action`, `revision_id`, `since`, `until`, `limit`, and `offset`. Timestamps must be RFC3339/RFC3339Nano values; `since` must not be later than `until`. The default limit is 100 and the maximum is 1000. This pagination contract is specific to the configuration-audit endpoint.
+
+### Client credentials
+
+| Method | Path | Minimum role | Purpose |
+|---|---|---|---|
+| GET | `/clients` | admin | List clients |
+| POST | `/clients` | admin | Add a client |
+| GET | `/clients/{key}` | admin | Get a client |
+| PATCH | `/clients/{key}` | admin | Update a client |
+| PUT | `/clients/{key}` | admin | Update a client (same handler as PATCH) |
+| DELETE | `/clients/{key}` | admin | Remove a client |
+| POST | `/clients/{key}/enable` | admin | Enable a client |
+| POST | `/clients/{key}/disable` | admin | Disable a client |
+| POST | `/clients/{key}/rotate` | admin | Rotate a client key |
+
+Client keys are secrets. The add and rotate handlers can generate keys; responses that contain a newly generated key must be handled as secret material. Use the CLI reference for supported command workflows and request options.
+
+## Request examples
+
+### Read gateway status
+
+```bash
+curl --fail --silent --show-error \
+  --cacert ./ca.crt \
+  --cert ./operator.crt \
+  --key ./operator.key \
+  --user "$IKET_MANAGEMENT_USER:$IKET_MANAGEMENT_PASSWORD" \
+  https://localhost:8443/api/v1/gateway/status
 ```
 
-#### Reload Gateway Configuration
+The client certificate and key must form a valid client identity trusted by Iket. Avoid passing passwords literally on the command line in production; use a protected credential helper or client that reads secrets from a secure source.
+
+### Create a route
+
+The current handler requires a service name and a route configuration. A route can be supplied under the `route` property:
+
 ```http
-POST /gateway/reload
-```
-
-**Response:**
-```json
-{
-  "success": true,
-  "message": "Configuration reloaded successfully",
-  "timestamp": "2024-01-15T12:45:00Z"
-}
-```
-
-#### Get Gateway Metrics
-```http
-GET /gateway/metrics
-```
-
-**Response:**
-```json
-{
-  "requests": {
-    "total": 15420,
-    "successful": 15380,
-    "failed": 40,
-    "rate_per_minute": 120
-  },
-  "response_times": {
-    "average": 45.2,
-    "p95": 120.5,
-    "p99": 250.1
-  },
-  "errors": {
-    "4xx": 25,
-    "5xx": 15
-  },
-  "connections": {
-    "active": 42,
-    "total": 15420
-  }
-}
-```
-
-### 2. Plugin Management
-
-#### List All Plugins
-```http
-GET /plugins
-```
-
-**Response:**
-```json
-{
-  "plugins": [
-    {
-      "name": "rate_limiter",
-      "type": "ratelimit",
-      "enabled": true,
-      "status": "healthy",
-      "tags": {
-        "category": "security",
-        "middleware": "true"
-      }
-    },
-    {
-      "name": "jwt_auth",
-      "type": "auth",
-      "enabled": true,
-      "status": "healthy",
-      "tags": {
-        "category": "auth",
-        "middleware": "true"
-      }
-    }
-  ]
-}
-```
-
-#### Get Plugin Details
-```http
-GET /plugins/{name}
-```
-
-**Response:**
-```json
-{
-  "name": "rate_limiter",
-  "type": "ratelimit",
-  "enabled": true,
-  "status": "healthy",
-  "config": {
-    "enabled": true,
-    "requests_per_second": 100,
-    "burst_size": 10
-  },
-  "health": {
-    "status": "healthy",
-    "last_check": "2024-01-15T12:45:00Z",
-    "message": "Plugin is functioning normally"
-  },
-  "metrics": {
-    "requests_processed": 15420,
-    "requests_blocked": 150,
-    "active_connections": 42
-  }
-}
-```
-
-#### Update Plugin Configuration
-```http
-PUT /plugins/{name}/config
+POST /api/v1/routes
 Content-Type: application/json
 ```
 
-**Request Body:**
 ```json
 {
-  "enabled": true,
-  "requests_per_second": 200,
-  "burst_size": 20
-}
-```
-
-Plugin config payloads are plugin-specific maps, so plugin-defined keys remain
-flexible. The management API still applies the strict JSON guard: the media
-type must be JSON, the body must be no larger than 1 MiB, duplicate fields are
-rejected, and only one JSON document is accepted.
-
-**Response:**
-```json
-{
-  "success": true,
-  "message": "Plugin configuration updated",
-  "reload_required": false
-}
-```
-
-#### Enable Plugin
-```http
-POST /plugins/{name}/enable
-```
-
-**Response:**
-```json
-{
-  "success": true,
-  "message": "Plugin enabled successfully"
-}
-```
-
-#### Disable Plugin
-```http
-POST /plugins/{name}/disable
-```
-
-**Response:**
-```json
-{
-  "success": true,
-  "message": "Plugin disabled successfully"
-}
-```
-
-#### Get Plugin Health
-```http
-GET /plugins/{name}/health
-```
-
-**Response:**
-```json
-{
-  "status": "healthy",
-  "last_check": "2024-01-15T12:45:00Z",
-  "message": "Plugin is functioning normally",
-  "details": {
-    "connections": 42,
-    "errors": 0
-  }
-}
-```
-
-#### Get Plugin Status
-```http
-GET /plugins/{name}/status
-```
-
-**Response:**
-```json
-{
-  "status": "Rate Limiter: Enabled (requests: 15420, blocked: 150)",
-  "enabled": true,
-  "last_update": "2024-01-15T12:45:00Z"
-}
-```
-
-### 3. Service & Route Management
-
-#### List All Services
-```http
-GET /services
-```
-
-**Response:**
-```json
-{
-  "services": [
-    {
-      "name": "orders",
-      "host": "http://orders.internal",
-      "base_path": "/api",
-      "routes": []
-    }
-  ]
-}
-```
-
-#### Create Or Merge Services
-```http
-POST /services?strategy=merge
-Content-Type: application/json
-```
-
-**Request Body:**
-```json
-{
-  "services": [
-    {
-      "name": "orders",
-      "host": "http://orders.internal",
-      "routes": [
-        {
-          "path": "/orders",
-          "methods": ["GET"],
-          "backend": [
-            {
-              "url_pattern": "/orders",
-              "host": "http://orders.internal"
-            }
-          ]
-        }
-      ]
-    }
-  ]
-}
-```
-
-Use `strategy=replace` to replace the full remote service set. Add
-`dry_run=true` to preview without mutating live configuration, or
-`proposal=true` to create a governed proposal.
-
-Service create/update requests use the management API strict JSON guard: the
-media type must be JSON, the body must be no larger than 1 MiB, duplicate
-fields and unknown fields are rejected, and only one JSON document is accepted.
-Duplicate-field errors include `details.issue=duplicate_json_field` and the
-offending `details.field`.
-
-#### Update Service
-```http
-PUT /services/{name}
-Content-Type: application/json
-```
-
-**Request Body:**
-```json
-{
-  "description": "Primary order service",
-  "host": "http://orders-v2.internal",
-  "base_path": "/api",
-  "routes": []
-}
-```
-
-`dry_run=true` previews the route additions/updates and service metadata
-changes without applying them.
-
-#### List All Routes
-```http
-GET /routes
-```
-
-**Response:**
-```json
-{
-  "routes": [
-    {
-      "id": "route-1",
-      "path": "/api/*",
-      "destination": "http://backend:3000",
-      "methods": ["GET", "POST", "PUT", "DELETE"],
-      "require_auth": true,
-      "timeout": 30,
-      "strip_path": false,
-      "enabled": true,
-      "stats": {
-        "requests": 15420,
-        "errors": 5,
-        "avg_response_time": 45.2
-      }
-    }
-  ]
-}
-```
-
-// Note: The actual configuration is now service-based. When creating or updating a route, the request should specify the service context. Example request bodies should reflect the new structure if your management API supports service-based route creation.
-
-#### Get Route Details
-```http
-GET /routes/{id}
-```
-
-**Response:**
-```json
-{
-  "id": "route-1",
-  "path": "/api/*",
-  "destination": "http://backend:3000",
-  "methods": ["GET", "POST", "PUT", "DELETE"],
-  "require_auth": true,
-  "timeout": 30,
-  "strip_path": false,
-  "active": true,
-  "created_at": "2024-01-15T10:30:00Z",
-  "updated_at": "2024-01-15T12:45:00Z",
-  "stats": {
-    "requests": 15420,
-    "successful": 15380,
-    "failed": 40,
-    "avg_response_time": 45.2,
-    "p95_response_time": 120.5,
-    "error_rate": 0.26
-  }
-}
-```
-
-#### Create Route
-```http
-POST /routes
-Content-Type: application/json
-```
-
-**Request Body:**
-```json
-{
-  "service_name": "orders",
+  "service_name": "inventory",
   "route": {
-    "path": "/v2/orders",
+    "path": "/api/v1/items",
     "methods": ["GET", "POST"],
     "requireAuth": true,
-    "stripPath": true,
-    "backend": [
-      {
-        "url_pattern": "/v2/orders",
-        "host": "http://orders-v2.internal"
-      }
-    ]
+    "stripPath": false,
+    "requireJwt": false,
+    "enabled": true
   }
 }
 ```
 
-The shorthand top-level fields `path`, `method`, `methods`, `backend`,
-`enabled`, `requireAuth`/`require_auth`, `stripPath`/`strip_path`, and
-`requireJwt`/`require_jwt` are also accepted for simple route creation.
-Route create and update requests use the management API strict JSON guard:
-the media type must be JSON, the body must be no larger than 256 KiB,
-duplicate fields are rejected, and only one JSON document is accepted.
-Create requests also reject unknown top-level fields.
+The handler also accepts the legacy flattened route fields alongside `service_name`, but new clients should use the nested `route` form. A successful response includes `success`, `message`, and `data.route_id`/summary. For a non-mutating validation, append `?dry_run=true` to route create/update. The dry-run option is endpoint-specific; do not assume it applies to other mutations.
 
-**Response:**
+Managed configuration changes may accept revision metadata as query parameters: `label`, `note`, and `change_ref`. Whether those fields are required depends on the configured mutation policy and action impact. See [Configuration reload governance](security/configuration-reload-governance.md).
+
+## Response and error formats
+
+Successful handlers do not all use one universal envelope. Some return resource objects or collection maps; others return the common shape:
+
 ```json
 {
   "success": true,
-  "message": "Route created successfully",
-  "data": {
-    "route_id": "route-2",
-    "summary": {
-      "action": "create"
-    }
-  }
+  "message": "Operation completed",
+  "data": {}
 }
 ```
 
-#### Update Route
-```http
-PUT /routes/{id}
-Content-Type: application/json
-```
-
-**Request Body:**
-```json
-{
-  "destination": "http://backend-new:3002",
-  "timeout": 45
-}
-```
-
-**Response:**
-```json
-{
-  "success": true,
-  "message": "Route updated successfully",
-  "data": {
-    "route_id": "route-2",
-    "summary": {
-      "action": "update"
-    }
-  }
-}
-```
-
-#### Delete Route
-```http
-DELETE /routes/{id}
-```
-
-**Response:**
-```json
-{
-  "success": true,
-  "message": "Route deleted successfully"
-}
-```
-
-#### Enable/Disable Route
-```http
-POST /routes/{id}/enable
-POST /routes/{id}/disable
-```
-
-**Response:**
-```json
-{
-  "success": true,
-  "message": "Route enabled/disabled successfully"
-}
-```
-
-### 4. Monitoring & Logs
-
-#### Get Recent Logs
-```http
-GET /logs?limit=100&level=error&since=2024-01-15T12:00:00Z
-```
-
-**Response:**
-```json
-{
-  "logs": [
-    {
-      "timestamp": "2024-01-15T12:45:30Z",
-      "level": "error",
-      "message": "Backend service unavailable",
-      "route_id": "route-1",
-      "client_ip": "192.168.1.100",
-      "request_id": "req-12345"
-    }
-  ],
-  "total": 100,
-  "has_more": true
-}
-```
-
-#### Stream Live Logs (Server-Sent Events)
-```http
-GET /logs/stream
-Accept: text/event-stream
-```
-
-**Response:**
-```
-event: log
-data: {"timestamp":"2024-01-15T12:45:30Z","level":"info","message":"Request processed"}
-
-event: log
-data: {"timestamp":"2024-01-15T12:45:31Z","level":"error","message":"Backend error"}
-```
-
-#### Get System Metrics
-```http
-GET /metrics/system
-```
-
-**Response:**
-```json
-{
-  "cpu": {
-    "usage_percent": 25.5,
-    "cores": 8
-  },
-  "memory": {
-    "total_mb": 16384,
-    "used_mb": 8192,
-    "usage_percent": 50.0
-  },
-  "disk": {
-    "total_gb": 500,
-    "used_gb": 250,
-    "usage_percent": 50.0
-  },
-  "network": {
-    "bytes_in": 1048576,
-    "bytes_out": 2097152
-  }
-}
-```
-
-### 5. Real-time Updates (WebSocket)
-
-#### Connect to Status Updates
-```http
-GET /ws/status
-Upgrade: websocket
-```
-
-**Message Format:**
-```json
-{
-  "type": "status_update",
-  "data": {
-    "status": "running",
-    "active_connections": 42,
-    "total_requests": 15420
-  }
-}
-```
-
-#### Connect to Metrics Updates
-```http
-GET /ws/metrics
-Upgrade: websocket
-```
-
-**Message Format:**
-```json
-{
-  "type": "metrics_update",
-  "data": {
-    "requests_per_minute": 120,
-    "avg_response_time": 45.2,
-    "error_rate": 0.26
-  }
-}
-```
-
-#### Connect to Log Updates
-```http
-GET /ws/logs
-Upgrade: websocket
-```
-
-**Message Format:**
-```json
-{
-  "type": "log_entry",
-  "data": {
-    "timestamp": "2024-01-15T12:45:30Z",
-    "level": "info",
-    "message": "Request processed",
-    "route_id": "route-1"
-  }
-}
-```
-
-### 6. Certificate Management
-
-#### List Certificates
-```http
-GET /certificates
-```
-
-**Response:**
-```json
-{
-  "certificates": [
-    {
-      "id": "cert-1",
-      "name": "main-cert",
-      "type": "tls",
-      "subject": "CN=example.com",
-      "issuer": "CN=Let's Encrypt",
-      "valid_from": "2024-01-01T00:00:00Z",
-      "valid_until": "2024-04-01T00:00:00Z",
-      "status": "valid"
-    }
-  ]
-}
-```
-
-#### Upload Certificate
-```http
-POST /certificates
-Content-Type: application/json
-```
-
-**Request Body:**
-```json
-{
-  "name": "main-cert",
-  "type": "tls",
-  "cert_pem": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n",
-  "key_pem": "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
-}
-```
-
-The request body is decoded with the management API strict JSON guard: the
-media type must be `application/json` or an `+json` type, the body must be no
-larger than 1 MiB, unknown fields are rejected, duplicate fields are rejected,
-and only one JSON document is accepted. Duplicate fields return structured
-details:
-
-```json
-{
-  "error": {
-    "code": "CERTIFICATE_INVALID_PAYLOAD",
-    "message": "Invalid certificate payload",
-    "details": {
-      "issue": "duplicate_json_field",
-      "field": "name"
-    }
-  }
-}
-```
-
-Oversized bodies return `REQUEST_BODY_TOO_LARGE` with HTTP `413`; unsupported
-media types return `UNSUPPORTED_MEDIA_TYPE` with HTTP `415`.
-
-**Response:**
-```json
-{
-  "success": true,
-  "message": "Certificate uploaded successfully",
-  "data": {
-    "certificate_id": "cert-2"
-  }
-}
-```
-
-#### Delete Certificate
-```http
-DELETE /certificates/{id}
-```
-
-**Response:**
-```json
-{
-  "success": true,
-  "message": "Certificate deleted successfully"
-}
-```
-
-### 7. Backup & Restore
-
-#### Create Backup
-```http
-POST /backup
-```
-
-**Response:**
-```json
-{
-  "success": true,
-  "backup_id": "backup-2024-01-15-12-45",
-  "filename": "iket-backup-2024-01-15-12-45.tar.gz",
-  "size_bytes": 1048576,
-  "created_at": "2024-01-15T12:45:00Z"
-}
-```
-
-#### List Backups
-```http
-GET /backups
-```
-
-**Response:**
-```json
-{
-  "backups": [
-    {
-      "id": "backup-2024-01-15-12-45",
-      "filename": "iket-backup-2024-01-15-12-45.tar.gz",
-      "size_bytes": 1048576,
-      "created_at": "2024-01-15T12:45:00Z"
-    }
-  ]
-}
-```
-
-#### Restore Backup
-```http
-POST /backup/{id}/restore
-```
-
-**Response:**
-```json
-{
-  "success": true,
-  "message": "Backup restored successfully",
-  "restart_required": true
-}
-```
-
-## Error Responses
-
-All endpoints return consistent error responses:
+Structured handler errors use:
 
 ```json
 {
   "error": {
     "code": "VALIDATION_ERROR",
-    "message": "Invalid configuration",
-    "details": {
-      "field": "port",
-      "issue": "Port must be between 1 and 65535"
-    }
+    "message": "Invalid request",
+    "details": {}
   }
 }
 ```
 
-### Common Error Codes
-- `AUTHENTICATION_REQUIRED`: Missing or invalid authentication
-- `PERMISSION_DENIED`: Insufficient permissions
-- `VALIDATION_ERROR`: Invalid request data
-- `REQUEST_BODY_TOO_LARGE`: Request JSON exceeded the endpoint body-size limit
-- `UNSUPPORTED_MEDIA_TYPE`: Request body declared a non-JSON media type
-- `NOT_FOUND`: Resource not found
-- `CONFLICT`: Resource conflict
-- `INTERNAL_ERROR`: Server error
+Authentication and authorization middleware failures may be plain-text HTTP errors rather than the JSON handler envelope. Clients should always inspect the HTTP status and content type before decoding a response body.
 
-## Rate Limiting
+Common outcomes include 400 for malformed/invalid input, 401 for invalid Basic Auth or enrollment token credentials, 403 for failed mTLS or authorization, 404 for missing resources, 409 for conflicts or one-time token reuse, and 503 when management authentication is not configured or a dependency is unavailable. The exact status and error code are handler-specific.
 
-API endpoints are rate-limited:
-- **Read operations**: 1000 requests/minute
-- **Write operations**: 100 requests/minute
-- **Admin operations**: 50 requests/minute
+## Pagination, rate limiting, and versioning
 
-Rate limit headers:
-```
-X-RateLimit-Limit: 1000
-X-RateLimit-Remaining: 999
-X-RateLimit-Reset: 1642248000
-```
+Do not assume a common pagination contract. The configuration-audit endpoint has documented `limit`/`offset` behavior; other list handlers may return bounded collections or have endpoint-specific filters.
 
-## Pagination
+Management API rate limits are not a fixed universal constant in this specification. They depend on the deployed configuration and applicable policies.
 
-List endpoints support pagination:
+The current route prefix is `/api/v1`. A future API version is not implied by the existence of this prefix; only routes actually registered by a release are supported.
 
-```http
-GET /routes?page=1&limit=20&sort=created_at&order=desc
-```
+## Source of truth and extension guidance
 
-**Response:**
-```json
-{
-  "data": [...],
-  "pagination": {
-    "page": 1,
-    "limit": 20,
-    "total": 100,
-    "pages": 5,
-    "has_next": true,
-    "has_prev": false
-  }
-}
-```
+- Route inventory: `pkg/api/management_routing.go`.
+- Permission declarations and minimum roles: `pkg/api/management_route_policy.go`.
+- Authentication, RBAC, and enforcement: `pkg/api/management_security.go`.
+- Handler-specific payloads and validation: the handler implementation for each route.
 
-## Versioning
-
-API versioning is handled via URL path:
-- Current version: `/api/v1/`
-- Future versions: `/api/v2/`, `/api/v3/`, etc.
-
-## Security
-
-- All endpoints require authentication
-- HTTPS/TLS encryption recommended
-- CORS headers for web dashboard
-- Input validation and sanitization
-- Rate limiting to prevent abuse
+Every core route must have an explicit permission entry and pass startup route-policy validation. Extensions must register through `RegisterManagementRouteWithPermission`; do not register raw management routes. Update this document and the security contract whenever the route table or permission map changes.

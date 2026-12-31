@@ -1,346 +1,123 @@
 # Iket Management API Integration Guide
 
-This guide explains how to integrate and secure the management API of the Iket API Gateway, including the use of `iket` for secure remote administration via mTLS.
+This guide is for operators and developers integrating an external dashboard or automation client with Iket's Management API. For the complete current route inventory and minimum role requirements, see the [Management API reference](API_SPECIFICATION.md).
 
-## Overview
+## Management API boundary
 
-The Iket Management API provides REST endpoints and WebSocket connections for:
-- Gateway status monitoring
-- Plugin management (enable/disable/config)
-- Service and Route configuration
-- Real-time metrics and logs
-- Configuration reloading
+The management API is mounted below `/api/v1` on the configured management listener. Use HTTPS with both a trusted client certificate and HTTP Basic Auth. The management middleware checks the verified client certificate chain on the TLS connection received by Iket itself. A reverse proxy that terminates mTLS and forwards plain HTTP to Iket does not satisfy this requirement.
 
-All management operations are secured by default using **mTLS (Mutual TLS)** and **HTTP Basic Authentication**.
+The enrollment endpoint is different: `POST /api/v1/enroll` is registered on a separate enrollment listener and uses a one-time enrollment token plus a CSR. Do not assume that it shares the management listener's authentication flow.
 
----
+## Configure management authentication
 
-## 🔒 Security Configuration
-
-### 1. Enable mTLS in Gateway
-
-To secure the management endpoints, you must configure TLS and client certificate verification in your `config.yaml`:
+Example configuration:
 
 ```yaml
 security:
   tls:
     enabled: true
-    certFile: "/app/certs/server.crt"
-    keyFile: "/app/certs/server.key"
-    clientCAFile: "/app/certs/ca.crt"
-    clientAuthType: "RequireAndVerifyClientCert" # MANDATORY for secure admin
-
+    certFile: "/etc/iket/tls/server.crt"
+    keyFile: "/etc/iket/tls/server.key"
+    clientCAFile: "/etc/iket/tls/client-ca.crt"
+    clientAuthType: RequireAndVerifyClientCert
   enableBasicAuth: true
   basicAuthUsers:
-    admin: "your-secure-password"
+    observer: "${IKET_OBSERVER_PASSWORD}"
+    operator: "${IKET_OPERATOR_PASSWORD}"
+    administrator: "${IKET_ADMIN_PASSWORD}"
+  basicAuthRoles:
+    observer: viewer
+    operator: operator
+    administrator: admin
 ```
 
-### 2. Management Authentication Flow
+The supported roles are:
 
-1. **Transport Layer**: The client must provide a certificate signed by the `clientCAFile` configured on the server.
-2. **Application Layer**: The client must provide valid Basic Auth credentials (username/password) defined in `basicAuthUsers`.
+- `viewer`: gateway and proposal read permissions.
+- `operator`: viewer permissions plus operational gateway actions, proposal management, and notification replay/management.
+- `admin`: all management permissions, including gateway configuration, plugins, clients, certificates, enrollment, backups, revisions, audit, logs, and proposal approval.
 
----
+A configured role map is deny-by-default for missing or unknown assignments. If no role map exists, legacy authenticated-admin behavior remains for compatibility; explicitly configure roles instead.
 
-## 🛠️ Administrative Tool: `iket`
+See [Management RBAC](security/management-rbac.md) and [Management route permissions](security/management-route-permissions.md) for the full contract.
 
-The `iket` client is the recommended way to interact with the Management API. It handles the mTLS handshake and credential management automatically.
+## Connect with mTLS and Basic Auth
 
-### Installation
+Use a client that presents its certificate and key and validates the server certificate against the trusted CA.
+
 ```bash
-# Using the ultimate installer
-curl -fsSL https://raw.githubusercontent.com/bhangun/iket/main/scripts/install.sh | bash
+curl --fail --silent --show-error \
+  --cacert ./ca.crt \
+  --cert ./operator.crt \
+  --key ./operator.key \
+  --user "$IKET_MANAGEMENT_USER:$IKET_MANAGEMENT_PASSWORD" \
+  https://localhost:8443/api/v1/gateway/status
 ```
 
-### Configuration (`cli-config.yaml`)
-`iket` manages its settings in `~/.iket/cli-config.yaml`. The easiest way to configure it is via the guided setup:
-```bash
-iket setup
-```
+Use protected secret injection or a credential helper for production automation. Avoid literal passwords in shell history, process listings, source control, or logs.
 
-Alternatively, you can manage multiple **Contexts** manually:
-```bash
-# Add a remote production context
-iket context add prod \
-  --url https://api.yourdomain.com:8443 \
-  --ca ~/.iket/certs/ca.crt \
-  --cert ~/.iket/certs/client.crt \
-  --key ~/.iket/certs/client.key
-```
+### Configure an Iket CLI context
 
----
+The `iket` CLI can store remote connection contexts and use the selected client certificate material. Install and configure the CLI using the [installation guide](INSTALL.md) and [CLI command reference](CLI_COMMANDS.md). The CLI reference is authoritative for exact flags and subcommands.
 
-## API Endpoints
+## API coverage
 
-All Management API endpoints are prefixed with `/api/v1`.
+The Management API includes:
 
-### Gateway Management
+- Gateway status, edition, capabilities, extensions, configuration, reload, telemetry, limit/policy diagnostics, and shadow reports.
+- Plugin inventory, details, health, status, configuration, enable, and disable.
+- Service and route CRUD plus route enable/disable.
+- Logs, SSE log streaming, system/process metrics, and WebSocket channels.
+- Managed certificates and enrollment-token lifecycle.
+- Configuration audit verification, backups, revisions, restore, and proposal/canary workflows.
+- Client API-key lifecycle and notification-delivery replay.
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/v1/gateway/status` | Get gateway health, uptime, and request stats |
-| GET | `/api/v1/gateway/config` | Get current configuration (secrets redacted) |
-| PUT | `/api/v1/gateway/config` | Update gateway configuration |
-| POST | `/api/v1/gateway/reload` | Trigger a hot-reload of services and routes |
+The full method/path list and minimum role for every route are in the [API specification](API_SPECIFICATION.md). Do not infer that an endpoint accepts generic pagination, a universal request envelope, or a fixed rate limit; these behaviors are endpoint- and deployment-specific.
 
-Gateway config update requests use the strict JSON request guard before
-merge/replace validation: JSON media types only, duplicate-field rejection, one
-JSON document per request, and a 2 MiB body cap.
+## Browser integration
 
-### Service & Route Management
+Management CORS is disabled by default. If a browser application must call the API cross-origin, configure explicit trusted origins, methods, and headers. Do not use wildcard origins. WebSocket connections also follow the WebSocket origin policy.
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/v1/services` | List all services and their defined routes |
-| POST | `/api/v1/services` | Register a new service definition |
-| PUT | `/api/v1/services/{id}` | Update an existing service |
-| DELETE | `/api/v1/services/{id}` | Remove a service |
-| POST | `/api/v1/routes` | Create a route on an existing service |
-| PUT/PATCH | `/api/v1/routes/{id}` | Update a route |
-| DELETE | `/api/v1/routes/{id}` | Delete a route |
-| POST | `/api/v1/routes/{id}/enable` | Enable a specific route |
-| POST | `/api/v1/routes/{id}/disable` | Disable a specific route |
+A same-origin dashboard or a separately secured backend-for-frontend is generally preferable to exposing management credentials to browser code. Never embed a reusable Basic Auth password or private client key in frontend assets.
 
-Service create/update requests use the same strict JSON request guard as other
-management mutations: JSON media types only, duplicate-field rejection, unknown
-field rejection, one JSON document per request, and a 1 MiB body cap. Create
-requests accept a `{ "services": [...] }` bundle; update requests accept a
-single service object.
+## Real-time interfaces
 
-Route create/update requests use the same strict JSON request guard as other
-management mutations: JSON media types only, duplicate-field rejection, one JSON
-document per request, and a 256 KiB body cap. Create requests reject unknown
-top-level fields; update requests preserve legacy route-field compatibility but
-still reject duplicate fields before any configuration change is applied.
+- `GET /api/v1/logs/stream` is an SSE stream. It sends a `connected` event, optional recent-log backlog events, and subsequent `log` events. Supported filters include `level`, `service`, `route`, `request_id`, and `backlog`.
+- `GET /api/v1/ws/logs` upgrades to WebSocket and streams recent and live log entries; `level` is an optional filter.
+- `GET /api/v1/ws/status` and `GET /api/v1/ws/metrics` are registered WebSocket channels, but their current broadcast handlers contain fixed sample values. Do not use them as authoritative runtime telemetry until the implementation is connected to live measurements.
+- `GET /api/v1/metrics/system` currently reports process/runtime data (goroutines, CPU count, memory allocation values) and the admin storage directory. It is not a host monitoring endpoint for CPU utilization, disk capacity, or network throughput.
 
-### Plugin Management
+## Error handling
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/v1/plugins` | List all active and available plugins |
-| PUT | `/api/v1/plugins/{name}/config` | Update a plugin's global configuration |
-| POST | `/api/v1/plugins/{name}/enable` | Enable a plugin globally |
-| POST | `/api/v1/plugins/{name}/disable` | Disable a plugin globally |
+Check HTTP status and content type before decoding. Handler validation and resource errors generally use a structured JSON envelope:
 
-Plugin config update requests keep plugin-defined keys flexible, but still use
-the strict JSON request guard: JSON media types only, duplicate-field rejection,
-one JSON document per request, and a 1 MiB body cap. Guard failures happen
-before plugin runtime reloads or stored plugin configuration changes.
-
----
-
-## Programmatic Integration (Go)
-
-If you are building a custom management dashboard in Go, use the `pkg/api_client` SDK package. It shares the same mTLS behavior as the CLI and can also reuse an enrolled CLI context so your application inherits `instance_id` and `server_fingerprint` verification.
-
-```go
-package main
-
-import (
-    "context"
-    "fmt"
-
-    "github.com/bhangun/iket/pkg/api_client"
-)
-
-func main() {
-    // Reuse and verify the current iket CLI context from ~/.iket/cli-config.yaml.
-    // UseEnvOverrides honors IKET_SERVER_URL, IKET_CERT_FILE, IKET_KEY_FILE,
-    // IKET_CA_FILE, IKET_SKIP_VERIFY, IKET_INSTANCE_ID, and
-    // IKET_SERVER_FINGERPRINT just like the CLI.
-    // UseBasicAuthEnv applies IKET_ADMIN_USER[_CONTEXT] /
-    // IKET_ADMIN_PASSWORD[_CONTEXT] without storing credentials in config.
-    client, err := api_client.NewVerifiedFromCLIContextOptions(context.Background(), api_client.CLIContextClientOptions{
-        UseEnvOverrides: true,
-        UseBasicAuthEnv: true,
-    })
-    if err != nil {
-        panic(err)
-    }
-
-    status, err := client.GatewayStatus(context.Background())
-    if err != nil {
-        panic(err)
-    }
-    fmt.Printf("gateway=%s instance=%s\n", status.Status, status.InstanceID)
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "Invalid request",
+    "details": {}
+  }
 }
 ```
 
-The SDK can also manage the same local CLI context registry used by `iket context`:
+Authentication and authorization middleware failures may be plain-text HTTP errors. Common statuses include:
 
-```go
-contexts, err := api_client.ListCLIContexts()
-if err != nil {
-    panic(err)
-}
-for _, ctx := range contexts.Contexts {
-    fmt.Printf("name=%s active=%t url=%s\n", ctx.Name, ctx.Active, ctx.Context.ServerURL)
-}
+| Status | Meaning |
+|---:|---|
+| 400 | Invalid request |
+| 401 | Invalid Basic Auth credentials (or invalid enrollment token) |
+| 403 | Missing verified client certificate or insufficient permission |
+| 404 | Resource not found |
+| 409 | Conflict, including already-used enrollment token |
+| 503 | Management authentication is disabled/unconfigured or a dependency is unavailable |
 
-_, err = api_client.UseCLIContext("prod")
-if err != nil {
-    panic(err)
-}
+## Related documentation
 
-// Delete only removes the CLI config entry, matching `iket context delete`.
-// Certificate material on disk is left untouched.
-_, err = api_client.DeleteCLIContext("old-staging")
-```
-
-If your integration obtains Basic Auth credentials from another secret store, create the client with `NewVerifiedFromCLIContext` and attach credentials explicitly with `client.SetBasicAuth(user, password)`.
-
-To report auth readiness safely, use `api_client.BasicAuthEnvStatusLine(contextName)`. It prints only env var names and configuration state, never credential values.
-
-For applications that do not use CLI contexts, construct the client directly and pass the expected identity metadata:
-
-```go
-client, err := api_client.New(api_client.Options{
-    BaseURL:                   "https://iket-server:8443",
-    CAFile:                    "/path/to/ca.crt",
-    CertFile:                  "/path/to/client.crt",
-    KeyFile:                   "/path/to/client.key",
-    BasicAuthUsername:         "admin", // if security.enableBasicAuth is enabled
-    BasicAuthPassword:         "your-secure-password",
-    ExpectedInstanceID:        "iket-prod",
-    ExpectedServerFingerprint: "sha256:<ca-fingerprint>",
-})
-```
-
-The SDK also provides typed helpers for enrollment workflows so integrations do not need to hand-build the security-sensitive JSON contract:
-
-```go
-bundle, err := client.CreateEnrollmentToken(context.Background(), api_client.CreateEnrollmentTokenRequest{
-    Name:       "dashboard-admin",
-    TTLMinutes: 15,
-    ServerURL:  "https://iket-server:8443",
-    EnrollURL:  "https://iket-server:9443/api/v1/enroll",
-    ClientCN:   "dashboard-admin",
-})
-if err != nil {
-    panic(err)
-}
-fmt.Println(bundle.Token, bundle.InstanceID, bundle.ServerFingerprint)
-
-tokens, err := client.ListEnrollmentTokens(context.Background())
-if err != nil {
-    panic(err)
-}
-fmt.Println(tokens.ActiveCount, tokens.InstanceID, tokens.ServerFingerprint)
-
-_, err = client.RevokeEnrollmentToken(context.Background(), "token-id")
-```
-
-For a bootstrap client that should register a usable local Iket CLI context, use the one-shot helper. It reads the token bundle, verifies instance/fingerprint metadata and response `server_url` consistency, generates the client key and CSR, redeems the token, verifies that the returned client certificate matches the generated key/CSR and chains to the enrollment CA, persists material with strict modes, and saves the CLI context:
-
-```go
-installed, err := api_client.EnrollAndInstallCLIContextFromTokenBundleFile(context.Background(), api_client.EnrollAndInstallCLIContextFromTokenBundleFileRequest{
-    Path:      "enrollment-token.json",
-    Name:      "dashboard-admin",
-    Activate:  true,
-    Overwrite: false,
-})
-if err != nil {
-    panic(err)
-}
-fmt.Println(installed.ConfigPath, installed.Context.ServerURL)
-```
-
-If an integration receives only a raw enrollment token and a management server URL, SDK enrollment helpers infer the conventional redemption endpoint with `api_client.InferEnrollmentURL(serverURL)` when `EnrollURL` is not set; custom deployments can pass `EnrollURL` explicitly on the request or bundle. CLI context install helpers require `server_url` before redeeming the single-use token so local context registration cannot fail after token consumption, and redemption rejects responses that name a different management `server_url` than the bundle or explicit override. Complete enrollment helpers also reject malformed or multi-block PEM fields, expired, wrong-key, wrong-CA, invalid-CA-profile, invalid-CA-validity, CA-capable, missing-clientAuth-EKU, missing-digitalSignature, mismatched-subject, or mismatched-expiry client certificates before returning material to persist; the returned material subject and validity are derived from the verified certificate, not blindly from response metadata.
-
-For custom storage or non-CLI integrations, use the bundle's dedicated enrollment URL and persist the returned material yourself:
-
-```go
-enrolled, err := api_client.EnrollFromTokenBundleFile(context.Background(), api_client.EnrollFromTokenBundleFileRequest{
-    Path:       "enrollment-token.json",
-    CommonName: "dashboard-admin",
-})
-if err != nil {
-    panic(err)
-}
-fmt.Println(enrolled.Subject, enrolled.TrustMetadata.InstanceID, enrolled.TrustMetadata.ServerFingerprint)
-```
-
-Persist custom enrolled identities with the SDK helper so key material gets strict permissions and accidental overwrites stay opt-in:
-
-```go
-files, err := api_client.WriteEnrolledClientMaterial(api_client.WriteEnrolledClientMaterialRequest{
-    Material: enrolled,
-    Dir:      "/secure/iket/context",
-})
-if err != nil {
-    panic(err)
-}
-fmt.Println(files.CAFile, files.CertFile, files.KeyFile)
-```
-
-`WriteEnrolledClientMaterial` creates or tightens the material directory to `0700`, writes `client.key` as `0600`, writes certificates as `0644`, rejects symlink destinations, and refuses to replace existing files unless `Overwrite` is set. Store `enrolled.KeyPEM` securely with `enrolled.CertPEM`; it is the private key for the enrolled client identity.
-
-If an integration already has enrolled material and only needs to register a local Iket CLI context, use the install helper directly:
-
-```go
-installed, err := api_client.InstallEnrolledCLIContext(api_client.InstallEnrolledCLIContextRequest{
-    Name:     "dashboard-admin",
-    Material: enrolled,
-    Activate: true,
-})
-if err != nil {
-    panic(err)
-}
-fmt.Println(installed.ConfigPath, installed.Context.ServerURL)
-```
-
-`EnrollAndInstallCLIContextFromTokenBundleFile` and `InstallEnrolledCLIContext` store material under `~/.iket/certs/contexts/<name>` by default, save `instance_id` and `server_fingerprint` into `~/.iket/cli-config.yaml`, and require `Overwrite` before replacing an existing context or material files.
-
-Set `ServerURL` on `EnrollAndInstallCLIContextFromTokenBundleFileRequest` or `EnrollFromTokenBundleFileRequest` when the stored bundle should be saved or used with another gateway URL. Set `EnrollURL` when the token should be redeemed through a nonstandard enrollment endpoint.
-Enrollment token bundle files are bearer secrets; the SDK rejects malformed token syntax, symlinks, oversized files over 1 MiB, and group/world-readable files by default. Token values must use exactly `id.secret` with safe non-empty components up to 128 characters each. Use `chmod 600 enrollment-token.json`, or set `AllowInsecureFilePermissions` only for a deliberate file-mode exception. Symlinked and oversized token bundle files remain rejected even when that option is set.
-Enrollment endpoints and client mutation endpoints reject non-JSON media types, oversized request bodies, duplicate JSON fields, and unknown JSON fields so custom integrations fail fast on contract drift instead of silently ignoring ambiguous or misspelled fields. Duplicate-field responses include `details.issue=duplicate_json_field` and the offending `details.field`. Client add/update/rotate requests are capped at 64 KiB; rotate still accepts an empty body to generate a new one-time API key.
-Enrollment lifecycle events emit structured management webhook events when notification webhooks subscribe to `enrollment.token_created`, `enrollment.token_redeemed`, `enrollment.token_revoked`, `enrollment.token_redeem_failed`, or `*`. Payloads include token id, metadata, reason fields for failures, safe decode diagnostics such as `details.issue=duplicate_json_field` and `details.field`, and client IP, but never the bearer token secret.
-
-SDK calls return `*api_client.ManagementAPIError` for non-success HTTP responses, so integrations can inspect governed Iket error codes without parsing strings:
-
-```go
-if err != nil {
-    if apiErr, ok := api_client.ManagementAPIErrorFrom(err); ok {
-        fmt.Println(apiErr.StatusCode, apiErr.Code, apiErr.Message)
-    }
-    if api_client.IsManagementAPIErrorCode(err, api_client.CodeEnrollmentTokenLimitReached) {
-        // Prompt the operator to revoke old tokens or increase the configured limit.
-    }
-    if api_client.IsManagementAPIErrorCode(err, api_client.CodeRequestBodyTooLarge) {
-        // Reduce enrollment payload size before retrying.
-    }
-    if api_client.IsManagementAPIErrorCode(err, api_client.CodeUnsupportedMediaType) {
-        // Send enrollment requests as application/json.
-    }
-    if field, ok := api_client.ManagementAPIErrorDuplicateJSONField(err); ok {
-        fmt.Println("duplicate JSON field:", field)
-    }
-}
-```
-
----
-
-## WebSocket for Real-time Monitoring
-
-Iket provides WebSockets for real-time streaming of events and metrics.
-
-| Endpoint | Description |
-|----------|-------------|
-| `/api/v1/logs/stream` | Stream server logs in real-time |
-| `/api/v1/metrics/system` | Get live system resource usage (CPU/Mem) |
-
----
-
-## Troubleshooting
-
-### 1. "TLS handshake error: remote error: tls: bad certificate"
-- **Cause**: The client did not provide a certificate, or the certificate is not signed by the CA configured in `clientCAFile`.
-- **Solution**: Ensure your `cli-config.yaml` points to the correct `cert_file` and `key_file`.
-
-### 2. "401 Unauthorized"
-- **Cause**: mTLS succeeded, but the Basic Auth credentials provided in the header are invalid.
-- **Solution**: Check your `basicAuthUsers` in the server `config.yaml`. For the `iket` CLI, provide credentials through `IKET_ADMIN_USER` / `IKET_ADMIN_PASSWORD`, or context-specific env vars such as `IKET_ADMIN_USER_PROD` / `IKET_ADMIN_PASSWORD_PROD`.
-
-### 3. "Connection refused"
-- **Cause**: The server is not listening on the expected port or TLS is not enabled.
-- **Solution**: Verify the `port` and `security.tls.enabled` settings in `config.yaml`.
+- [Management API specification](API_SPECIFICATION.md)
+- [CLI command reference](CLI_COMMANDS.md)
+- [Production operations](README-PRODUCTION.md)
+- [Secure bootstrap](security/secure-bootstrap.md)
+- [Management RBAC](security/management-rbac.md)
+- [Management route permissions](security/management-route-permissions.md)
+- [Configuration reload governance](security/configuration-reload-governance.md)

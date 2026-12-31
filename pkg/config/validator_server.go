@@ -13,6 +13,10 @@ func (r *ServerConfigRule) Validate(cfg *Config) error {
 		return errors.NewValidationError("server.port", "port must be between 1 and 65535")
 	}
 
+	if cfg.Server.MaxInFlightRequests < 0 || cfg.Server.MaxInFlightRequests > 100000 {
+		return errors.NewValidationError("server.maxInFlightRequests", "must be zero (default) or between 1 and 100000")
+	}
+
 	if cfg.Server.ReadTimeout != "" {
 		if _, err := time.ParseDuration(cfg.Server.ReadTimeout); err != nil {
 			return errors.NewValidationError("server.readTimeout", "invalid duration format")

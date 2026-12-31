@@ -139,7 +139,7 @@ func (api *ManagementAPI) createService(w http.ResponseWriter, r *http.Request) 
 			api.writeJSON(w, response)
 			return
 		}
-		if err := api.applyManagedConfigChange(simCfg, "services_replace", label, note, changeRef, summary); err != nil {
+		if err := api.applyManagedConfigChangeForRequest(r, simCfg, "services_replace", label, note, changeRef, summary); err != nil {
 			api.writeManagedError(w, managedConfigError("Failed to replace services", err), http.StatusInternalServerError)
 			return
 		}
@@ -242,7 +242,7 @@ func (api *ManagementAPI) createService(w http.ResponseWriter, r *http.Request) 
 		api.writeJSON(w, response)
 		return
 	}
-	if err := api.applyManagedConfigChange(simCfg, "services_merge", label, note, changeRef, summary); err != nil {
+	if err := api.applyManagedConfigChangeForRequest(r, simCfg, "services_merge", label, note, changeRef, summary); err != nil {
 		api.writeManagedError(w, managedConfigError("Failed to update services", err), http.StatusInternalServerError)
 		return
 	}
@@ -331,7 +331,7 @@ func (api *ManagementAPI) updateService(w http.ResponseWriter, r *http.Request) 
 	}
 
 	label, note, changeRef := revisionMetadataFromRequest(r)
-	if err := api.applyManagedConfigChange(simCfg, "service_update", label, note, changeRef, serviceSummary); err != nil {
+	if err := api.applyManagedConfigChangeForRequest(r, simCfg, "service_update", label, note, changeRef, serviceSummary); err != nil {
 		api.writeManagedError(w, managedConfigError("Failed to update service", err), http.StatusInternalServerError)
 		return
 	}
@@ -376,7 +376,7 @@ func (api *ManagementAPI) deleteService(w http.ResponseWriter, r *http.Request) 
 		"deleted_service": name,
 	}
 	label, note, changeRef := revisionMetadataFromRequest(r)
-	if err := api.applyManagedConfigChange(simCfg, "service_delete", label, note, changeRef, deletedSummary); err != nil {
+	if err := api.applyManagedConfigChangeForRequest(r, simCfg, "service_delete", label, note, changeRef, deletedSummary); err != nil {
 		api.writeManagedError(w, managedConfigError("Failed to delete service", err), http.StatusInternalServerError)
 		return
 	}

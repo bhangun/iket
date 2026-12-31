@@ -108,7 +108,7 @@ func (api *ManagementAPI) updatePluginConfig(w http.ResponseWriter, r *http.Requ
 	}
 
 	label, note, changeRef := revisionMetadataFromRequest(r)
-	if err := api.applyPluginRuntimeConfigChange(plugin, "plugin_config_update", simCfg, config, previousPluginCfg, label, note, changeRef, summary); err != nil {
+	if err := api.applyPluginRuntimeConfigChangeForRequest(r, plugin, "plugin_config_update", simCfg, config, previousPluginCfg, label, note, changeRef, summary); err != nil {
 		if code := coreerrors.CodeOf(err); code != "" {
 			api.writeManagedError(w, managedError(code, err.Error(), err), coreerrors.HTTPStatusForCode(code))
 			return
@@ -222,7 +222,7 @@ func (api *ManagementAPI) setPluginEnabled(r *http.Request, name string, enabled
 	pluginCfg["enabled"] = enabled
 	simCfg.SetPluginConfig(name, pluginCfg)
 	label, note, changeRef := revisionMetadataFromRequest(r)
-	return api.applyPluginRuntimeConfigChange(p, "plugin_set_enabled", simCfg, pluginCfg, previousPluginCfg, label, note, changeRef, map[string]interface{}{
+	return api.applyPluginRuntimeConfigChangeForRequest(r, p, "plugin_set_enabled", simCfg, pluginCfg, previousPluginCfg, label, note, changeRef, map[string]interface{}{
 		"plugin":  name,
 		"enabled": enabled,
 	})

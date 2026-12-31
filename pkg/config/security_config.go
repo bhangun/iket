@@ -2,9 +2,13 @@ package config
 
 // SecurityConfig represents security configuration
 type SecurityConfig struct {
+	TrustedProxyCIDRs                                                                                                                  []string                                                                   `yaml:"trustedProxyCIDRs,omitempty" json:"trustedProxyCIDRs,omitempty"`
 	TLS                                                                                                                                TLSConfig                                                                  `yaml:"tls"`
 	EnableBasicAuth                                                                                                                    bool                                                                       `yaml:"enableBasicAuth"`
 	BasicAuthUsers                                                                                                                     map[string]string                                                          `yaml:"basicAuthUsers"`
+	BasicAuthRoles                                                                                                                     map[string]string                                                          `yaml:"basicAuthRoles,omitempty" json:"basicAuthRoles,omitempty"` // username: viewer|operator|admin
+	ManagementCORS                                                                                                                     *CORSConfig                                                                `yaml:"managementCORS,omitempty" json:"management_cors,omitempty"`
+	EnrollmentCORS                                                                                                                     *CORSConfig                                                                `yaml:"enrollmentCORS,omitempty" json:"enrollment_cors,omitempty"`
 	IPWhitelist                                                                                                                        []string                                                                   `yaml:"ipWhitelist"`
 	Headers                                                                                                                            map[string]string                                                          `yaml:"headers"`
 	Clients                                                                                                                            map[string]string                                                          `yaml:"clients"` // clientID: clientSecret
@@ -502,11 +506,38 @@ type LimitAlertRecipientProfile struct {
 
 // JWTConfig holds JWT auth settings
 type JWTConfig struct {
-	Enabled       bool     `yaml:"enabled"`
-	Secret        string   `yaml:"secret"`
-	SecretRef     string   `yaml:"secretRef,omitempty" json:"secretRef,omitempty"`
-	Algorithms    []string `yaml:"algorithms"`
-	PublicKeyFile string   `yaml:"publicKeyFile"`
-	PublicKeyRef  string   `yaml:"publicKeyRef,omitempty" json:"publicKeyRef,omitempty"`
-	Required      bool     `yaml:"required"`
+	Enabled            bool                     `yaml:"enabled"`
+	Secret             string                   `yaml:"secret"`
+	SecretRef          string                   `yaml:"secretRef,omitempty" json:"secretRef,omitempty"`
+	Algorithms         []string                 `yaml:"algorithms"`
+	PublicKeyFile      string                   `yaml:"publicKeyFile"`
+	PublicKeyRef       string                   `yaml:"publicKeyRef,omitempty" json:"publicKeyRef,omitempty"`
+	Required           bool                     `yaml:"required"`
+	NumouAccessTokens  bool                     `yaml:"numouAccessTokens,omitempty"`
+	Issuer             string                   `yaml:"issuer,omitempty"`
+	Audience           string                   `yaml:"audience,omitempty"`
+	JWKSURL            string                   `yaml:"jwksUrl,omitempty"`
+	JWKSCAFile         string                   `yaml:"jwksCAFile,omitempty"`
+	JWKSCacheTTL       string                   `yaml:"jwksCacheTTL,omitempty"`
+	JWKSStaleTTL       string                   `yaml:"jwksStaleTTL,omitempty"`
+	JWKSRefreshTimeout string                   `yaml:"jwksRefreshTimeout,omitempty"`
+	JWKSMaxKeys        int                      `yaml:"jwksMaxKeys,omitempty"`
+	Introspection      NumouIntrospectionConfig `yaml:"introspection,omitempty"`
+}
+
+// NumouIntrospectionConfig configures the authenticated online credential-state check.
+type NumouIntrospectionConfig struct {
+	Enabled          bool   `yaml:"enabled,omitempty"`
+	URL              string `yaml:"url,omitempty"`
+	TokenURL         string `yaml:"tokenUrl,omitempty"`
+	ClientID         string `yaml:"clientId,omitempty"`
+	ClientSecretFile string `yaml:"clientSecretFile,omitempty"`
+	WorkloadScope    string `yaml:"workloadScope,omitempty"`
+	CAFile           string `yaml:"caFile,omitempty"`
+	ClientCertFile   string `yaml:"clientCertFile,omitempty"`
+	ClientKeyFile    string `yaml:"clientKeyFile,omitempty"`
+	Timeout          string `yaml:"timeout,omitempty"`
+	PositiveCacheTTL string `yaml:"positiveCacheTTL,omitempty"`
+	NegativeCacheTTL string `yaml:"negativeCacheTTL,omitempty"`
+	CacheMaxEntries  int    `yaml:"cacheMaxEntries,omitempty"`
 }

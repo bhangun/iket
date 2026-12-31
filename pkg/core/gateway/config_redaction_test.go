@@ -9,6 +9,23 @@ import (
 func TestRedactedConfigMasksSecretsWithoutMutatingSource(t *testing.T) {
 	cfg := &config.Config{
 		Server: config.ServerConfig{Port: 8080},
+		Storage: config.StorageConfig{PostgresURL: "postgres://iket:db-secret@db.internal:5432/iket"},
+		Plugins: map[string]map[string]interface{}{
+			"database": {
+				"password": "plugin-db-secret",
+				"apiKey": "plugin-api-secret",
+				"db_password": "prefixed-db-secret",
+				"oauth_client_secret": "oauth-secret",
+				"private_key_pem": "private-key-secret",
+				"access_key": "access-key-secret",
+				"options": map[string]interface{}{
+					"access_token": "plugin-access-secret",
+					"token_endpoint": "https://auth.internal/token",
+					"pool_size": 8,
+				},
+				"endpoint": "https://db.internal",
+			},
+		},
 		Security: config.SecurityConfig{
 			EnableBasicAuth: true,
 			BasicAuthUsers:  map[string]string{"admin": "admin-secret"},
@@ -93,6 +110,23 @@ func TestRedactedConfigMasksSecretsWithoutMutatingSource(t *testing.T) {
 		t.Fatalf("expected graphql approval signature key secret to be redacted, got %q", got)
 	}
 
+	if redacted.Storage.PostgresURL != redactedConfigSecret {
+		t.Fatalf("expected PostgreSQL URL to be redacted, got %q", redacted.Storage.PostgresURL)
+	}
+	plugin := redacted.Plugins["database"]
+	for _, key := range []string{"password", "apiKey", "db_password", "oauth_client_secret", "private_key_pem", "access_key"} {
+		if plugin[key] != redactedConfigSecret {
+			t.Errorf("plugin credential %q was not redacted: %#v", key, plugin[key])
+		}
+	}
+	options, ok := plugin["options"].(map[string]interface{})
+	if !ok || options["access_token"] != redactedConfigSecret || options["pool_size"] != float64(8) || options["token_endpoint"] != "https://auth.internal/token" {
+		t.Fatalf("nested plugin config was not safely redacted: %#v", plugin["options"])
+	}
+	if plugin["endpoint"] != "https://db.internal" {
+		t.Fatalf("non-secret plugin configuration was unexpectedly changed: %#v", plugin["endpoint"])
+	}
+
 	if cfg.Security.Jwt.Secret != "jwt-secret" {
 		t.Fatalf("source JWT secret was mutated: %q", cfg.Security.Jwt.Secret)
 	}
@@ -114,5 +148,11 @@ func TestRedactedConfigMasksSecretsWithoutMutatingSource(t *testing.T) {
 	}
 	if sourceRoute.AgentApprovalSignatureKeys["approval-v2"].Secret != "key-secret" {
 		t.Fatalf("source approval signature key secret was mutated: %q", sourceRoute.AgentApprovalSignatureKeys["approval-v2"].Secret)
+	}
+	if cfg.Storage.PostgresURL != "postgres://iket:db-secret@db.internal:5432/iket" {
+		t.Fatalf("source PostgreSQL URL was mutated: %q", cfg.Storage.PostgresURL)
+	}
+	if cfg.Plugins["database"]["password"] != "plugin-db-secret" {
+		t.Fatalf("source plugin credentials were mutated: %#v", cfg.Plugins["database"])
 	}
 }

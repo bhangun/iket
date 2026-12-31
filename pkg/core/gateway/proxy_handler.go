@@ -382,10 +382,13 @@ func (g *Gateway) proxyHandler(route config.RouterConfig) http.HandlerFunc {
 		}
 		requestStart := time.Now()
 		proxy.ModifyResponse = func(resp *http.Response) error {
+			latency := time.Since(requestStart)
 			if shouldRecordBackendFailureStatus(resp.StatusCode) {
 				g.recordBackendFailureWithStatus(route, selectedBackend, destination, resp.StatusCode, fmt.Errorf("upstream responded with status %d", resp.StatusCode), time.Now().UTC())
+				g.recordBackendObservation(route, "failure", "upstream_status", resp.StatusCode, latency)
 			} else {
-				g.recordBackendSuccessWithStatus(route, selectedBackend, destination, resp.StatusCode, time.Since(requestStart), time.Now().UTC())
+				g.recordBackendSuccessWithStatus(route, selectedBackend, destination, resp.StatusCode, latency, time.Now().UTC())
+				g.recordBackendObservation(route, "success", "", resp.StatusCode, latency)
 			}
 			upstreamHeaders := resp.Header.Clone()
 			applyDownstreamHeaders(resp.Header, route, resp.Request, resp.StatusCode, upstreamHeaders)
@@ -438,6 +441,7 @@ func (g *Gateway) proxyHandler(route config.RouterConfig) http.HandlerFunc {
 		}
 		proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 			g.recordBackendFailure(route, selectedBackend, destination, err)
+			g.recordBackendObservation(route, "failure", "transport_error", http.StatusBadGateway, time.Since(requestStart))
 			g.logger.Error("Proxy error", err, logging.String("destination", destination), logging.String("path", r.URL.Path))
 			w.Header().Set("Content-Type", "application/json")
 			setAgentActionIDHeader(w.Header(), r)

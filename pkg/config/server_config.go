@@ -3,6 +3,7 @@ package config
 // ServerConfig represents server configuration
 type ServerConfig struct {
 	Port          int       `yaml:"port"`
+	MaxInFlightRequests int `yaml:"maxInFlightRequests,omitempty"`
 	ReadTimeout   string    `yaml:"readTimeout"`
 	WriteTimeout  string    `yaml:"writeTimeout"`
 	IdleTimeout   string    `yaml:"idleTimeout"`

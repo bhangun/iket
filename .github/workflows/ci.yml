@@ -15,13 +15,19 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@v5
       with:
-        go-version: '1.25.0'
+        go-version: '1.26.0'
+    - name: Validate installer shell syntax
+      run: bash -n scripts/install.sh
+    - name: Test installer preflight validation
+      run: bash tests/installer_preflight_test.sh
     - name: Test OpenAPI tooling
       run: go test ./plugins/openapi ./cmd/iket-cli
     - name: Build server
       run: CGO_ENABLED=0 go build -o iket-server ./cmd/iket
     - name: Build client
       run: CGO_ENABLED=0 go build -o iket ./cmd/iket-cli
+    - name: Test all packages
+      run: CGO_ENABLED=0 go test ./...
     - name: Checkout website contract
       uses: actions/checkout@v4
       with:
@@ -39,5 +45,3 @@ jobs:
         name: openapi-contract-reports
         path: reports/openapi
         if-no-files-found: ignore
-    #- name: Test
-    #  run: go test ./...

@@ -2,12 +2,13 @@ package api
 
 import (
 	"fmt"
-	"github.com/bhangun/iket/pkg/config"
-	coreerrors "github.com/bhangun/iket/pkg/core/errors"
-	"github.com/bhangun/iket/pkg/logging"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/bhangun/iket/pkg/config"
+	coreerrors "github.com/bhangun/iket/pkg/core/errors"
+	"github.com/bhangun/iket/pkg/logging"
 )
 
 func (api *ManagementAPI) enforceProposalSchedule(action string, notBefore time.Time) error {
@@ -71,7 +72,7 @@ func (api *ManagementAPI) enforceProposalFreshness(record *configProposalRecord,
 		requiredApprovers := requiredProposalApprovers(cfg, record)
 		if approvalCount < requiredApprovers {
 			record.Status = "pending"
-			if err := api.saveConfigProposalRecord(record); err != nil {
+			if err := saveConfigProposalRecord(record); err != nil {
 				api.logger.Warn("Proposal freshness recalculated but failed to persist pending state", logging.Error(err))
 			}
 			return coreerrors.New(coreerrors.CodeProposalStateConflict, fmt.Sprintf("Proposal requires %d fresh approval(s) before apply; current fresh approvals: %d", requiredApprovers, approvalCount))
@@ -92,7 +93,7 @@ func (api *ManagementAPI) enforceProposalExpiration(record *configProposalRecord
 		record.Status = "expired"
 		record.ExpiredAt = now
 		record.ExpirationReason = fmt.Sprintf("proposal exceeded max age of %s", maxAge)
-		if err := api.saveConfigProposalRecord(record); err != nil {
+		if err := saveConfigProposalRecord(record); err != nil {
 			api.logger.Warn("Proposal expired but failed to persist expiration state", logging.Error(err))
 		}
 		return coreerrors.New(coreerrors.CodeProposalStateConflict, fmt.Sprintf("Proposal expired because it exceeded max age of %s", maxAge))
@@ -333,28 +334,91 @@ func (api *ManagementAPI) enforceMutationPolicy(action, label, note, changeRef s
 }
 
 func (api *ManagementAPI) applyManagedConfigChange(cfg *config.Config, action, label, note, changeRef string, summary map[string]interface{}) error {
+	return api.applyManagedConfigChangeAsActor(unknownManagementActor, cfg, action, label, note, changeRef, summary)
+}
+
+func (api *ManagementAPI) applyManagedConfigChangeForRequest(r *http.Request, cfg *config.Config, action, label, note, changeRef string, summary map[string]interface{}) error {
+	return api.applyManagedConfigChangeAsActor(managementActorFromRequest(r), cfg, action, label, note, changeRef, summary)
+}
+
+func (api *ManagementAPI) applyManagedConfigChangeAsActor(actor string, cfg *config.Config, action, label, note, changeRef string, summary map[string]interface{}) error {
 	if err := api.enforceMutationPolicy(action, label, note, changeRef); err != nil {
 		return err
 	}
-	return api.applyManagedConfigChangeAfterPolicy(cfg, action, label, note, changeRef, summary)
+	return api.applyManagedConfigChangeAfterPolicyAsActor(actor, cfg, action, label, note, changeRef, summary)
 }
 
 func (api *ManagementAPI) applyManagedConfigChangeAfterPolicy(cfg *config.Config, action, label, note, changeRef string, summary map[string]interface{}) error {
-	if err := api.gateway.UpdateConfig(cfg); err != nil {
-		return err
+	return api.applyManagedConfigChangeAfterPolicyAsActor(unknownManagementActor, cfg, action, label, note, changeRef, summary)
+}
+
+func (api *ManagementAPI) applyManagedConfigChangeAfterPolicyAsActor(actor string, cfg *config.Config, action, label, note, changeRef string, summary map[string]interface{}) error {
+	if cfg == nil {
+		return fmt.Errorf("configuration candidate is nil")
 	}
-	revisionID, err := api.saveConfigRevision(action, label, note, changeRef, summary, cfg)
+	current := api.gateway.GetConfig()
+	beforeHash, err := configETag(current)
 	if err != nil {
-		api.logger.Warn("Configuration updated but failed to record revision",
-			logging.String("action", action),
-			logging.Error(err),
-		)
-		return nil
+		return fmt.Errorf("fingerprint active configuration: %w", err)
 	}
-	api.logger.Info("Configuration revision recorded",
-		logging.String("action", action),
-		logging.String("revision_id", revisionID),
-	)
+	afterHash, err := configETag(cfg)
+	if err != nil {
+		return fmt.Errorf("fingerprint candidate configuration: %w", err)
+	}
+
+	// Persist the candidate snapshot and the pending audit event before changing
+	// live traffic. If either durable write fails, activation is not attempted.
+	revisionID, err := saveConfigRevision(action, label, note, changeRef, map[string]interface{}{
+		"lifecycle": "pending",
+		"summary":   summary,
+	}, cfg)
+	if err != nil {
+		return fmt.Errorf("persist candidate revision before activation: %w", err)
+	}
+	event := configActivationAuditEvent{
+		RevisionID: revisionID,
+		Action: action,
+		Actor: strings.TrimSpace(actor),
+		Status: "pending",
+		BeforeHash: beforeHash,
+		AfterHash: afterHash,
+		Label: strings.TrimSpace(label),
+		ChangeRef: strings.TrimSpace(changeRef),
+		OccurredAt: time.Now().UTC(),
+	}
+	if err := appendConfigActivationAudit(event); err != nil {
+		return fmt.Errorf("persist pending configuration audit event: %w", err)
+	}
+
+	if err := api.gateway.UpdateConfig(cfg); err != nil {
+		event.Status = "failed"
+		event.Error = "configuration activation failed"
+		event.OccurredAt = time.Now().UTC()
+		if auditErr := appendConfigActivationAudit(event); auditErr != nil {
+			return fmt.Errorf("activate configuration: %v; persist failure audit: %w", err, auditErr)
+		}
+		return fmt.Errorf("activate configuration: %w", err)
+	}
+
+	event.Status = "active"
+	event.OccurredAt = time.Now().UTC()
+	if err := appendConfigActivationAudit(event); err != nil {
+		if api.logger != nil {
+			api.logger.Error("Configuration activated but final audit event could not be persisted", err,
+				logging.String("action", action),
+				logging.String("revision_id", revisionID),
+			)
+		}
+		return fmt.Errorf("configuration activated but final audit event could not be persisted: %w", err)
+	}
+	if api.logger != nil {
+		api.logger.Info("Configuration activated",
+			logging.String("action", action),
+			logging.String("revision_id", revisionID),
+			logging.String("before_hash", beforeHash),
+			logging.String("after_hash", afterHash),
+		)
+	}
 	return nil
 }
 

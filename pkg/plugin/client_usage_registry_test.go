@@ -3,10 +3,14 @@ package plugin
 import (
 	"context"
 	"testing"
+	"time"
+
+	"github.com/bhangun/iket/pkg/core/engine"
+	"github.com/bhangun/iket/pkg/logging"
 )
 
 func TestRegistryWiresClientUsageObservers(t *testing.T) {
-	registry := NewRegistry()
+	registry := NewRegistry(logging.NewLoggerFromEnv())
 	registrar := &recordingClientUsageRegistrar{name: "apikey"}
 	observer := &recordingClientUsageObserver{name: "billing"}
 
@@ -25,7 +29,7 @@ func TestRegistryWiresClientUsageObservers(t *testing.T) {
 }
 
 func TestRegistryDoesNotWireClientUsageObserverToItself(t *testing.T) {
-	registry := NewRegistry()
+	registry := NewRegistry(logging.NewLoggerFromEnv())
 	combined := &recordingClientUsageRegistrar{name: "billing"}
 
 	if err := registry.Register(combined); err != nil {
@@ -40,7 +44,7 @@ func TestRegistryDoesNotWireClientUsageObserverToItself(t *testing.T) {
 }
 
 func TestRegistryWiresClientUsageObserversOnce(t *testing.T) {
-	registry := NewRegistry()
+	registry := NewRegistry(logging.NewLoggerFromEnv())
 	registrar := &recordingClientUsageRegistrar{name: "apikey"}
 	observer := &recordingClientUsageObserver{name: "billing"}
 
@@ -61,7 +65,7 @@ func TestRegistryWiresClientUsageObserversOnce(t *testing.T) {
 }
 
 func TestRegistryWiresNewClientUsageObserverAfterPreviousWire(t *testing.T) {
-	registry := NewRegistry()
+	registry := NewRegistry(logging.NewLoggerFromEnv())
 	registrar := &recordingClientUsageRegistrar{name: "apikey"}
 	billing := &recordingClientUsageObserver{name: "billing"}
 	audit := &recordingClientUsageObserver{name: "audit"}
@@ -112,6 +116,12 @@ func (p *recordingClientUsageRegistrar) RegisterClientUsageObserver(observer Cli
 
 func (p *recordingClientUsageRegistrar) ObserveClientUsage(context.Context, ClientUsageEvent) {}
 
+func (p *recordingClientUsageRegistrar) Phase() engine.Phase { return engine.PhaseAuth }
+func (p *recordingClientUsageRegistrar) Priority() int { return 0 }
+func (p *recordingClientUsageRegistrar) Execute(*engine.ExecutionContext) error { return nil }
+func (p *recordingClientUsageRegistrar) OnFailure() engine.FailureMode { return engine.FailureModeDeny }
+func (p *recordingClientUsageRegistrar) Timeout() time.Duration { return 0 }
+
 type recordingClientUsageObserver struct {
 	name string
 }
@@ -125,3 +135,10 @@ func (p *recordingClientUsageObserver) Initialize(map[string]interface{}) error 
 }
 
 func (p *recordingClientUsageObserver) ObserveClientUsage(context.Context, ClientUsageEvent) {}
+
+func (p *recordingClientUsageObserver) Phase() engine.Phase { return engine.PhaseLog }
+func (p *recordingClientUsageObserver) Priority() int { return 0 }
+func (p *recordingClientUsageObserver) Execute(*engine.ExecutionContext) error { return nil }
+func (p *recordingClientUsageObserver) OnFailure() engine.FailureMode { return engine.FailureModeFailOpen }
+func (p *recordingClientUsageObserver) Timeout() time.Duration { return 0 }
+
