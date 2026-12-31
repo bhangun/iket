@@ -44,8 +44,8 @@ OS=""
 ARCH=""
 ORIGINAL_USER="${SUDO_USER:-$(whoami)}"
 ORIGINAL_HOME=$(eval echo "~$ORIGINAL_USER")
-REPO_URL="https://github.com/bhangun/iket.git"
-RELEASE_BASE_URL="https://github.com/bhangun/iket/releases/latest/download"
+REPO_URL="https://github.com/andalus-ai/iket.git"
+RELEASE_BASE_URL="https://github.com/andalus-ai/iket/releases/latest/download"
 INSTALL_DIR="/usr/local/bin"
 CONFIG_DIR="$ORIGINAL_HOME/.iket"
 HAS_SYSTEMD=false
@@ -293,6 +293,20 @@ build_and_install() {
 
 # 5. Security & Configuration
 setup_security() {
+    umask 077
+    local yaml_admin_password=""
+    if [ "$CLI_ONLY" != true ]; then
+        if [ -z "${IKET_ADMIN_PASSWORD:-}" ]; then
+            print_error "IKET_ADMIN_PASSWORD is required for a full installation. Export a unique password of at least 16 characters before running the installer."
+            exit 1
+        fi
+        if [ "${#IKET_ADMIN_PASSWORD}" -lt 16 ] || [[ "$IKET_ADMIN_PASSWORD" =~ [[:cntrl:]] ]]; then
+            print_error "IKET_ADMIN_PASSWORD must contain at least 16 characters and no control characters."
+            exit 1
+        fi
+        yaml_admin_password=${IKET_ADMIN_PASSWORD//\\/\\\\}
+        yaml_admin_password=${yaml_admin_password//\"/\\\"}
+    fi
     if [ "$CLI_ONLY" = true ]; then
         print_step "Configuring CLI Security"
     else
@@ -334,7 +348,7 @@ security:
     autoGenerate: true
   enableBasicAuth: true
   basicAuthUsers:
-    admin: admin123
+    admin: "${yaml_admin_password}"
 storage:
   mode: postgres
   postgres_url: "postgres://iket:iket@127.0.0.1:55432/iket?sslmode=disable"
@@ -356,6 +370,12 @@ EOF
         print_success "CLI configuration created."
     fi
     
+    if [ "$CLI_ONLY" != true ] && [ -f "$CONFIG_DIR/config.yaml" ]; then
+        chmod 600 "$CONFIG_DIR/config.yaml"
+    fi
+    if [ -f "$CONFIG_DIR/cli-config.yaml" ]; then
+        chmod 600 "$CONFIG_DIR/cli-config.yaml"
+    fi
     chown -R "$ORIGINAL_USER" "$CONFIG_DIR"
 }
 
