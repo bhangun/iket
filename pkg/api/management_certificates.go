@@ -295,15 +295,20 @@ func (api *ManagementAPI) logEnrollmentRedemptionRejected(tokenID, reason string
 	if api.logger == nil {
 		return
 	}
-	fields := []logging.Field{
+	if tokenID == "" {
+		api.logger.Info("Enrollment token redemption rejected",
+			logging.String("event", "enrollment_token_redemption_rejected"),
+			logging.String("reason", reason),
+			logging.String("client_ip", gateway.GetClientIP(r)),
+		)
+		return
+	}
+	api.logger.Info("Enrollment token redemption rejected",
 		logging.String("event", "enrollment_token_redemption_rejected"),
+		logging.String("token_id", tokenID),
 		logging.String("reason", reason),
 		logging.String("client_ip", gateway.GetClientIP(r)),
-	}
-	if tokenID != "" {
-		fields = append(fields, logging.String("token_id", tokenID))
-	}
-	api.logger.Info("Enrollment token redemption rejected", fields...)
+	)
 }
 
 func (api *ManagementAPI) listEnrollmentTokens(w http.ResponseWriter, r *http.Request) {
