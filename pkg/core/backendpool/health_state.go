@@ -29,35 +29,67 @@ type HealthPolicy struct {
 
 // HealthState is the externally observable circuit state for one backend.
 type HealthState struct {
-	BackendID           string
-	Circuit             string
-	ConsecutiveFailures int
+	BackendID            string
+	Circuit              string
+	ConsecutiveFailures  int
 	ConsecutiveSuccesses int
-	HalfOpenInFlight    int
-	OpenUntil           time.Time
+	HalfOpenInFlight     int
+	OpenUntil            time.Time
 }
 
 // HealthRegistry owns independent circuit state keyed only by stable backend ID.
 // It performs no network probes and has no dependency on gateway/config packages.
+// Reconciliation is optional until a runtime publishes its first complete set.
 type HealthRegistry struct {
-	mu     sync.Mutex
-	clock  Clock
-	states map[string]healthEntry
+	mu             sync.Mutex
+	clock          Clock
+	states         map[string]healthEntry
+	desired        map[string]string
+	managed        bool
+	nextGeneration uint64
 }
 
 type healthEntry struct {
-	failures int
-	successes int
-	inFlight int
-	openUntil time.Time
+	failures   int
+	successes  int
+	inFlight   int
+	openUntil  time.Time
 	generation uint64
+	endpoint   string
 }
 
 func NewHealthRegistry(clock Clock) *HealthRegistry {
 	if clock == nil {
 		clock = wallClock{}
 	}
-	return &HealthRegistry{clock: clock, states: make(map[string]healthEntry)}
+	return &HealthRegistry{
+		clock:   clock,
+		states:  make(map[string]healthEntry),
+		desired: make(map[string]string),
+	}
+}
+
+func (r *HealthRegistry) nextGenerationLocked() uint64 {
+	r.nextGeneration++
+	return r.nextGeneration
+}
+
+func (r *HealthRegistry) ensureEntryLocked(id, endpoint string) healthEntry {
+	entry, exists := r.states[id]
+	if !exists {
+		entry = healthEntry{generation: r.nextGenerationLocked(), endpoint: endpoint}
+	} else if entry.generation == 0 {
+		entry.generation = r.nextGenerationLocked()
+	}
+	if exists && endpoint != "" && entry.endpoint == "" {
+		// Bind the endpoint while preserving the stable-ID circuit state.
+		// Advance the generation to fence permits issued before that binding.
+		entry.generation = r.nextGenerationLocked()
+		entry.endpoint = endpoint
+		entry.inFlight = 0
+	}
+	r.states[id] = entry
+	return entry
 }
 
 // Deprecated: use AcquirePermit so each request outcome is tied to its admission.
@@ -71,8 +103,10 @@ func (r *HealthRegistry) Acquire(backendID string, policy HealthPolicy) (bool, H
 	now := r.clock.Now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-
-	entry := r.states[id]
+	if r.managed {
+		return false, HealthState{}, ErrBackendDefinitionRequired
+	}
+	entry := r.ensureEntryLocked(id, "")
 	circuit := circuitFor(entry, now)
 	if circuit == "open" {
 		return false, snapshotHealth(id, entry, now), nil
@@ -98,8 +132,10 @@ func (r *HealthRegistry) RecordFailure(backendID string, policy HealthPolicy) (H
 	now := r.clock.Now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-
-	entry := r.states[id]
+	if r.managed {
+		return HealthState{}, ErrBackendDefinitionRequired
+	}
+	entry := r.ensureEntryLocked(id, "")
 	if circuitFor(entry, now) == "open" {
 		return snapshotHealth(id, entry, now), nil
 	}
@@ -111,7 +147,7 @@ func (r *HealthRegistry) RecordFailure(backendID string, policy HealthPolicy) (H
 	entry.successes = 0
 	if wasHalfOpen || entry.failures >= normalized.FailureThreshold {
 		entry.openUntil = now.Add(normalized.Cooldown)
-		entry.generation++
+		entry.generation = r.nextGenerationLocked()
 		entry.inFlight = 0
 	}
 	r.states[id] = entry
@@ -129,8 +165,10 @@ func (r *HealthRegistry) RecordSuccess(backendID string, policy HealthPolicy) (H
 	now := r.clock.Now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-
-	entry := r.states[id]
+	if r.managed {
+		return HealthState{}, ErrBackendDefinitionRequired
+	}
+	entry := r.ensureEntryLocked(id, "")
 	if circuitFor(entry, now) == "open" {
 		return snapshotHealth(id, entry, now), nil
 	}
@@ -142,8 +180,8 @@ func (r *HealthRegistry) RecordSuccess(backendID string, policy HealthPolicy) (H
 	if wasHalfOpen {
 		entry.successes++
 		if entry.successes >= normalized.RecoverySuccessThreshold {
-			generation := entry.generation
-			entry = healthEntry{generation: generation}
+			generation, endpoint := entry.generation, entry.endpoint
+			entry = healthEntry{generation: generation, endpoint: endpoint}
 		}
 	} else {
 		entry.successes = 0
@@ -174,26 +212,38 @@ func normalizeHealthInput(backendID string, policy HealthPolicy) (string, Health
 		policy.HalfOpenMaxRequests < 0 || policy.RecoverySuccessThreshold < 0 {
 		return "", HealthPolicy{}, ErrInvalidHealthPolicy
 	}
-	if policy.FailureThreshold == 0 { policy.FailureThreshold = 1 }
-	if policy.Cooldown == 0 { policy.Cooldown = 30 * time.Second }
-	if policy.HalfOpenMaxRequests == 0 { policy.HalfOpenMaxRequests = 1 }
-	if policy.RecoverySuccessThreshold == 0 { policy.RecoverySuccessThreshold = 1 }
+	if policy.FailureThreshold == 0 {
+		policy.FailureThreshold = 1
+	}
+	if policy.Cooldown == 0 {
+		policy.Cooldown = 30 * time.Second
+	}
+	if policy.HalfOpenMaxRequests == 0 {
+		policy.HalfOpenMaxRequests = 1
+	}
+	if policy.RecoverySuccessThreshold == 0 {
+		policy.RecoverySuccessThreshold = 1
+	}
 	return id, policy, nil
 }
 
 func circuitFor(entry healthEntry, now time.Time) string {
-	if entry.openUntil.IsZero() { return "closed" }
-	if now.Before(entry.openUntil) { return "open" }
+	if entry.openUntil.IsZero() {
+		return "closed"
+	}
+	if now.Before(entry.openUntil) {
+		return "open"
+	}
 	return "half_open"
 }
 
 func snapshotHealth(id string, entry healthEntry, now time.Time) HealthState {
 	return HealthState{
-		BackendID: id,
-		Circuit: circuitFor(entry, now),
-		ConsecutiveFailures: entry.failures,
+		BackendID:            id,
+		Circuit:              circuitFor(entry, now),
+		ConsecutiveFailures:  entry.failures,
 		ConsecutiveSuccesses: entry.successes,
-		HalfOpenInFlight: entry.inFlight,
-		OpenUntil: entry.openUntil,
+		HalfOpenInFlight:     entry.inFlight,
+		OpenUntil:            entry.openUntil,
 	}
 }

@@ -21,11 +21,15 @@ Iket is an independent gateway. Integrations with Andalus, Wayang, and other pla
 
 ## Quick start
 
-Install the released binaries using the installer:
+Install the released binaries using the installer (Linux/macOS):
 
 ```bash
+export IKET_ADMIN_PASSWORD="$(openssl rand -base64 32)"
 curl -fsSL https://raw.githubusercontent.com/andalus-ai/iket/main/scripts/install.sh | bash
+unset IKET_ADMIN_PASSWORD
 ```
+
+A full installation requires a unique bootstrap password of at least 16 characters. The installer refuses missing or weak values, keeps generated configuration files private, and verifies downloaded release binaries against `SHA256SUMS`. For CLI-only installs, use `--cli-only`; this mode does not create a gateway administrator account. Windows users should download the matching CLI and server `.exe` assets from [GitHub Releases](https://github.com/andalus-ai/iket/releases). See the [installation guide](docs/INSTALL.md) for platform and manual installation details.
 
 For a local host installation, start the server and follow the CLI setup flow:
 

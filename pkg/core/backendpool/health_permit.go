@@ -1,6 +1,8 @@
 package backendpool
 
 import (
+	"fmt"
+	"strings"
 	"sync"
 )
 
@@ -19,16 +21,57 @@ type HealthPermit struct {
 
 // AcquirePermit admits a request and returns an outcome token. A nil permit
 // means the circuit is open or its half-open concurrency limit is exhausted.
+// This ID-only form is rejected after managed reconciliation; use
+// AcquirePermitForBackend for compiled route requests.
 func (r *HealthRegistry) AcquirePermit(backendID string, policy HealthPolicy) (*HealthPermit, HealthState, error) {
+	return r.acquirePermit(backendID, "", policy, false)
+}
+
+// AcquirePermitForBackend admits only the exact backend definition supplied by
+// the compiled route. It prevents stale route snapshots from using a retired
+// or endpoint-rotated backend after configuration reconciliation.
+func (r *HealthRegistry) AcquirePermitForBackend(backend Backend, policy HealthPolicy) (*HealthPermit, HealthState, error) {
+	return r.acquirePermit(backend.ID, backend.Endpoint, policy, true)
+}
+
+func (r *HealthRegistry) acquirePermit(backendID, endpoint string, policy HealthPolicy, requireEndpoint bool) (*HealthPermit, HealthState, error) {
 	id, normalized, err := normalizeHealthInput(backendID, policy)
 	if err != nil {
 		return nil, HealthState{}, err
+	}
+	endpoint = strings.TrimSpace(endpoint)
+	if requireEndpoint {
+		normalizedID, normalizedEndpoint, err := normalizeBackendDefinition(Backend{ID: id, Endpoint: endpoint})
+		if err != nil {
+			return nil, HealthState{}, err
+		}
+		id = normalizedID
+		endpoint = normalizedEndpoint
 	}
 	now := r.clock.Now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	entry := r.states[id]
+	if r.managed {
+		if !requireEndpoint {
+			return nil, HealthState{}, ErrBackendDefinitionRequired
+		}
+		desiredEndpoint, exists := r.desired[id]
+		if !exists {
+			return nil, HealthState{}, fmt.Errorf("%w: %s", ErrBackendNotRegistered, id)
+		}
+		if desiredEndpoint != endpoint {
+			return nil, HealthState{}, fmt.Errorf("%w: %s", ErrBackendDefinitionMismatch, id)
+		}
+	}
+	entry := r.ensureEntryLocked(id, endpoint)
+	if requireEndpoint && entry.endpoint != "" && entry.endpoint != endpoint {
+		if r.managed {
+			return nil, HealthState{}, fmt.Errorf("%w: %s", ErrBackendDefinitionMismatch, id)
+		}
+		entry = healthEntry{generation: r.nextGenerationLocked(), endpoint: endpoint}
+		r.states[id] = entry
+	}
 	circuit := circuitFor(entry, now)
 	if circuit == "open" {
 		return nil, snapshotHealth(id, entry, now), nil
@@ -42,11 +85,11 @@ func (r *HealthRegistry) AcquirePermit(backendID string, policy HealthPolicy) (*
 		r.states[id] = entry
 	}
 	permit := &HealthPermit{
-		registry: r,
-		backendID: id,
+		registry:   r,
+		backendID:  id,
 		generation: entry.generation,
-		halfOpen: halfOpen,
-		policy: normalized,
+		halfOpen:   halfOpen,
+		policy:     normalized,
 	}
 	return permit, snapshotHealth(id, entry, now), nil
 }
@@ -87,8 +130,8 @@ func (p *HealthPermit) finish(outcome permitOutcome) (HealthState, error) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 
-		entry := r.states[p.backendID]
-		if entry.generation != p.generation {
+		entry, exists := r.states[p.backendID]
+		if !exists || entry.generation != p.generation {
 			p.state = snapshotHealth(p.backendID, entry, now)
 			return
 		}
@@ -96,7 +139,6 @@ func (p *HealthPermit) finish(outcome permitOutcome) (HealthState, error) {
 			p.state = snapshotHealth(p.backendID, entry, now)
 			return
 		}
-		normalized := p.policy
 		if p.halfOpen && entry.inFlight > 0 {
 			entry.inFlight--
 		}
@@ -105,9 +147,9 @@ func (p *HealthPermit) finish(outcome permitOutcome) (HealthState, error) {
 			entry.failures = 0
 			if p.halfOpen {
 				entry.successes++
-				if entry.successes >= normalized.RecoverySuccessThreshold {
-					generation := entry.generation
-					entry = healthEntry{generation: generation}
+				if entry.successes >= p.policy.RecoverySuccessThreshold {
+					generation, endpoint := entry.generation, entry.endpoint
+					entry = healthEntry{generation: generation, endpoint: endpoint}
 				}
 			} else {
 				entry.successes = 0
@@ -115,9 +157,9 @@ func (p *HealthPermit) finish(outcome permitOutcome) (HealthState, error) {
 		case permitFailure:
 			entry.failures++
 			entry.successes = 0
-			if p.halfOpen || entry.failures >= normalized.FailureThreshold {
-				entry.openUntil = now.Add(normalized.Cooldown)
-				entry.generation++
+			if p.halfOpen || entry.failures >= p.policy.FailureThreshold {
+				entry.openUntil = now.Add(p.policy.Cooldown)
+				entry.generation = r.nextGenerationLocked()
 				entry.inFlight = 0
 			}
 		case permitRelease:

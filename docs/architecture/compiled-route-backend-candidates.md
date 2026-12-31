@@ -94,14 +94,21 @@ host, query, or fragment. `healthInterval` defaults to `10s` and must be at
 least `1s`; `healthTimeout` defaults to `2s` and must be positive and shorter
 than the interval. Supplying an interval or timeout without a path is rejected.
 
-Probe registrations are reconciled from the compiled active configuration before
-that configuration is atomically published. The runtime invokes the upstream
-plugin through a narrow optional reconciliation contract; it does not import
-upstream implementation types or create a plugin solely for reconciliation.
+Circuit membership and active-probe registrations are reconciled from the complete
+compiled backend set before that configuration is atomically published. The runtime
+invokes the upstream plugin through a narrow optional reconciliation contract; it
+does not import upstream implementation types or create a plugin solely for
+reconciliation. Circuit membership includes backends without active probes; the
+probe checker independently filters to backends that configure `healthCheckPath`.
 Removed backends are evicted, freeing the bounded registry. Stale requests that
-attempt to register a backend removed by the active configuration are rejected.
-Endpoint or probe-definition changes reset eligibility and use generation
-fencing so an old in-flight probe cannot update the replacement backend.
+attempt to use a backend removed by the active configuration are rejected. Once
+a registry is managed by reconciliation, request admission and completion must
+use endpoint-aware backend permits; ID-only legacy health methods fail closed so
+an old route snapshot cannot update a replacement endpoint.
+Endpoint changes retire and reinitialize circuit state. Registry-wide monotonic
+generations fence late request permits across removal/re-addition and endpoint
+rotation. Probe-definition changes independently reset probe eligibility and use
+generation fencing so an old in-flight probe cannot update the replacement backend.
 Probe registration remains lazy when the upstream plugin has not yet been
 created: the first request that reaches a configured route registers its
 backends and starts the plugin scheduler. A configured backend is
@@ -116,8 +123,8 @@ remains independent: an open circuit still observes its cooldown and half-open
 recovery rules after probe recovery.
 
 The upstream plugin owns one scheduler per instance, with at most 16 concurrent
-probes and at most 4096 tracked backend identities. Probe requests have their
-own timeout, share the plugin's HTTP transport, bypass data-plane concurrency
+probes, at most 4096 tracked probe identities, and at most 4096 circuit
+identities. Probe requests have their own timeout, share the plugin's HTTP transport, bypass data-plane concurrency
 admission, and are cancelled and joined during plugin shutdown. Reusing a
 backend ID across routes requires identical endpoint and active probe settings.
 Backend health and probe observations are process-local and are not persisted or
@@ -136,4 +143,4 @@ A successful active probe does not close an open request circuit. The circuit mu
 Diagnostics contain stable backend IDs and fixed error codes only. They never include endpoint authorities, credentials, or raw network errors. Aggregate counts are provided separately from per-backend details. Probe and circuit observations remain process-local and are not durable history.
 
 
-Configuration reload reconciles probe registrations before publishing the new compiled configuration. Invalid or over-capacity desired sets reject the reload, leaving the active compiled configuration unchanged. Reconciliation is also applied on rollback. Probe registrations are process-local; a process restart begins with unknown probe state and requires fresh successful checks.
+Configuration reload reconciles complete circuit membership and probe registrations before publishing the new compiled configuration. Invalid or over-capacity desired sets reject the reload, leaving the active compiled configuration unchanged. Reconciliation is also applied on rollback. Circuit and probe state are process-local; a process restart begins with closed request circuits and unknown probe state, requiring fresh successful checks for probe-gated backends.

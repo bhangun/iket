@@ -14,6 +14,8 @@ jobs:
       uses: actions/setup-go@v5
       with:
         go-version: '1.26.0'
+    - name: Validate installer shell syntax
+      run: bash -n scripts/install.sh
     - name: Build server
       run: CGO_ENABLED=0 go build -o iket-server ./cmd/iket
     - name: Build client

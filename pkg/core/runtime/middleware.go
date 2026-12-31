@@ -3,12 +3,12 @@ package runtime
 import (
 	"context"
 	"fmt"
-	"net"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/bhangun/iket/pkg/core/backendpool"
+	"github.com/bhangun/iket/pkg/core/clientip"
 	"github.com/bhangun/iket/pkg/core/compiler"
 	"github.com/bhangun/iket/pkg/core/engine"
 	"github.com/bhangun/iket/pkg/core/telemetry"
@@ -22,6 +22,7 @@ type HTTPMiddleware struct {
 	compiler *compiler.Compiler
 	logger    *logging.Logger
 	telemetry *telemetry.Recorder
+	trustedProxyCIDRs []string
 }
 
 // NewHTTPMiddleware creates a new HTTP middleware
@@ -46,7 +47,7 @@ func (m *HTTPMiddleware) HandleRequest(w http.ResponseWriter, r *http.Request, r
 	}
 
 	// Get client IP
-	clientIP := extractClientIP(r)
+	clientIP := extractClientIP(r, m.trustedProxyCIDRs)
 
 	// Create execution context
 	execCtx := engine.NewExecutionContext(
@@ -164,40 +165,22 @@ func (m *HTTPMiddleware) handleError(w http.ResponseWriter, err error, ctx *engi
 	return nil
 }
 
-// extractClientIP extracts the client IP from the request
-func extractClientIP(r *http.Request) string {
-	// Try X-Forwarded-For header
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		ips := strings.Split(xff, ",")
-		if len(ips) > 0 {
-			return strings.TrimSpace(ips[0])
-		}
-	}
+// SetTrustedProxyCIDRs configures the proxy ranges allowed to supply X-Forwarded-For.
+func (m *HTTPMiddleware) SetTrustedProxyCIDRs(cidrs []string) {
+	m.trustedProxyCIDRs = append([]string(nil), cidrs...)
+}
 
-	// Try X-Real-IP header
-	if xri := r.Header.Get("X-Real-IP"); xri != "" {
-		return xri
+// extractClientIP resolves the direct peer unless its address is in the
+// configured trusted proxy ranges. Other forwarding headers are ignored.
+func extractClientIP(r *http.Request, trustedProxyCIDRs []string) string {
+	if r == nil {
+		return ""
 	}
-
-	// Try Forwarded header (RFC 7239)
-	if fwd := r.Header.Get("Forwarded"); fwd != "" {
-		// Parse "for=192.0.2.60;proto=http;by=203.0.113.43"
-		parts := strings.Split(fwd, ";")
-		for _, part := range parts {
-			if strings.HasPrefix(part, "for=") {
-				ip := strings.TrimPrefix(part, "for=")
-				ip = strings.Trim(ip, "\"")
-				return ip
-			}
-		}
+	networks, err := clientip.ParseCIDRs(trustedProxyCIDRs)
+	if err != nil {
+		return clientip.DirectPeerIP(r.RemoteAddr)
 	}
-
-	// Fallback to RemoteAddr
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return host
-	}
-
-	return r.RemoteAddr
+	return clientip.Resolve(r.RemoteAddr, r.Header.Values("X-Forwarded-For"), networks)
 }
 
 // sanitizeErrorMessage removes sensitive information from error messages
