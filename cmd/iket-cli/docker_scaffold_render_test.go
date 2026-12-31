@@ -185,3 +185,33 @@ func TestWriteRenderedScaffoldFilesStopsAfterWriteFailure(t *testing.T) {
 		t.Fatalf("writer continued after the first error; later file stat error = %v", statErr)
 	}
 }
+
+func TestWriteRenderedScaffoldFilesDoesNotTruncateExistingFileOnPublishFailure(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "services.yaml")
+	if err := os.Mkdir(path, 0755); err != nil {
+		t.Fatalf("create directory at destination: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "keep"), []byte("preserve"), 0644); err != nil {
+		t.Fatalf("create preserved file: %v", err)
+	}
+
+	err := writeRenderedScaffoldFiles([]renderedScaffoldFile{{path: path, content: []byte("replacement")}})
+	if err == nil {
+		t.Fatal("expected publishing over a directory to fail")
+	}
+	content, readErr := os.ReadFile(filepath.Join(path, "keep"))
+	if readErr != nil {
+		t.Fatalf("read preserved file: %v", readErr)
+	}
+	if string(content) != "preserve" {
+		t.Fatalf("existing destination contents changed: %q", content)
+	}
+	entries, readErr := os.ReadDir(root)
+	if readErr != nil {
+		t.Fatalf("read scaffold directory: %v", readErr)
+	}
+	if len(entries) != 1 || entries[0].Name() != "services.yaml" {
+		t.Fatalf("temporary scaffold file was not cleaned up: %#v", entries)
+	}
+}
