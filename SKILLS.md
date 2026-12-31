@@ -336,7 +336,10 @@ Use this when changing context storage or `saveCLIConfig`.
 - Restrict `~/.iket` to `0700`; reject symlinked/non-directory config roots and symlinked/non-regular config files.
 - Missing config is a valid first-run state; permission and other read errors must be surfaced.
 - Test round-trip, modes, symlink rejection, invalid path handling, and preservation of the old config when publication fails.
-- Atomic file replacement is not a cross-process read/modify/write lock; document this limitation.
+- Use `updateCLIConfig` for serialized cross-process read/modify/write transactions; its persistent advisory lock is `0600` and is never unlinked after release.
+- Keep network verification outside the lock, then revalidate relevant config fields inside the transaction before committing.
+- Unix-like platforms use `flock`; Windows uses `LockFileEx`. External writers that ignore the lock are not coordinated.
+- Test concurrent updates, symlink rejection, lock permissions, and transaction failure behavior.
 
 
 ### Managed certificate path creation

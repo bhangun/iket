@@ -158,3 +158,14 @@ Avoid:
 - Do not invoke gateway verification or mutate saved context state until the managed root and selected generation files pass local path and identity validation.
 - Staged-generation cleanup must validate the managed root, require an exact generated directory name, and reject symlinked generation directories before removal.
 - Keep the documented boundary: path checks do not eliminate hostile concurrent path-replacement races.
+
+
+## CLI configuration transactions
+
+- Use `updateCLIConfig` for every CLI read/modify/write operation so separate Iket processes cannot silently overwrite one another's context changes.
+- Use `withCLIConfigLock` only when a workflow needs to coordinate multiple config-related steps; keep network calls and long-running work outside the lock.
+- When external verification must happen before a config mutation, verify first, then acquire the lock and revalidate the fields whose values informed the verification before committing.
+- Keep the lock file beside `cli-config.yaml`, mode `0600`, and persistent; do not unlink it after releasing the advisory lock because that can split cooperating processes across different lock inodes.
+- Unix-like platforms use advisory `flock`; Windows uses `LockFileEx`. Treat the lock as advisory: external editors and programs that ignore it are not serialized.
+- Preserve atomic temp-file publication and directory syncing inside the transaction. Do not add network, telemetry, or gateway calls to the config lock critical section.
+- Test concurrent updates, symlink rejection, lock permissions, and the complete CLI test suite.

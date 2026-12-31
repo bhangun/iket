@@ -89,10 +89,28 @@ func initContextCertificateGenerationCmd(contextCmd *cobra.Command) {
 			if err != nil {
 				return err
 			}
+			original, ok := cfg.Contexts[name]
+			if !ok {
+				return fmt.Errorf("context %q not found", name)
+			}
 			if err := rollbackManagedContextGeneration(cfg, name, generation, verifyCLIContext); err != nil {
 				return err
 			}
-			if err := saveCLIConfig(cfg); err != nil {
+			candidate := cfg.Contexts[name]
+			if err := updateCLIConfig(func(current *CLIConfig) error {
+				latest, exists := current.Contexts[name]
+				if !exists {
+					return fmt.Errorf("context %q was removed while certificate rollback was being verified", name)
+				}
+				if latest.ServerURL != original.ServerURL || latest.SkipVerify != original.SkipVerify || latest.CAFile != original.CAFile || latest.CertFile != original.CertFile || latest.KeyFile != original.KeyFile {
+					return fmt.Errorf("context %q certificate identity changed during rollback verification; retry the command", name)
+				}
+				latest.CAFile = candidate.CAFile
+				latest.CertFile = candidate.CertFile
+				latest.KeyFile = candidate.KeyFile
+				current.Contexts[name] = latest
+				return nil
+			}); err != nil {
 				return fmt.Errorf("certificate generation verified but context configuration could not be saved: %w", err)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Rolled context %q back to certificate generation %s.\n", name, generation)
