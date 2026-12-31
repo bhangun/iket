@@ -234,9 +234,9 @@ verify_release_asset() {
         return 1
     fi
     if command -v sha256sum >/dev/null 2>&1; then
-        (cd "$(dirname "$asset_path")" && printf '%s  %s\\n' "$expected" "$asset_name" | sha256sum --check --status)
+        (cd "$(dirname "$asset_path")" && printf '%s  %s\n' "$expected" "$asset_name" | sha256sum --check --status)
     elif command -v shasum >/dev/null 2>&1; then
-        (cd "$(dirname "$asset_path")" && printf '%s  %s\\n' "$expected" "$asset_name" | shasum -a 256 --check --status)
+        (cd "$(dirname "$asset_path")" && printf '%s  %s\n' "$expected" "$asset_name" | shasum -a 256 --check --status)
     else
         print_error "sha256sum or shasum is required to verify downloaded release assets."
         return 1
