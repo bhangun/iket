@@ -16,7 +16,9 @@ not create or trust a second certificate authority.
    `POST /api/v1/enroll` on the dedicated enrollment listener.
 5. Iket verifies the secret in constant time, checks expiry and prior use,
    validates and signs the CSR with the configured enrollment CA, then
-   atomically claims the token before returning the certificate.
+   atomically claims the token before returning the certificate. Failed token
+   lookups and validation return one generic invalid-token response to avoid
+   exposing whether an ID exists or whether a token is expired or consumed.
 6. The token remains visible in the management token inventory as used.
    Administrators can revoke an unused token through
    `DELETE /api/v1/enrollment/tokens/{id}`.
@@ -160,7 +162,14 @@ Useful event names:
 - `enrollment_token_revoked`
 
 Rejected redemption events use bounded reason values such as
-`invalid_secret`, `already_used`, `expired`, and `invalid_csr`.
+`malformed_token`, `not_found`, `invalid_secret`, `already_used`,
+`expired`, and `invalid_csr`. Detailed reasons remain in server-side audit
+logs only; the public response for malformed, unknown, incorrect, expired,
+revoked, and already-consumed tokens is the same HTTP 401 response with error
+code `ENROLLMENT_TOKEN_INVALID` and message `Invalid enrollment token`.
+Storage failures remain server errors rather than being disguised as invalid
+credentials. Invalid CSR data is still reported as a request validation error
+after a valid token has been verified.
 
 ## Example
 
@@ -197,9 +206,10 @@ Content-Type: application/json
 ```
 
 A successful redemption returns the signed client certificate and CA
-certificate. Repeating the same request returns a conflict because the token
-has already been consumed. Expired tokens are rejected; revocation removes the
-token before it can be redeemed.
+certificate. Repeating the same request, using an expired or revoked token, or
+supplying an unknown token ID returns the same generic HTTP 401 invalid-token
+response. This avoids turning the enrollment endpoint into a token-ID
+enumeration oracle.
 
 ## Deployment checklist
 
