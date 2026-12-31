@@ -122,7 +122,6 @@ func (p *UpstreamProxyPlugin) proxyBackendCandidates(
 		requestContext := ctx.Context
 		if requestContext == nil { requestContext = request.Context() }
 		attemptContext := &engine.ExecutionContext{Context: requestContext, RequestID: ctx.RequestID, RouteID: ctx.RouteID}
-		attemptStarted := time.Now()
 		err = p.proxyRequest(attemptContext, w, request, endpoints[selected.ID])
 		statusValue, _ := attemptContext.GetState("upstream_status")
 		status, _ := statusValue.(int)
@@ -330,5 +329,5 @@ func (p *UpstreamProxyPlugin) observeBackendLatency(
 	if registry == nil || policy.LatencyThreshold <= 0 || requestErr != nil || transportFailed || admissionRejected {
 		return
 	}
-_, _ = registry.Observe(backend, duration, policy)
+	_, _ = registry.Observe(backend, duration, policy)
 }
