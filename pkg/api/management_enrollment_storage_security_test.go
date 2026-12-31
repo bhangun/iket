@@ -3,9 +3,9 @@ package api
 import (
 	"encoding/json"
 	"fmt"
-	"sync"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -98,7 +98,7 @@ func TestEnrollmentTokenQuotaLockSerializesConcurrentWriters(t *testing.T) {
 		limit   = 3
 	)
 	var wg sync.WaitGroup
-	var accepted int
+	accepted := make(chan struct{}, writers)
 	errs := make(chan error, writers)
 	for i := 0; i < writers; i++ {
 		wg.Add(1)
@@ -128,7 +128,7 @@ func TestEnrollmentTokenQuotaLockSerializesConcurrentWriters(t *testing.T) {
 				if err := saveEnrollmentTokenRecord(record); err != nil {
 					return err
 				}
-				accepted++
+				accepted <- struct{}{}
 				return nil
 			})
 			if err != nil {
@@ -152,8 +152,8 @@ func TestEnrollmentTokenQuotaLockSerializesConcurrentWriters(t *testing.T) {
 			active++
 		}
 	}
-	if active != limit || accepted != limit {
-		t.Fatalf("active records = %d and accepted writers = %d, want both %d", active, accepted, limit)
+	if active != limit || len(accepted) != limit {
+		t.Fatalf("active records = %d and accepted writers = %d, want both %d", active, len(accepted), limit)
 	}
 }
 
@@ -167,12 +167,16 @@ func TestEnrollmentTokenQuotaLockFailsClosedWhenHeld(t *testing.T) {
 		t.Fatal(err)
 	}
 	started := time.Now()
+	operationCalled := false
 	err := withEnrollmentTokenStoreLock(dir, func() error {
-		t.Fatal("operation must not run while another quota lock is held")
+		operationCalled = true
 		return nil
 	})
 	if err == nil {
 		t.Fatal("expected held quota lock to fail closed")
+	}
+	if operationCalled {
+		t.Fatal("operation ran while another quota lock was held")
 	}
 	if time.Since(started) < enrollmentTokenQuotaLockWait {
 		t.Fatal("lock acquisition returned before the configured wait elapsed")
