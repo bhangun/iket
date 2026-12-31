@@ -1,9 +1,9 @@
 package gateway
 
 import (
-	"fmt"
 	"net"
-	"strings"
+
+	"github.com/bhangun/iket/pkg/core/clientip"
 )
 
 func parseTrustedProxyCIDRs(values []string) ([]*net.IPNet, error) {
