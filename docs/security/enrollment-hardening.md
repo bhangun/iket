@@ -362,6 +362,6 @@ security:
     - "2001:db8:1234::/48"
 ```
 
-When the direct peer belongs to a configured trusted range, Iket parses `X-Forwarded-For` as an IP-only chain and walks it from right to left, skipping trusted proxy hops until it reaches the first untrusted address. That address is used for request attribution and logging. `X-Real-IP` and vendor-specific client-IP headers are not used. If the direct peer is not trusted, the forwarding header is ignored entirely.
+When the direct peer belongs to a configured trusted range, Iket parses `X-Forwarded-For` as an IP-only chain and walks it from right to left, skipping trusted proxy hops until it reaches the first untrusted address. That address is used for request attribution and logging in both the phase-based runtime and the modular gateway middleware. The same resolver is shared by both paths. `X-Real-IP`, RFC 7239 `Forwarded`, and vendor-specific client-IP headers are not used. If the direct peer is not trusted, the forwarding header is ignored entirely.
 
 Malformed chains and chains longer than 32 addresses fall back to the direct peer address. Invalid CIDRs prevent the configuration from validating. Configure the reverse proxy to overwrite or append `X-Forwarded-For` consistently, prevent direct client access to the Iket listener, and keep the trusted CIDR list limited to actual proxy egress addresses. Trusted proxy ranges are configuration, not automatic service discovery.

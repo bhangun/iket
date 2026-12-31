@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bhangun/iket/pkg/config"
+	"github.com/bhangun/iket/pkg/core/clientip"
 )
 
 type ctxKey string
@@ -43,40 +44,12 @@ func getIP(r *http.Request) string {
 	return remoteAddr
 }
 
-// resolveClientIP trusts X-Forwarded-For only when the direct peer is trusted.
-// It walks the chain from right to left and returns the first untrusted hop.
-// Malformed chains fail closed to the direct peer address.
+// resolveClientIP delegates to the shared trusted-proxy resolver.
 func resolveClientIP(r *http.Request, trusted []*net.IPNet) string {
-	peer := getIP(r)
-	peerIP := net.ParseIP(peer)
-	if peerIP == nil || !isTrustedProxy(peerIP, trusted) {
-		return peer
+	if r == nil {
+		return ""
 	}
-	values := r.Header.Values("X-Forwarded-For")
-	if len(values) == 0 { return peer }
-	var chain []string
-	for _, value := range values {
-		for _, part := range strings.Split(value, ",") {
-			part = strings.TrimSpace(part)
-			ip := net.ParseIP(part)
-			if ip == nil || len(chain) >= 32 { return peer }
-			chain = append(chain, ip.String())
-		}
-	}
-	if len(chain) == 0 { return peer }
-	current := peerIP
-	for i := len(chain)-1; i >= 0; i-- {
-		if !isTrustedProxy(current, trusted) { break }
-		current = net.ParseIP(chain[i])
-	}
-	return current.String()
-}
-
-func isTrustedProxy(ip net.IP, trusted []*net.IPNet) bool {
-	for _, network := range trusted {
-		if network.Contains(ip) { return true }
-	}
-	return false
+	return clientip.Resolve(r.RemoteAddr, r.Header.Values("X-Forwarded-For"), trusted)
 }
 
 func GetClientIP(r *http.Request) string {
