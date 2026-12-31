@@ -177,3 +177,11 @@ Avoid:
 - Reject symlinked or non-directory managed paths; do not use MkdirAll for managed child directories after the root has been established.
 - Use Lstat for overwrite preflight so dangling symlinks count as existing destinations, and surface filesystem inspection errors other than not-exist.
 - Path-component checks do not eliminate hostile concurrent path-replacement races. Do not claim directory-handle-relative race safety.
+
+
+## Server scaffold file publication
+
+- Publish each generated scaffold file from a temporary file in the destination directory; set its final mode before publication, write and sync the complete contents, close it, then rename it into place.
+- Remove temporary files on every failure path.
+- Keep secret files at 0600 and ordinary generated files at 0644.
+- Atomic publication is per file, not a transaction across the complete scaffold. A later file failure can leave earlier files successfully updated; report this limitation accurately.
