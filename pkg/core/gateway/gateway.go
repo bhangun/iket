@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"net"
 	"net/http"
 	"sync"
 
@@ -24,6 +25,7 @@ type Gateway struct {
 	server         *http.Server
 	tlsServer      *http.Server
 	http3Server    http3Transport
+	trustedProxyNetworks []*net.IPNet
 
 	mu       sync.RWMutex
 	shutdown chan struct{}
@@ -75,8 +77,12 @@ func NewGateway(deps Dependencies, version string) (*Gateway, error) {
 		return nil, errors.NewConfigError("invalid configuration", err)
 	}
 
+	trustedProxyNetworks, err := parseTrustedProxyCIDRs(deps.Config.Security.TrustedProxyCIDRs)
+	if err != nil { return nil, errors.NewConfigError("invalid trusted proxy configuration", err) }
+
 	gateway := &Gateway{
 		config:           deps.Config,
+		trustedProxyNetworks: trustedProxyNetworks,
 		configProvider:   deps.ConfigProvider,
 		router:           mux.NewRouter(),
 		metrics:          deps.Metrics,
