@@ -12,6 +12,7 @@ import (
 // Gateway Status Response
 type GatewayStatus struct {
 	Status            string          `json:"status"`
+	InstanceID        string          `json:"instance_id,omitempty"`
 	Uptime            string          `json:"uptime"`
 	Version           string          `json:"version"`
 	Edition           app.EditionInfo `json:"edition"`
@@ -53,11 +54,18 @@ func (api *ManagementAPI) getGatewayStatus(w http.ResponseWriter, r *http.Reques
 		logging.String("path", r.URL.Path),
 	)
 
+	identity, err := api.getOrCreateInstanceIdentity()
+	if err != nil {
+		api.writeManagedError(w, managedConfigError("Failed to load instance identity", err), http.StatusInternalServerError)
+		return
+	}
+
 	api.mu.RLock()
 	defer api.mu.RUnlock()
 
 	status := GatewayStatus{
 		Status:            "running",
+		InstanceID:        identity.InstanceID,
 		Uptime:            time.Since(api.startedAt).Round(time.Second).String(),
 		Version:           api.gateway.Version(),
 		Edition:           app.CurrentEdition(),

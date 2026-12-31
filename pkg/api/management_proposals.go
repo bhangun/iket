@@ -6,7 +6,7 @@ import (
 )
 
 func (api *ManagementAPI) getProposal(w http.ResponseWriter, r *http.Request) {
-	record, err := loadConfigProposal(mux.Vars(r)["id"])
+	record, err := api.loadConfigProposal(mux.Vars(r)["id"])
 	if err != nil {
 		api.writeManagedError(w, err, http.StatusNotFound)
 		return
@@ -67,7 +67,7 @@ func (api *ManagementAPI) getProposal(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *ManagementAPI) approveProposal(w http.ResponseWriter, r *http.Request) {
-	record, err := loadConfigProposal(mux.Vars(r)["id"])
+	record, err := api.loadConfigProposal(mux.Vars(r)["id"])
 	if err != nil {
 		api.writeManagedError(w, err, http.StatusNotFound)
 		return
@@ -86,7 +86,7 @@ func (api *ManagementAPI) approveProposal(w http.ResponseWriter, r *http.Request
 }
 
 func (api *ManagementAPI) verifyProposal(w http.ResponseWriter, r *http.Request) {
-	record, err := loadConfigProposal(mux.Vars(r)["id"])
+	record, err := api.loadConfigProposal(mux.Vars(r)["id"])
 	if err != nil {
 		api.writeManagedError(w, err, http.StatusNotFound)
 		return
@@ -109,7 +109,7 @@ func (api *ManagementAPI) verifyProposal(w http.ResponseWriter, r *http.Request)
 }
 
 func (api *ManagementAPI) getProposalReadiness(w http.ResponseWriter, r *http.Request) {
-	record, err := loadConfigProposal(mux.Vars(r)["id"])
+	record, err := api.loadConfigProposal(mux.Vars(r)["id"])
 	if err != nil {
 		api.writeManagedError(w, err, http.StatusNotFound)
 		return
@@ -123,7 +123,7 @@ func (api *ManagementAPI) getProposalReadiness(w http.ResponseWriter, r *http.Re
 }
 
 func (api *ManagementAPI) explainBlockedProposal(w http.ResponseWriter, r *http.Request) {
-	record, err := loadConfigProposal(mux.Vars(r)["id"])
+	record, err := api.loadConfigProposal(mux.Vars(r)["id"])
 	if err != nil {
 		api.writeManagedError(w, err, http.StatusNotFound)
 		return

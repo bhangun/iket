@@ -6,11 +6,11 @@
   "canary_next_reconcile": "0001-01-01T00:00:00Z",
   "shadow_last_verified_at": "0001-01-01T00:00:00Z",
   "shadow_ready_at": "0001-01-01T00:00:00Z",
-  "created_at": "2026-05-22T01:44:14.207183Z",
+  "created_at": "2026-05-28T00:48:50.637162Z",
   "not_before": "0001-01-01T00:00:00Z",
   "reviewed_at": "0001-01-01T00:00:00Z",
   "applied_at": "0001-01-01T00:00:00Z",
-  "expired_at": "2026-05-22T03:44:14.207183Z",
+  "expired_at": "2026-05-28T02:48:50.637162Z",
   "expiration_reason": "proposal exceeded max age of 1h0m0s",
   "config": {
     "Server": {
@@ -29,8 +29,11 @@
         "EnrollmentPort": 0,
         "EnrollmentMaxActive": 0,
         "CertFile": "",
+        "CertRef": "",
         "KeyFile": "",
+        "KeyRef": "",
         "ClientCAFile": "",
+        "ClientCARef": "",
         "ClientAuthType": "",
         "MinVersion": "",
         "Ciphers": null,
@@ -50,8 +53,11 @@
         "EnrollmentPort": 0,
         "EnrollmentMaxActive": 0,
         "CertFile": "",
+        "CertRef": "",
         "KeyFile": "",
+        "KeyRef": "",
         "ClientCAFile": "",
+        "ClientCARef": "",
         "ClientAuthType": "",
         "MinVersion": "",
         "Ciphers": null,
@@ -85,6 +91,9 @@
       "NotificationWebhooks": null
     },
     "Storage": {},
+    "identity": {},
+    "auth": {},
+    "authorization": {},
     "Services": null,
     "Plugins": null
   }

@@ -150,7 +150,10 @@ func (api *ManagementAPI) reconcileGatewayPolicyAlertNotifications(now time.Time
 	summary := api.gateway.PolicyAlertSummaryAt(now, window, minCount)
 	summary.Window = window.String()
 	summary = filterPolicyAlertSummaryBySeverity(summary, minSeverity)
-	openedEvents, stageChangedEvents, resolvedEvents := api.updateGatewayPolicyAlertIncidentState(summary.Alerts, now)
+	openedEvents, stageChangedEvents, resolvedEvents, _ := api.updateGatewayPolicyAlertIncidentState(summary.Alerts, now)
+	summary = api.filterPolicyAlertSummaryBySnooze(summary, now)
+	openedEvents = api.filterPolicyIncidentEventsBySnooze(openedEvents, now)
+	stageChangedEvents = api.filterPolicyIncidentEventsBySnooze(stageChangedEvents, now)
 	if summary.TotalAlerts == 0 {
 		for _, event := range resolvedEvents {
 			api.emitManagementEvent(event)
@@ -205,24 +208,49 @@ func (api *ManagementAPI) reconcileGatewayPolicyAlertNotifications(now time.Time
 	api.queueDigestNotifyMu.Unlock()
 }
 
-func (api *ManagementAPI) updateGatewayPolicyAlertIncidentState(alerts []gateway.PolicyAlert, now time.Time) ([]managementWebhookEvent, []managementWebhookEvent, []managementWebhookEvent) {
+func (api *ManagementAPI) updateGatewayPolicyAlertIncidentState(alerts []gateway.PolicyAlert, now time.Time) ([]managementWebhookEvent, []managementWebhookEvent, []managementWebhookEvent, gatewayPolicyAlertIncidentPersistenceSummary) {
+	api.queueDigestNotifyMu.Lock()
+	previous := cloneGatewayPolicyAlertIncidentState(api.policyAlertIncidentState)
+	opened, stageChanged, resolved, next := reconcileGatewayPolicyAlertIncidentState(previous, alerts, now)
+	api.policyAlertIncidentState = next
+	api.queueDigestNotifyMu.Unlock()
+
+	persistence := api.persistGatewayPolicyAlertIncidentState(previous, next, now)
+	recorded, failed := api.recordGatewayPolicyIncidentHistoryEvents(opened, "opened")
+	persistence.HistoryRecordedCount += recorded
+	persistence.HistoryPersistFailedCount += failed
+	recorded, failed = api.recordGatewayPolicyIncidentHistoryEvents(stageChanged, "stage_changed")
+	persistence.HistoryRecordedCount += recorded
+	persistence.HistoryPersistFailedCount += failed
+	recorded, failed = api.recordGatewayPolicyIncidentHistoryEvents(resolved, "resolved")
+	persistence.HistoryRecordedCount += recorded
+	persistence.HistoryPersistFailedCount += failed
+	return opened, stageChanged, resolved, persistence
+}
+
+func (api *ManagementAPI) previewGatewayPolicyAlertIncidentState(alerts []gateway.PolicyAlert, now time.Time) ([]managementWebhookEvent, []managementWebhookEvent, []managementWebhookEvent, map[string]gatewayPolicyAlertIncidentState) {
+	api.queueDigestNotifyMu.Lock()
+	snapshot := cloneGatewayPolicyAlertIncidentState(api.policyAlertIncidentState)
+	api.queueDigestNotifyMu.Unlock()
+	return reconcileGatewayPolicyAlertIncidentState(snapshot, alerts, now)
+}
+
+func reconcileGatewayPolicyAlertIncidentState(existing map[string]gatewayPolicyAlertIncidentState, alerts []gateway.PolicyAlert, now time.Time) ([]managementWebhookEvent, []managementWebhookEvent, []managementWebhookEvent, map[string]gatewayPolicyAlertIncidentState) {
 	current := make(map[string]gateway.PolicyAlert, len(alerts))
 	for _, alert := range alerts {
 		current[gatewayPolicyAlertIncidentKey(alert)] = alert
 	}
 
-	api.queueDigestNotifyMu.Lock()
-	defer api.queueDigestNotifyMu.Unlock()
-
+	next := cloneGatewayPolicyAlertIncidentState(existing)
 	opened := make([]managementWebhookEvent, 0)
 	stageChanged := make([]managementWebhookEvent, 0)
 	resolved := make([]managementWebhookEvent, 0)
 
 	for key, alert := range current {
-		state, ok := api.policyAlertIncidentState[key]
+		state, ok := next[key]
 		if !ok || strings.TrimSpace(state.IncidentID) == "" {
 			state = gatewayPolicyAlertIncidentState{
-				IncidentID:  fmt.Sprintf("pal-%s", now.UTC().Format("20060102-150405.000000000")),
+				IncidentID:  fmt.Sprintf("pal-%s-%s", now.UTC().Format("20060102-150405.000000000"), shortPolicyAlertIncidentSuffix(key)),
 				Severity:    strings.TrimSpace(alert.Severity),
 				ServiceName: strings.TrimSpace(alert.ServiceName),
 				RoutePath:   strings.TrimSpace(alert.RoutePath),
@@ -231,7 +259,7 @@ func (api *ManagementAPI) updateGatewayPolicyAlertIncidentState(alerts []gateway
 				LastSeenAt:  now,
 				LastCount:   alert.Count,
 			}
-			api.policyAlertIncidentState[key] = state
+			next[key] = state
 			opened = append(opened, managementWebhookEvent{
 				Event:      "gateway.policy_alert_opened",
 				OccurredAt: now,
@@ -245,7 +273,7 @@ func (api *ManagementAPI) updateGatewayPolicyAlertIncidentState(alerts []gateway
 		state.LastCount = alert.Count
 		if slaBreachTierRank(alert.Severity) > slaBreachTierRank(previousSeverity) {
 			state.Severity = strings.TrimSpace(alert.Severity)
-			api.policyAlertIncidentState[key] = state
+			next[key] = state
 			data := buildGatewayPolicyAlertIncidentData(state, alert.Count, alert.Severity, now)
 			data["previous_severity"] = previousSeverity
 			stageChanged = append(stageChanged, managementWebhookEvent{
@@ -255,10 +283,10 @@ func (api *ManagementAPI) updateGatewayPolicyAlertIncidentState(alerts []gateway
 			})
 			continue
 		}
-		api.policyAlertIncidentState[key] = state
+		next[key] = state
 	}
 
-	for key, state := range api.policyAlertIncidentState {
+	for key, state := range next {
 		if _, ok := current[key]; ok {
 			continue
 		}
@@ -267,8 +295,16 @@ func (api *ManagementAPI) updateGatewayPolicyAlertIncidentState(alerts []gateway
 			OccurredAt: now,
 			Data:       buildGatewayPolicyAlertIncidentData(state, state.LastCount, state.Severity, now),
 		})
-		delete(api.policyAlertIncidentState, key)
+		delete(next, key)
 	}
 
-	return opened, stageChanged, resolved
+	return opened, stageChanged, resolved, next
+}
+
+func cloneGatewayPolicyAlertIncidentState(source map[string]gatewayPolicyAlertIncidentState) map[string]gatewayPolicyAlertIncidentState {
+	clone := make(map[string]gatewayPolicyAlertIncidentState, len(source))
+	for key, state := range source {
+		clone[key] = state
+	}
+	return clone
 }

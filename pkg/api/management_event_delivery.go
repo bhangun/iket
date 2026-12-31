@@ -49,7 +49,7 @@ func (api *ManagementAPI) postNotificationWebhook(webhook config.NotificationWeb
 			time.Sleep(backoff)
 		}
 	}
-	if err := saveNotificationDeliveryRecord(record); err != nil {
+	if err := api.saveNotificationDeliveryRecord(record); err != nil {
 		api.logger.Warn("Failed to persist notification delivery record",
 			logging.String("event", record.Event),
 			logging.String("delivery_id", record.ID),

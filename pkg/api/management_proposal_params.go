@@ -252,6 +252,99 @@ func proposalCanaryAutoReviewerFromRequest(r *http.Request, record *configPropos
 	return strings.TrimSpace(record.CanaryAutoReviewer)
 }
 
+type proposalCanaryControls struct {
+	Services      []string
+	Routes        []string
+	Headers       []string
+	Percent       int
+	Steps         []int
+	MinRequests   int
+	MaxErrorRate  float64
+	MaxP95Latency string
+	AutoReconcile bool
+	AutoInterval  string
+	AutoReviewer  string
+}
+
+func proposalCanaryControlsFromRequest(r *http.Request, record *configProposalRecord) (proposalCanaryControls, error) {
+	controls := proposalCanaryControls{
+		Services: proposalCanaryServicesFromRequest(r, record),
+		Routes:   proposalCanaryRoutesFromRequest(r, record),
+		Headers:  proposalCanaryHeadersFromRequest(r, record),
+	}
+	var err error
+	if controls.Percent, err = proposalCanaryPercentFromRequest(r, record); err != nil {
+		return proposalCanaryControls{}, err
+	}
+	if controls.Steps, err = proposalCanaryStepsFromRequest(r, record); err != nil {
+		return proposalCanaryControls{}, err
+	}
+	if controls.MinRequests, err = proposalCanaryMinRequestsFromRequest(r, record); err != nil {
+		return proposalCanaryControls{}, err
+	}
+	if controls.MaxErrorRate, err = proposalCanaryMaxErrorRateFromRequest(r, record); err != nil {
+		return proposalCanaryControls{}, err
+	}
+	if controls.MaxP95Latency, err = proposalCanaryMaxP95LatencyFromRequest(r, record); err != nil {
+		return proposalCanaryControls{}, err
+	}
+	if controls.AutoReconcile, err = proposalCanaryAutoReconcileFromRequest(r, record); err != nil {
+		return proposalCanaryControls{}, err
+	}
+	if controls.AutoInterval, err = proposalCanaryAutoIntervalFromRequest(r, record); err != nil {
+		return proposalCanaryControls{}, err
+	}
+	controls.AutoReviewer = proposalCanaryAutoReviewerFromRequest(r, record)
+	return controls, nil
+}
+
+func (controls proposalCanaryControls) applyToDraft(draft *configProposalDraft) {
+	if draft == nil {
+		return
+	}
+	draft.CanaryServices = controls.Services
+	draft.CanaryRoutes = controls.Routes
+	draft.CanaryHeaders = controls.Headers
+	draft.CanaryPercent = controls.Percent
+	draft.CanarySteps = controls.Steps
+	draft.CanaryMinRequests = controls.MinRequests
+	draft.CanaryMaxErrorRate = controls.MaxErrorRate
+	draft.CanaryMaxP95Latency = controls.MaxP95Latency
+	draft.CanaryAutoReconcile = controls.AutoReconcile
+	draft.CanaryAutoInterval = controls.AutoInterval
+	draft.CanaryAutoReviewer = controls.AutoReviewer
+}
+
+func (controls proposalCanaryControls) applyRuntimeControlsToRecord(record *configProposalRecord) {
+	if record == nil {
+		return
+	}
+	record.CanaryPercent = controls.Percent
+	record.CanarySteps = controls.Steps
+	record.CanaryMinRequests = controls.MinRequests
+	record.CanaryMaxErrorRate = controls.MaxErrorRate
+	record.CanaryMaxP95Latency = controls.MaxP95Latency
+	record.CanaryAutoReconcile = controls.AutoReconcile
+	record.CanaryAutoInterval = controls.AutoInterval
+	record.CanaryAutoReviewer = controls.AutoReviewer
+}
+
+func (controls proposalCanaryControls) responseFields() map[string]interface{} {
+	return map[string]interface{}{
+		"canary_services":        controls.Services,
+		"canary_routes":          controls.Routes,
+		"canary_headers":         controls.Headers,
+		"canary_percent":         controls.Percent,
+		"canary_steps":           controls.Steps,
+		"canary_min_requests":    controls.MinRequests,
+		"canary_max_error_rate":  controls.MaxErrorRate,
+		"canary_max_p95_latency": controls.MaxP95Latency,
+		"canary_auto":            controls.AutoReconcile,
+		"canary_auto_interval":   controls.AutoInterval,
+		"canary_auto_reviewer":   controls.AutoReviewer,
+	}
+}
+
 func normalizeQueryList(values []string) []string {
 	if len(values) == 0 {
 		return nil

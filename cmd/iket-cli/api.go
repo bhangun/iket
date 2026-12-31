@@ -1,119 +1,69 @@
 package main
 
 import (
-	"bytes"
-	"crypto/tls"
-	"crypto/x509"
-	"encoding/json"
-	"fmt"
-	"io"
-	"net/http"
-	"os"
-	"time"
+	"context"
+	"strings"
+
+	"github.com/bhangun/iket/pkg/api_client"
 )
 
-type APIClient struct {
-	BaseURL    string
-	HTTPClient *http.Client
-}
+type APIClient = api_client.Client
+
+type basicAuthEnvStatus = api_client.BasicAuthEnvStatus
 
 func NewAPIClient(baseURL string, skipVerify bool, caFile, certFile, keyFile string) (*APIClient, error) {
-	tlsConfig := &tls.Config{
-		InsecureSkipVerify: skipVerify,
-	}
-
-	if caFile != "" {
-		caCert, err := os.ReadFile(caFile)
-		if err != nil {
-			return nil, fmt.Errorf("failed to read CA file: %w", err)
-		}
-		caPool := x509.NewCertPool()
-		if !caPool.AppendCertsFromPEM(caCert) {
-			return nil, fmt.Errorf("failed to parse CA certificate")
-		}
-		tlsConfig.RootCAs = caPool
-	}
-
-	if certFile != "" && keyFile != "" {
-		cert, err := tls.LoadX509KeyPair(certFile, keyFile)
-		if err != nil {
-			return nil, fmt.Errorf("failed to load client key pair: %w", err)
-		}
-		tlsConfig.Certificates = []tls.Certificate{cert}
-	}
-
-	return &APIClient{
-		BaseURL: baseURL,
-		HTTPClient: &http.Client{
-			Transport: &http.Transport{
-				TLSClientConfig: tlsConfig,
-			},
-			Timeout: 30 * time.Second,
-		},
-	}, nil
+	return api_client.NewAPIClient(baseURL, skipVerify, caFile, certFile, keyFile)
 }
 
-func (c *APIClient) Do(method, path string, body interface{}) ([]byte, error) {
-	resp, err := c.DoRaw(method, path, body)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("API error (%d): %s", resp.StatusCode, string(respBody))
-	}
-
-	return respBody, nil
+func NewAPIClientForContext(ctx Context) (*APIClient, error) {
+	return NewAPIClientForNamedContext("", ctx)
 }
 
-func (c *APIClient) DoRaw(method, path string, body interface{}) (*http.Response, error) {
-	var bodyReader io.Reader
-	if body != nil {
-		jsonBody, err := json.Marshal(body)
-		if err != nil {
-			return nil, err
-		}
-		bodyReader = bytes.NewBuffer(jsonBody)
-	}
-
-	req, err := http.NewRequest(method, c.BaseURL+path, bodyReader)
+func NewAPIClientForNamedContext(name string, ctx Context) (*APIClient, error) {
+	basicAuthUser, basicAuthPassword, err := basicAuthCredentialsFromEnv(name)
 	if err != nil {
 		return nil, err
 	}
-
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-
-	resp, err := c.HTTPClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return api_client.New(api_client.Options{
+		BaseURL:                   ctx.ServerURL,
+		SkipVerify:                ctx.SkipVerify,
+		CAFile:                    ctx.CAFile,
+		CertFile:                  ctx.CertFile,
+		KeyFile:                   ctx.KeyFile,
+		ExpectedInstanceID:        ctx.InstanceID,
+		ExpectedServerFingerprint: ctx.ServerFingerprint,
+		BasicAuthUsername:         basicAuthUser,
+		BasicAuthPassword:         basicAuthPassword,
+	})
 }
 
-func (c *APIClient) OpenStream(path string) (*http.Response, error) {
-	req, err := http.NewRequest(http.MethodGet, c.BaseURL+path, nil)
-	if err != nil {
-		return nil, err
+func verifyAPIClientContextIdentity(ctx Context, client *APIClient) error {
+	if client == nil {
+		return nil
 	}
-	client := &http.Client{
-		Transport: c.HTTPClient.Transport,
+	if strings.TrimSpace(ctx.InstanceID) == "" && strings.TrimSpace(ctx.ServerFingerprint) == "" {
+		return nil
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode >= 400 {
-		defer resp.Body.Close()
-		respBody, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("API error (%d): %s", resp.StatusCode, string(respBody))
-	}
-	return resp, nil
+	return client.VerifyIdentity(context.Background())
+}
+
+func basicAuthCredentialsFromEnv(contextName string) (string, string, error) {
+	credentials, _, err := api_client.BasicAuthCredentialsFromEnv(contextName)
+	return credentials.Username, credentials.Password, err
+}
+
+func basicAuthEnvStatusFromEnv(contextName string) (basicAuthEnvStatus, error) {
+	return api_client.BasicAuthEnvStatusFromEnv(contextName)
+}
+
+func basicAuthEnvStatusLine(contextName string) (string, error) {
+	return api_client.BasicAuthEnvStatusLine(contextName)
+}
+
+func basicAuthEnvKeys(contextName string) basicAuthEnvStatus {
+	return api_client.BasicAuthEnvKeys(contextName)
+}
+
+func contextEnvSuffix(name string) string {
+	return api_client.BasicAuthEnvSuffix(name)
 }

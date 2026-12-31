@@ -44,46 +44,7 @@ func (g *Gateway) setupRoutes() error {
 func (g *Gateway) addProxyRoute(route config.RouterConfig) error {
 	var handler http.Handler = http.HandlerFunc(g.proxyHandler(route))
 
-	if route.RequireAuth {
-		if route.AuthPlugin != "" {
-			p, err := g.pluginRegistry.Get(route.AuthPlugin)
-			if err == nil {
-				if mp, ok := p.(plugin.MiddlewarePlugin); ok {
-					handler = mp.Middleware(handler)
-				}
-			}
-		} else {
-			for pluginName, pluginConfig := range g.config.Plugins {
-				p, err := g.pluginRegistry.Get(pluginName)
-				if err == nil {
-					if err := p.Initialize(pluginConfig); err == nil {
-						if mp, ok := p.(plugin.MiddlewarePlugin); ok {
-							handler = mp.Middleware(handler)
-						}
-					}
-				}
-			}
-		}
-
-		if len(route.Roles) > 0 {
-			handler = requireRolesMiddleware(route.Roles)(handler)
-		}
-
-		service := g.config.FindServiceForRoute(route.Path, "", route.MatchHeaders)
-		if service != nil {
-			if service.Group != "" {
-				handler = requireGroupMiddleware(service.Group)(handler)
-			}
-
-			allRequiredScopes := append([]string{}, service.Scopes...)
-			allRequiredScopes = append(allRequiredScopes, route.Scopes...)
-			if len(allRequiredScopes) > 0 {
-				handler = requireScopesMiddleware(allRequiredScopes)(handler)
-			}
-		} else if len(route.Scopes) > 0 {
-			handler = requireScopesMiddleware(route.Scopes)(handler)
-		}
-	}
+	handler = g.applyRouteAuthz(handler, route)
 
 	if effectiveRouteRateLimitPolicy(route) != nil {
 		handler = g.routeRateLimitMiddleware()(handler)
@@ -123,6 +84,72 @@ func (g *Gateway) addProxyRoute(route config.RouterConfig) error {
 	}
 
 	return nil
+}
+
+func (g *Gateway) applyRouteAuthz(handler http.Handler, route config.RouterConfig) http.Handler {
+	authMiddlewares := make([]func(http.Handler) http.Handler, 0)
+
+	if route.AuthPlugin != "" {
+		if p, err := g.pluginRegistry.Get(route.AuthPlugin); err == nil {
+			if mp, ok := p.(plugin.MiddlewarePlugin); ok {
+				authMiddlewares = append(authMiddlewares, mp.Middleware)
+			}
+		}
+	} else if route.RequireAuth {
+		for pluginName, pluginConfig := range g.config.Plugins {
+			p, err := g.pluginRegistry.Get(pluginName)
+			if err != nil {
+				continue
+			}
+			if err := p.Initialize(pluginConfig); err != nil {
+				continue
+			}
+			if mp, ok := p.(plugin.MiddlewarePlugin); ok {
+				authMiddlewares = append(authMiddlewares, mp.Middleware)
+			}
+		}
+	}
+
+	if strings.TrimSpace(route.AuthStrategy) != "" {
+		authMiddlewares = append(authMiddlewares, g.routeAuthStrategyMiddleware(route))
+	}
+
+	if route.RequireAuth && len(route.Roles) > 0 {
+		authMiddlewares = append(authMiddlewares, requireRolesMiddleware(route.Roles))
+	}
+
+	if route.RequireAuth {
+		service := g.config.FindServiceForRoute(route.Path, "", route.MatchHeaders)
+		if service != nil {
+			if service.Group != "" {
+				authMiddlewares = append(authMiddlewares, requireGroupMiddleware(service.Group))
+			}
+
+			allRequiredScopes := append([]string{}, service.Scopes...)
+			allRequiredScopes = append(allRequiredScopes, route.Scopes...)
+			if len(allRequiredScopes) > 0 {
+				authMiddlewares = append(authMiddlewares, requireScopesMiddleware(allRequiredScopes))
+			}
+		} else if len(route.Scopes) > 0 {
+			authMiddlewares = append(authMiddlewares, requireScopesMiddleware(route.Scopes))
+		}
+	}
+
+	if strings.TrimSpace(route.AuthorizationPolicy) != "" {
+		authMiddlewares = append(authMiddlewares, g.routeAuthorizationPolicyMiddleware(route))
+	}
+
+	return wrapRouteMiddlewares(handler, authMiddlewares...)
+}
+
+func wrapRouteMiddlewares(handler http.Handler, middlewares ...func(http.Handler) http.Handler) http.Handler {
+	for i := len(middlewares) - 1; i >= 0; i-- {
+		if middlewares[i] == nil {
+			continue
+		}
+		handler = middlewares[i](handler)
+	}
+	return handler
 }
 
 func (g *Gateway) logRegisteredRoute(message string, route config.RouterConfig) {

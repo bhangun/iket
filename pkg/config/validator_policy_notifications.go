@@ -1,10 +1,13 @@
 package config
 
 import (
-	"github.com/bhangun/iket/pkg/core/errors"
+	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/bhangun/iket/pkg/core/errors"
 )
 
 func validateProposalQueueUrgencyThresholds(field string, thresholds ProposalQueueUrgencyThresholds) error {
@@ -118,6 +121,66 @@ func validatePolicyAlertNotificationPolicy(field string, policy PolicyAlertNotif
 		return err
 	}
 	return nil
+}
+
+func validatePolicyIncidentHistoryCheckpointAlertPolicies(field string, policies []PolicyIncidentHistoryCheckpointAlertPolicy) error {
+	seen := make(map[string]bool, len(policies))
+	for i, policy := range policies {
+		itemField := fmt.Sprintf("%s[%d]", field, i)
+		name := strings.TrimSpace(policy.Name)
+		if name == "" {
+			return errors.NewValidationError(itemField+".name", "policy incident history checkpoint alert policy name is required")
+		}
+		if seen[name] {
+			return errors.NewValidationError(itemField+".name", "policy incident history checkpoint alert policy names must be unique")
+		}
+		seen[name] = true
+		switch strings.ToLower(strings.TrimSpace(policy.Severity)) {
+		case "", "info", "warning", "elevated", "critical":
+		default:
+			return errors.NewValidationError(itemField+".severity", "policy incident history checkpoint alert policy severity must be info, warning, elevated, or critical")
+		}
+		for j, status := range policy.Statuses {
+			switch strings.ToLower(strings.TrimSpace(status)) {
+			case "caught_up", "pending", "stale", "cursor_missing":
+			default:
+				return errors.NewValidationError(fmt.Sprintf("%s.statuses[%d]", itemField, j), "policy incident history checkpoint alert policy status must be caught_up, pending, stale, or cursor_missing")
+			}
+		}
+		if policy.MinPending < 0 {
+			return errors.NewValidationError(itemField+".minPending", "policy incident history checkpoint alert policy minPending must be zero or greater")
+		}
+		if _, err := validateOptionalQueueThresholdDuration(itemField+".lagAfter", policy.LagAfter); err != nil {
+			return err
+		}
+		if _, err := validateOptionalQueueThresholdDuration(itemField+".heartbeatAfter", policy.HeartbeatAfter); err != nil {
+			return err
+		}
+		if _, err := validateOptionalQueueThresholdDuration(itemField+".leaseRenewWithin", policy.LeaseRenewWithin); err != nil {
+			return err
+		}
+		if err := validateOptionalHTTPURL(itemField+".runbookUrl", policy.RunbookURL, "policy incident history checkpoint alert policy runbookUrl"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateOptionalHTTPURL(field, value, label string) error {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return nil
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return errors.NewValidationError(field, label+" must be an absolute http or https URL")
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https":
+		return nil
+	default:
+		return errors.NewValidationError(field, label+" must be an absolute http or https URL")
+	}
 }
 
 func validateRouteLimitAlertPolicy(field string, policy RouteLimitAlertPolicyConfig) error {

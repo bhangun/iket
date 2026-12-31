@@ -10,7 +10,7 @@ import (
 )
 
 func (api *ManagementAPI) applyProposal(w http.ResponseWriter, r *http.Request) {
-	record, err := loadConfigProposal(mux.Vars(r)["id"])
+	record, err := api.loadConfigProposal(mux.Vars(r)["id"])
 	if err != nil {
 		api.writeManagedError(w, err, http.StatusNotFound)
 		return
@@ -50,7 +50,7 @@ func (api *ManagementAPI) applyProposalRecord(record *configProposalRecord, revi
 	requiredApprovers := requiredProposalApprovers(api.gateway.GetConfig(), record)
 	if proposalApprovalCount(api.gateway.GetConfig(), record) < requiredApprovers {
 		record.Status = proposalStatusAfterApproval(api.gateway.GetConfig(), record)
-		if err := saveConfigProposalRecord(record); err != nil {
+		if err := api.saveConfigProposalRecord(record); err != nil {
 			api.logger.Warn("Proposal approval recorded but failed to persist before apply gate", logging.Error(err))
 		}
 		return nil, http.StatusConflict, managedProposalConflict(fmt.Sprintf("Proposal requires %d approval(s) before apply; current fresh approvals: %d", requiredApprovers, proposalApprovalCount(api.gateway.GetConfig(), record)), nil)
@@ -63,14 +63,14 @@ func (api *ManagementAPI) applyProposalRecord(record *configProposalRecord, revi
 	}
 	if !record.NotBefore.IsZero() && now.Before(record.NotBefore) {
 		record.Status = proposalStatusAfterApproval(api.gateway.GetConfig(), record)
-		if err := saveConfigProposalRecord(record); err != nil {
+		if err := api.saveConfigProposalRecord(record); err != nil {
 			api.logger.Warn("Proposal approval recorded but failed to persist before not_before gate", logging.Error(err))
 		}
 		return nil, http.StatusConflict, managedProposalConflict(fmt.Sprintf("Proposal cannot be applied before %s", record.NotBefore.Format(time.RFC3339)), nil)
 	}
 	if err := api.enforceProposalBlackoutWindow(record.Action, now); err != nil {
 		record.Status = proposalStatusAfterApproval(api.gateway.GetConfig(), record)
-		if errSave := saveConfigProposalRecord(record); errSave != nil {
+		if errSave := api.saveConfigProposalRecord(record); errSave != nil {
 			api.logger.Warn("Proposal approval recorded but failed to persist before blackout gate", logging.Error(errSave))
 		}
 		return nil, http.StatusConflict, err
@@ -102,13 +102,13 @@ func (api *ManagementAPI) applyProposalRecord(record *configProposalRecord, revi
 	record.AppliedAt = record.ReviewedAt
 	record.ReviewedBy = reviewer
 	record.ReviewNote = reviewNote
-	revisions, err := listConfigRevisions()
+	revisions, err := api.listConfigRevisions()
 	if err == nil && len(revisions) > 0 {
 		if latest, ok := revisions[0]["id"].(string); ok {
 			record.RevisionID = latest
 		}
 	}
-	if err := saveConfigProposalRecord(record); err != nil {
+	if err := api.saveConfigProposalRecord(record); err != nil {
 		api.logger.Warn("Proposal applied but failed to update proposal record", logging.Error(err))
 	}
 	result := map[string]interface{}{
@@ -137,7 +137,7 @@ func (api *ManagementAPI) applyProposalRecord(record *configProposalRecord, revi
 }
 
 func (api *ManagementAPI) promoteProposal(w http.ResponseWriter, r *http.Request) {
-	record, err := loadConfigProposal(mux.Vars(r)["id"])
+	record, err := api.loadConfigProposal(mux.Vars(r)["id"])
 	if err != nil {
 		api.writeManagedError(w, err, http.StatusNotFound)
 		return
@@ -174,68 +174,46 @@ func (api *ManagementAPI) promoteProposal(w http.ResponseWriter, r *http.Request
 		api.writeManagedError(w, managedProposalVerificationError("Failed to clone promoted proposal", err), http.StatusInternalServerError)
 		return
 	}
-	canaryPercent, err := proposalCanaryPercentFromRequest(r, record)
+	canaryControls, err := proposalCanaryControlsFromRequest(r, record)
 	if err != nil {
 		api.writeManagedError(w, err, http.StatusBadRequest)
 		return
 	}
-	canarySteps, err := proposalCanaryStepsFromRequest(r, record)
-	if err != nil {
-		api.writeManagedError(w, err, http.StatusBadRequest)
-		return
+	draft := configProposalDraft{
+		Action:            record.Action,
+		Strategy:          record.Strategy,
+		Proposer:          proposer,
+		Environment:       environment,
+		PromotedFrom:      record.ID,
+		SourceConfigHash:  record.ConfigHash,
+		Label:             label,
+		Note:              note,
+		ChangeRef:         changeRef,
+		NotBefore:         notBefore,
+		RequiredApprovals: requiredProposalApprovers(api.gateway.GetConfig(), record),
+		Summary:           record.Summary,
+		Config:            clonedCfg,
 	}
-	canaryMinRequests, err := proposalCanaryMinRequestsFromRequest(r, record)
-	if err != nil {
-		api.writeManagedError(w, err, http.StatusBadRequest)
-		return
-	}
-	canaryMaxErrorRate, err := proposalCanaryMaxErrorRateFromRequest(r, record)
-	if err != nil {
-		api.writeManagedError(w, err, http.StatusBadRequest)
-		return
-	}
-	canaryMaxP95Latency, err := proposalCanaryMaxP95LatencyFromRequest(r, record)
-	if err != nil {
-		api.writeManagedError(w, err, http.StatusBadRequest)
-		return
-	}
-	canaryAutoReconcile, err := proposalCanaryAutoReconcileFromRequest(r, record)
-	if err != nil {
-		api.writeManagedError(w, err, http.StatusBadRequest)
-		return
-	}
-	canaryAutoInterval, err := proposalCanaryAutoIntervalFromRequest(r, record)
-	if err != nil {
-		api.writeManagedError(w, err, http.StatusBadRequest)
-		return
-	}
-	canaryAutoReviewer := proposalCanaryAutoReviewerFromRequest(r, record)
-	promotedID, err := saveConfigProposal(record.Action, record.Strategy, proposer, environment, record.ID, record.ConfigHash, proposalCanaryServicesFromRequest(r, record), proposalCanaryRoutesFromRequest(r, record), proposalCanaryHeadersFromRequest(r, record), canaryPercent, canarySteps, canaryMinRequests, canaryMaxErrorRate, canaryMaxP95Latency, canaryAutoReconcile, canaryAutoInterval, canaryAutoReviewer, label, note, changeRef, notBefore, requiredProposalApprovers(api.gateway.GetConfig(), record), record.Summary, clonedCfg)
+	canaryControls.applyToDraft(&draft)
+	promotedID, err := api.saveConfigProposalDraft(draft)
 	if err != nil {
 		api.writeManagedError(w, managedProposalConflict("Failed to promote proposal", err), http.StatusInternalServerError)
 		return
 	}
+	data := map[string]interface{}{
+		"proposal_id":    promotedID,
+		"promoted_from":  record.ID,
+		"environment":    environment,
+		"not_before":     notBefore,
+		"required_count": requiredProposalApprovers(api.gateway.GetConfig(), record),
+	}
+	for key, value := range canaryControls.responseFields() {
+		data[key] = value
+	}
 	api.writeJSON(w, APIResponse{
 		Success: true,
 		Message: "Proposal promoted successfully",
-		Data: map[string]interface{}{
-			"proposal_id":            promotedID,
-			"promoted_from":          record.ID,
-			"environment":            environment,
-			"not_before":             notBefore,
-			"canary_services":        proposalCanaryServicesFromRequest(r, record),
-			"canary_routes":          proposalCanaryRoutesFromRequest(r, record),
-			"canary_headers":         proposalCanaryHeadersFromRequest(r, record),
-			"canary_percent":         canaryPercent,
-			"canary_steps":           canarySteps,
-			"canary_min_requests":    canaryMinRequests,
-			"canary_max_error_rate":  canaryMaxErrorRate,
-			"canary_max_p95_latency": canaryMaxP95Latency,
-			"canary_auto":            canaryAutoReconcile,
-			"canary_auto_interval":   canaryAutoInterval,
-			"canary_auto_reviewer":   canaryAutoReviewer,
-			"required_count":         requiredProposalApprovers(api.gateway.GetConfig(), record),
-		},
+		Data:    data,
 	})
 	api.emitProposalEvent("proposal.promoted", record, map[string]interface{}{
 		"promoted_proposal_id": promotedID,
@@ -245,7 +223,7 @@ func (api *ManagementAPI) promoteProposal(w http.ResponseWriter, r *http.Request
 }
 
 func (api *ManagementAPI) rejectProposal(w http.ResponseWriter, r *http.Request) {
-	record, err := loadConfigProposal(mux.Vars(r)["id"])
+	record, err := api.loadConfigProposal(mux.Vars(r)["id"])
 	if err != nil {
 		api.writeManagedError(w, err, http.StatusNotFound)
 		return
@@ -267,7 +245,7 @@ func (api *ManagementAPI) rejectProposal(w http.ResponseWriter, r *http.Request)
 	record.ReviewedAt = time.Now().UTC()
 	record.ReviewedBy = reviewer
 	record.ReviewNote = reviewNote
-	if err := saveConfigProposalRecord(record); err != nil {
+	if err := api.saveConfigProposalRecord(record); err != nil {
 		api.writeManagedError(w, managedProposalConflict("Failed to reject proposal", err), http.StatusInternalServerError)
 		return
 	}

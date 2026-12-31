@@ -73,36 +73,52 @@ func (g *Gateway) handleBFFRoute(w http.ResponseWriter, r *http.Request, route c
 		return
 	}
 	if err := enforceRouteProtocol(r, route); err != nil {
-		writePolicyError(g, route, w, http.StatusBadRequest, "protocol", err.Error())
+		writePolicyError(g, route, w, http.StatusBadRequest, "protocol", err.Error(), r)
 		return
 	}
 	if err := enforceRequiredRequestHeaders(r, route); err != nil {
-		writePolicyError(g, route, w, http.StatusBadRequest, "required_header", err.Error())
+		writePolicyError(g, route, w, http.StatusBadRequest, "required_header", err.Error(), r)
+		return
+	}
+	if err := enforceGeoIPPolicy(g, r, route); err != nil {
+		writePolicyError(g, route, w, http.StatusForbidden, "geoip_policy", err.Error(), r)
+		return
+	}
+	if err := enforceAgentContext(r, route); err != nil {
+		writePolicyError(g, route, w, http.StatusBadRequest, "agent_context", err.Error(), r)
+		return
+	}
+	if err := enforceAgentActionID(r, route); err != nil {
+		writePolicyError(g, route, w, http.StatusBadRequest, "agent_action_id", err.Error(), r)
+		return
+	}
+	if err := g.enforceAgentApproval(r, route); err != nil {
+		writePolicyError(g, route, w, http.StatusBadRequest, "agent_approval", err.Error(), r)
 		return
 	}
 	applyQueryTransforms(r, route)
 	if err := enforceRequestBodyLimit(r, route); err != nil {
-		writePolicyError(g, route, w, http.StatusRequestEntityTooLarge, "request_body_size", err.Error())
+		writePolicyError(g, route, w, http.StatusRequestEntityTooLarge, "request_body_size", err.Error(), r)
 		return
 	}
 	if err := enforceAllowedModels(r, route); err != nil {
-		writePolicyError(g, route, w, http.StatusForbidden, "model_allowlist", err.Error())
+		writePolicyError(g, route, w, http.StatusForbidden, "model_allowlist", err.Error(), r)
 		return
 	}
 	if err := enforceAllowedTools(r, route); err != nil {
-		writePolicyError(g, route, w, http.StatusForbidden, "tool_allowlist", err.Error())
+		writePolicyError(g, route, w, http.StatusForbidden, "tool_allowlist", err.Error(), r)
 		return
 	}
 	if err := enforceTokenBudgets(r, route); err != nil {
-		writePolicyError(g, route, w, http.StatusForbidden, "token_budget", err.Error())
+		writePolicyError(g, route, w, http.StatusForbidden, "token_budget", err.Error(), r)
 		return
 	}
 	if err := enforceConversationBudgets(r, route); err != nil {
-		writePolicyError(g, route, w, http.StatusForbidden, "conversation_budget", err.Error())
+		writePolicyError(g, route, w, http.StatusForbidden, "conversation_budget", err.Error(), r)
 		return
 	}
 	if err := enforceRequestBodyPatterns(r, route); err != nil {
-		writePolicyError(g, route, w, http.StatusForbidden, "request_content_policy", err.Error())
+		writePolicyError(g, route, w, http.StatusForbidden, "request_content_policy", err.Error(), r)
 		return
 	}
 
@@ -115,6 +131,16 @@ func (g *Gateway) handleBFFRoute(w http.ResponseWriter, r *http.Request, route c
 	bffRequest := withBFFRequestBodyCache(r.WithContext(ctx))
 	if err := validateBFFRequestJSON(bffRequest, route); err != nil {
 		writeBFFError(w, bffRequest, route, http.StatusBadRequest, "BFF request validation failed", err.Error())
+		return
+	}
+	if err := g.enforceAgentActionReplay(bffRequest, route); err != nil {
+		status, reason := agentActionReplayPolicyStatusReason(err)
+		writePolicyError(g, route, w, status, reason, err.Error(), bffRequest)
+		return
+	}
+	if err := g.enforceAgentApprovalReplay(bffRequest, route); err != nil {
+		status, reason := agentApprovalReplayPolicyStatusReason(err)
+		writePolicyError(g, route, w, status, reason, err.Error(), bffRequest)
 		return
 	}
 
@@ -1095,6 +1121,7 @@ func applyBFFResponseHeaders(w http.ResponseWriter, r *http.Request, route confi
 	if requestID := GetRequestID(r); requestID != "" {
 		w.Header().Set("X-Request-Id", requestID)
 	}
+	setAgentActionIDHeader(w.Header(), r)
 	if route.BFF == nil {
 		return nil
 	}
@@ -2018,6 +2045,7 @@ func writeBFFError(w http.ResponseWriter, r *http.Request, route config.RouterCo
 	if requestID := GetRequestID(r); requestID != "" {
 		w.Header().Set("X-Request-Id", requestID)
 	}
+	setAgentActionIDHeader(w.Header(), r)
 	w.WriteHeader(statusCode)
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"error":   message,

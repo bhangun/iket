@@ -4,17 +4,27 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
 
+var (
+	cliConfigLockTimeout      = 5 * time.Second
+	cliConfigLockPollInterval = 25 * time.Millisecond
+	cliConfigLockStaleAfter   = 30 * time.Second
+)
+
 type Context struct {
-	ServerURL  string `yaml:"server_url"`
-	CertFile   string `yaml:"cert_file"`
-	KeyFile    string `yaml:"key_file"`
-	CAFile     string `yaml:"ca_file"`
-	SkipVerify bool   `yaml:"skip_verify"`
-	Strict     bool   `yaml:"strict"`
+	ServerURL         string `yaml:"server_url"`
+	CertFile          string `yaml:"cert_file"`
+	KeyFile           string `yaml:"key_file"`
+	CAFile            string `yaml:"ca_file"`
+	SkipVerify        bool   `yaml:"skip_verify"`
+	Strict            bool   `yaml:"strict"`
+	InstanceID        string `yaml:"instance_id,omitempty"`
+	ServerFingerprint string `yaml:"server_fingerprint,omitempty"`
 }
 
 type CLIConfig struct {
@@ -77,11 +87,13 @@ func loadCLIConfig() (*CLIConfig, error) {
 func (c *CLIConfig) GetCurrentContext() Context {
 	// Environment variables always take precedence
 	envCtx := Context{
-		ServerURL:  os.Getenv("IKET_SERVER_URL"),
-		CertFile:   os.Getenv("IKET_CERT_FILE"),
-		KeyFile:    os.Getenv("IKET_KEY_FILE"),
-		CAFile:     os.Getenv("IKET_CA_FILE"),
-		SkipVerify: os.Getenv("IKET_SKIP_VERIFY") == "true" || os.Getenv("IKET_SKIP_VERIFY") == "1",
+		ServerURL:         os.Getenv("IKET_SERVER_URL"),
+		CertFile:          os.Getenv("IKET_CERT_FILE"),
+		KeyFile:           os.Getenv("IKET_KEY_FILE"),
+		CAFile:            os.Getenv("IKET_CA_FILE"),
+		SkipVerify:        os.Getenv("IKET_SKIP_VERIFY") == "true" || os.Getenv("IKET_SKIP_VERIFY") == "1",
+		InstanceID:        os.Getenv("IKET_INSTANCE_ID"),
+		ServerFingerprint: os.Getenv("IKET_SERVER_FINGERPRINT"),
 	}
 
 	if envCtx.ServerURL != "" {
@@ -101,12 +113,42 @@ func (c *CLIConfig) GetCurrentContext() Context {
 }
 
 func saveCLIConfig(cfg *CLIConfig) error {
-	home, err := os.UserHomeDir()
+	configPath, err := cliConfigPath()
 	if err != nil {
 		return err
 	}
+	return withCLIConfigLock(configPath, func() error {
+		return saveCLIConfigUnlocked(configPath, cfg)
+	})
+}
 
-	configDir := filepath.Join(home, ".iket")
+func updateCLIConfig(mutator func(*CLIConfig) error) error {
+	configPath, err := cliConfigPath()
+	if err != nil {
+		return err
+	}
+	return withCLIConfigLock(configPath, func() error {
+		cfg, err := loadCLIConfig()
+		if err != nil {
+			return err
+		}
+		if err := mutator(cfg); err != nil {
+			return err
+		}
+		return saveCLIConfigUnlocked(configPath, cfg)
+	})
+}
+
+func cliConfigPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".iket", "cli-config.yaml"), nil
+}
+
+func saveCLIConfigUnlocked(configPath string, cfg *CLIConfig) error {
+	configDir := filepath.Dir(configPath)
 	if err := os.MkdirAll(configDir, 0700); err != nil {
 		return err
 	}
@@ -116,5 +158,126 @@ func saveCLIConfig(cfg *CLIConfig) error {
 		return err
 	}
 
-	return os.WriteFile(filepath.Join(configDir, "cli-config.yaml"), data, 0600)
+	return writeCLIConfigFileAtomically(configPath, data)
+}
+
+func withCLIConfigLock(configPath string, fn func() error) error {
+	configDir := filepath.Dir(configPath)
+	if err := os.MkdirAll(configDir, 0700); err != nil {
+		return err
+	}
+	lockPath := configPath + ".lock"
+	deadline := time.Now().Add(cliConfigLockTimeout)
+	for {
+		lockFile, err := os.OpenFile(lockPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err == nil {
+			token := newCLIConfigLockToken()
+			if _, err := fmt.Fprintf(lockFile, "token: %s\npid: %d\ncreated_at: %s\n", token, os.Getpid(), time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+				_ = lockFile.Close()
+				_ = os.Remove(lockPath)
+				return err
+			}
+			if err := lockFile.Close(); err != nil {
+				_ = os.Remove(lockPath)
+				return err
+			}
+			defer removeOwnedCLIConfigLock(lockPath, token)
+			return fn()
+		}
+		if !os.IsExist(err) {
+			return err
+		}
+		now := time.Now()
+		removed, err := removeStaleCLIConfigLock(lockPath, now)
+		if err != nil {
+			return err
+		}
+		if removed {
+			continue
+		}
+		if now.After(deadline) {
+			return fmt.Errorf("timed out waiting for CLI config lock %s", lockPath)
+		}
+		time.Sleep(cliConfigLockPollInterval)
+	}
+}
+
+func newCLIConfigLockToken() string {
+	return fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UTC().UnixNano())
+}
+
+func removeOwnedCLIConfigLock(lockPath, token string) {
+	data, err := os.ReadFile(lockPath)
+	if err != nil {
+		return
+	}
+	if !strings.Contains(string(data), "token: "+token+"\n") {
+		return
+	}
+	_ = os.Remove(lockPath)
+}
+
+func removeStaleCLIConfigLock(lockPath string, now time.Time) (bool, error) {
+	if cliConfigLockStaleAfter <= 0 {
+		return false, nil
+	}
+	info, err := os.Lstat(lockPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return false, fmt.Errorf("CLI config lock %s is a symlink", lockPath)
+	}
+	if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("CLI config lock %s is not a regular file", lockPath)
+	}
+	if now.Sub(info.ModTime()) < cliConfigLockStaleAfter {
+		return false, nil
+	}
+	if err := os.Remove(lockPath); err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+func writeCLIConfigFileAtomically(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	removeTmp := true
+	defer func() {
+		if removeTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if err := tmp.Chmod(0600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	removeTmp = false
+	return os.Chmod(path, 0600)
 }

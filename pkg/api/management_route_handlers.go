@@ -2,12 +2,13 @@ package api
 
 import (
 	"encoding/json"
-	"github.com/bhangun/iket/pkg/config"
-	coreerrors "github.com/bhangun/iket/pkg/core/errors"
-	"github.com/gorilla/mux"
 	"net"
 	"net/http"
 	"strings"
+
+	"github.com/bhangun/iket/pkg/config"
+	coreerrors "github.com/bhangun/iket/pkg/core/errors"
+	"github.com/gorilla/mux"
 )
 
 // Route Response
@@ -67,20 +68,15 @@ func (api *ManagementAPI) getRouteDetails(w http.ResponseWriter, r *http.Request
 
 func (api *ManagementAPI) createRoute(w http.ResponseWriter, r *http.Request) {
 	dryRun := r.URL.Query().Get("dry_run") == "true"
-	var req struct {
-		ServiceName string              `json:"service_name"`
-		Route       config.RouterConfig `json:"route"`
-		Path        string              `json:"path"`
-		Method      string              `json:"method"`
-		Methods     []string            `json:"methods"`
-		RequireAuth bool                `json:"requireAuth"`
-		StripPath   bool                `json:"stripPath"`
-		RequireJwt  bool                `json:"requireJwt"`
-		Enabled     *bool               `json:"enabled"`
-		Backends    []config.Backend    `json:"backend"`
+	var req managementRouteCreateRequest
+	if err := decodeLimitedManagementJSONBody(w, r, maxRouteMutationRequestBytes, &req); err != nil {
+		err = managementPayloadDecodeError(err, coreerrors.CodeValidationError, "Invalid route configuration")
+		api.writeManagedError(w, err, http.StatusBadRequest)
+		return
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		api.writeManagedError(w, managedValidationError("Invalid route configuration", err), http.StatusBadRequest)
+	routeConfig, err := req.RouteConfig()
+	if err != nil {
+		api.writeManagedError(w, managedValidationError(err.Error(), nil), http.StatusBadRequest)
 		return
 	}
 	cfg := api.gateway.GetConfig()
@@ -88,20 +84,6 @@ func (api *ManagementAPI) createRoute(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		api.writeManagedError(w, managedConfigError("Failed to prepare configuration update", err), http.StatusInternalServerError)
 		return
-	}
-	routeConfig := req.Route
-	if routeConfig.Path == "" {
-		routeConfig.Path = req.Path
-		routeConfig.Method = req.Method
-		routeConfig.Methods = req.Methods
-		routeConfig.RequireAuth = req.RequireAuth
-		routeConfig.StripPath = req.StripPath
-		routeConfig.RequireJwt = req.RequireJwt
-		routeConfig.Enabled = req.Enabled
-		routeConfig.Backends = req.Backends
-	}
-	if routeConfig.Enabled == nil {
-		routeConfig.Enabled = config.NewBool(true)
 	}
 	if routeConfig.Path == "" || req.ServiceName == "" {
 		api.writeManagedError(w, managedRequiredFieldError("service_name and route.path are required"), http.StatusBadRequest)
@@ -183,8 +165,9 @@ func getIP(r *http.Request) string {
 func (api *ManagementAPI) updateRoute(w http.ResponseWriter, r *http.Request) {
 	dryRun := r.URL.Query().Get("dry_run") == "true"
 	var raw map[string]interface{}
-	if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
-		api.writeManagedError(w, managedValidationError("Invalid update data", err), http.StatusBadRequest)
+	if err := decodeLimitedManagementJSONBody(w, r, maxRouteMutationRequestBytes, &raw); err != nil {
+		err = managementPayloadDecodeError(err, coreerrors.CodeValidationError, "Invalid update data")
+		api.writeManagedError(w, err, http.StatusBadRequest)
 		return
 	}
 	updateBytes, _ := json.Marshal(raw)

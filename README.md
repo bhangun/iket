@@ -25,7 +25,9 @@ Iket is a lightweight, extensible API gateway written in Go with secure remote a
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/bhangun/iket/main/scripts/install.sh | bash
+iket update status
 iket server run
+iket migrate
 iket setup
 iket gateway status
 ```
@@ -38,8 +40,10 @@ iket gateway status
 - [API Key Management](https://iket-gateway.github.io/docs/api-key-management/)
 - [Plugin Quickstart](https://iket-gateway.github.io/docs/plugin-quickstart/)
 - [Config Storage](https://iket-gateway.github.io/docs/config-storage/)
+- [Identity Federation & Advanced Auth Roadmap](https://iket-gateway.github.io/docs/identity-federation/)
 - [Editions & Capabilities](https://iket-gateway.github.io/docs/editions/)
 - [API Reference](https://iket-gateway.github.io/docs/api-specification/)
+- [Contributing to Iket](https://iket-gateway.github.io/docs/contributing/)
 
 ## Contributor guidance
 

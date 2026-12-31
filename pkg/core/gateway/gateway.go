@@ -3,6 +3,7 @@ package gateway
 import (
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/bhangun/iket/pkg/config"
 	"github.com/bhangun/iket/pkg/core/errors"
@@ -27,6 +28,9 @@ type Gateway struct {
 	mu       sync.RWMutex
 	shutdown chan struct{}
 
+	geoIPMu       sync.RWMutex
+	geoIPResolver *geoIPResolver
+
 	backendStateMu sync.RWMutex
 	backendState   map[string]backendRuntimeState
 
@@ -42,11 +46,26 @@ type Gateway struct {
 	concurrencyStateMu sync.Mutex
 	concurrencyState   map[string]*routeConcurrencyBucket
 
+	agentActionStateMu sync.Mutex
+	agentActionState   map[string]time.Time
+
+	agentApprovalStateMu sync.Mutex
+	agentApprovalState   map[string]time.Time
+
 	limitHitStateMu sync.RWMutex
 	limitHitState   routeLimitHitRuntimeState
 
 	policyStateMu sync.RWMutex
 	policyState   policyHitRuntimeState
+
+	jwksCacheMu sync.RWMutex
+	jwksCache   map[string]jwksCacheEntry
+
+	oidcDiscoveryCacheMu sync.RWMutex
+	oidcDiscoveryCache   map[string]oidcDiscoveryCacheEntry
+
+	introspectionCacheMu sync.RWMutex
+	introspectionCache   map[string]introspectionCacheEntry
 
 	version        string
 	pluginRegistry *plugin.Registry
@@ -74,17 +93,19 @@ func NewGateway(deps Dependencies, version string) (*Gateway, error) {
 	}
 
 	gateway := &Gateway{
-		config:           deps.Config,
-		configProvider:   deps.ConfigProvider,
-		router:           mux.NewRouter(),
-		metrics:          deps.Metrics,
-		logger:           deps.Logger,
-		shutdown:         make(chan struct{}),
-		backendState:     make(map[string]backendRuntimeState),
-		bffCache:         make(map[string]bffCacheEntry),
-		bffCoalesce:      make(map[string]*bffCoalescedCall),
-		rateLimitState:   make(map[string]*routeRateLimitBucket),
-		concurrencyState: make(map[string]*routeConcurrencyBucket),
+		config:             deps.Config,
+		configProvider:     deps.ConfigProvider,
+		router:             mux.NewRouter(),
+		metrics:            deps.Metrics,
+		logger:             deps.Logger,
+		shutdown:           make(chan struct{}),
+		backendState:       make(map[string]backendRuntimeState),
+		bffCache:           make(map[string]bffCacheEntry),
+		bffCoalesce:        make(map[string]*bffCoalescedCall),
+		rateLimitState:     make(map[string]*routeRateLimitBucket),
+		concurrencyState:   make(map[string]*routeConcurrencyBucket),
+		agentActionState:   make(map[string]time.Time),
+		agentApprovalState: make(map[string]time.Time),
 		limitHitState: routeLimitHitRuntimeState{
 			ByType:  make(map[string]int),
 			ByRoute: make(map[string]routeLimitHitRouteRuntimeEntry),
@@ -93,12 +114,20 @@ func NewGateway(deps Dependencies, version string) (*Gateway, error) {
 			ByReason: make(map[string]int),
 			ByRoute:  make(map[string]policyHitRouteRuntimeState),
 		},
-		version:        version,
-		pluginRegistry: deps.Registry,
+		jwksCache:          make(map[string]jwksCacheEntry),
+		oidcDiscoveryCache: make(map[string]oidcDiscoveryCacheEntry),
+		introspectionCache: make(map[string]introspectionCacheEntry),
+		version:            version,
+		pluginRegistry:     deps.Registry,
 	}
 	if gateway.pluginRegistry == nil {
 		gateway.pluginRegistry = plugin.NewRegistry()
 	}
+	geoIPResolver, err := newGeoIPResolver(deps.Config, gateway.pluginRegistry)
+	if err != nil {
+		return nil, errors.NewConfigError("failed to initialize geoip resolver", err)
+	}
+	gateway.geoIPResolver = geoIPResolver
 
 	return gateway, nil
 }

@@ -2,49 +2,72 @@ package config
 
 // SecurityConfig represents security configuration
 type SecurityConfig struct {
-	TLS                                                TLSConfig                                                    `yaml:"tls"`
-	EnableBasicAuth                                    bool                                                         `yaml:"enableBasicAuth"`
-	BasicAuthUsers                                     map[string]string                                            `yaml:"basicAuthUsers"`
-	IPWhitelist                                        []string                                                     `yaml:"ipWhitelist"`
-	Headers                                            map[string]string                                            `yaml:"headers"`
-	Clients                                            map[string]string                                            `yaml:"clients"` // clientID: clientSecret
-	Jwt                                                JWTConfig                                                    `yaml:"jwt"`
-	MutationPolicy                                     MutationPolicy                                               `yaml:"mutationPolicy,omitempty"`
-	LimitAlertBucketClasses                            map[string]LimitAlertBucketClassConfig                       `yaml:"limitAlertBucketClasses,omitempty" json:"limitAlertBucketClasses,omitempty"`
-	LimiterClassPresets                                map[string]LimiterClassPolicyPreset                          `yaml:"limiterClassPresets,omitempty" json:"limiterClassPresets,omitempty"`
-	LimitClassDigestHiddenStrategyPolicyPresets        map[string]LimitClassDigestHiddenStrategyPolicy              `yaml:"limitClassDigestHiddenStrategyPolicyPresets,omitempty" json:"limitClassDigestHiddenStrategyPolicyPresets,omitempty"`
-	LimitClassDigestProfiles                           map[string]LimitAlertRecipientProfile                        `yaml:"limitClassDigestProfiles,omitempty" json:"limitClassDigestProfiles,omitempty"`
-	LimitClassDigestExplainBundles                     map[string]LimitClassDigestExplainBundle                     `yaml:"limitClassDigestExplainBundles,omitempty" json:"limitClassDigestExplainBundles,omitempty"`
-	LimitClassDigestAssertionExplainBundles            map[string]LimitClassDigestAssertionExplainBundle            `yaml:"limitClassDigestAssertionExplainBundles,omitempty" json:"limitClassDigestAssertionExplainBundles,omitempty"`
-	LimitClassDigestAssertionGroupPresetExplainBundles map[string]LimitClassDigestAssertionGroupPresetExplainBundle `yaml:"limitClassDigestAssertionGroupPresetExplainBundles,omitempty" json:"limitClassDigestAssertionGroupPresetExplainBundles,omitempty"`
-	LimitClassDigestAssertionGroupPresets              map[string]LimitClassDigestAssertionGroupPreset              `yaml:"limitClassDigestAssertionGroupPresets,omitempty" json:"limitClassDigestAssertionGroupPresets,omitempty"`
-	LimitClassDigestAssertionPresets                   map[string]LimitClassDigestAssertionPreset                   `yaml:"limitClassDigestAssertionPresets,omitempty" json:"limitClassDigestAssertionPresets,omitempty"`
-	LimitClassDigestAssertionExplainDiffProfiles       map[string]LimitClassDigestAssertionExplainDiffProfile       `yaml:"limitClassDigestAssertionExplainDiffProfiles,omitempty" json:"limitClassDigestAssertionExplainDiffProfiles,omitempty"`
-	LimitClassDigestExplainDiffProfiles                map[string]LimitClassDigestExplainDiffProfile                `yaml:"limitClassDigestExplainDiffProfiles,omitempty" json:"limitClassDigestExplainDiffProfiles,omitempty"`
-	LimitAlertProfiles                                 map[string]LimitAlertRecipientProfile                        `yaml:"limitAlertProfiles,omitempty" json:"limitAlertProfiles,omitempty"`
-	NotificationWebhooks                               []NotificationWebhook                                        `yaml:"notificationWebhooks,omitempty"`
+	TLS                                                                                                                                TLSConfig                                                                  `yaml:"tls"`
+	EnableBasicAuth                                                                                                                    bool                                                                       `yaml:"enableBasicAuth"`
+	BasicAuthUsers                                                                                                                     map[string]string                                                          `yaml:"basicAuthUsers"`
+	IPWhitelist                                                                                                                        []string                                                                   `yaml:"ipWhitelist"`
+	Headers                                                                                                                            map[string]string                                                          `yaml:"headers"`
+	Clients                                                                                                                            map[string]string                                                          `yaml:"clients"` // clientID: clientSecret
+	Jwt                                                                                                                                JWTConfig                                                                  `yaml:"jwt"`
+	GeoIP                                                                                                                              GeoIPConfig                                                                `yaml:"geoip,omitempty" json:"geoip,omitempty"`
+	MutationPolicy                                                                                                                     MutationPolicy                                                             `yaml:"mutationPolicy,omitempty"`
+	LimitAlertBucketClasses                                                                                                            map[string]LimitAlertBucketClassConfig                                     `yaml:"limitAlertBucketClasses,omitempty" json:"limitAlertBucketClasses,omitempty"`
+	LimiterClassPresets                                                                                                                map[string]LimiterClassPolicyPreset                                        `yaml:"limiterClassPresets,omitempty" json:"limiterClassPresets,omitempty"`
+	LimitClassDigestHiddenStrategyPolicyPresets                                                                                        map[string]LimitClassDigestHiddenStrategyPolicy                            `yaml:"limitClassDigestHiddenStrategyPolicyPresets,omitempty" json:"limitClassDigestHiddenStrategyPolicyPresets,omitempty"`
+	LimitClassDigestProfiles                                                                                                           map[string]LimitAlertRecipientProfile                                      `yaml:"limitClassDigestProfiles,omitempty" json:"limitClassDigestProfiles,omitempty"`
+	LimitClassDigestExplainBundles                                                                                                     map[string]LimitClassDigestExplainBundle                                   `yaml:"limitClassDigestExplainBundles,omitempty" json:"limitClassDigestExplainBundles,omitempty"`
+	LimitClassDigestAssertionExplainBundles                                                                                            map[string]LimitClassDigestAssertionExplainBundle                          `yaml:"limitClassDigestAssertionExplainBundles,omitempty" json:"limitClassDigestAssertionExplainBundles,omitempty"`
+	LimitClassDigestAssertionGroupPresetExplainBundles                                                                                 map[string]LimitClassDigestAssertionGroupPresetExplainBundle               `yaml:"limitClassDigestAssertionGroupPresetExplainBundles,omitempty" json:"limitClassDigestAssertionGroupPresetExplainBundles,omitempty"`
+	LimitClassDigestAssertionGroupPresetExplainAssertionBundles                                                                        map[string]LimitClassDigestAssertionGroupPresetExplainAssertionBundle      `yaml:"limitClassDigestAssertionGroupPresetExplainAssertionBundles,omitempty" json:"limitClassDigestAssertionGroupPresetExplainAssertionBundles,omitempty"`
+	LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundles                                                      map[string]LimitClassDigestExplainBundle                                   `yaml:"limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundles,omitempty" json:"limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundles,omitempty"`
+	LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundles                              map[string]LimitClassDigestExplainBundle                                   `yaml:"limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundles,omitempty" json:"limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundles,omitempty"`
+	LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundles      map[string]LimitClassDigestExplainBundle                                   `yaml:"limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundles,omitempty" json:"limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundles,omitempty"`
+	LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfiles map[string]LimitClassDigestExplainBundleDiffProfile                        `yaml:"limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfiles,omitempty" json:"limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfiles,omitempty"`
+	LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfiles                         map[string]LimitClassDigestExplainBundleDiffProfile                        `yaml:"limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfiles,omitempty" json:"limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfiles,omitempty"`
+	LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfiles                                                 map[string]LimitClassDigestExplainBundleDiffProfile                        `yaml:"limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfiles,omitempty" json:"limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfiles,omitempty"`
+	LimitClassDigestAssertionGroupPresetExplainAssertionPresets                                                                        map[string]LimitClassDigestAssertionGroupPresetExplainAssertionPreset      `yaml:"limitClassDigestAssertionGroupPresetExplainAssertionPresets,omitempty" json:"limitClassDigestAssertionGroupPresetExplainAssertionPresets,omitempty"`
+	LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles                                                                   map[string]LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfile `yaml:"limitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles,omitempty" json:"limitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles,omitempty"`
+	LimitClassDigestAssertionGroupPresetExplainDiffProfiles                                                                            map[string]LimitClassDigestAssertionGroupPresetExplainDiffProfile          `yaml:"limitClassDigestAssertionGroupPresetExplainDiffProfiles,omitempty" json:"limitClassDigestAssertionGroupPresetExplainDiffProfiles,omitempty"`
+	LimitClassDigestAssertionGroupPresets                                                                                              map[string]LimitClassDigestAssertionGroupPreset                            `yaml:"limitClassDigestAssertionGroupPresets,omitempty" json:"limitClassDigestAssertionGroupPresets,omitempty"`
+	LimitClassDigestAssertionPresets                                                                                                   map[string]LimitClassDigestAssertionPreset                                 `yaml:"limitClassDigestAssertionPresets,omitempty" json:"limitClassDigestAssertionPresets,omitempty"`
+	LimitClassDigestAssertionExplainDiffProfiles                                                                                       map[string]LimitClassDigestAssertionExplainDiffProfile                     `yaml:"limitClassDigestAssertionExplainDiffProfiles,omitempty" json:"limitClassDigestAssertionExplainDiffProfiles,omitempty"`
+	LimitClassDigestExplainDiffProfiles                                                                                                map[string]LimitClassDigestExplainDiffProfile                              `yaml:"limitClassDigestExplainDiffProfiles,omitempty" json:"limitClassDigestExplainDiffProfiles,omitempty"`
+	RoutePolicyDiffGateProfiles                                                                                                        map[string]RoutePolicyDiffGateProfile                                      `yaml:"routePolicyDiffGateProfiles,omitempty" json:"routePolicyDiffGateProfiles,omitempty"`
+	LimitAlertProfiles                                                                                                                 map[string]LimitAlertRecipientProfile                                      `yaml:"limitAlertProfiles,omitempty" json:"limitAlertProfiles,omitempty"`
+	NotificationWebhooks                                                                                                               []NotificationWebhook                                                      `yaml:"notificationWebhooks,omitempty"`
+}
+
+type RoutePolicyDiffGateProfile struct {
+	FailOnChange                        bool `yaml:"failOnChange,omitempty" json:"failOnChange,omitempty"`
+	FailOnGuardrailChange               bool `yaml:"failOnGuardrailChange,omitempty" json:"failOnGuardrailChange,omitempty"`
+	FailOnIdentityProjectionChange      bool `yaml:"failOnIdentityProjectionChange,omitempty" json:"failOnIdentityProjectionChange,omitempty"`
+	FailOnGraphQLOperationChange        bool `yaml:"failOnGraphQLOperationChange,omitempty" json:"failOnGraphQLOperationChange,omitempty"`
+	FailOnUnmatchedGraphQLOperation     bool `yaml:"failOnUnmatchedGraphQLOperation,omitempty" json:"failOnUnmatchedGraphQLOperation,omitempty"`
+	FailOnGraphQLOperationCatalogChange bool `yaml:"failOnGraphQLOperationCatalogChange,omitempty" json:"failOnGraphQLOperationCatalogChange,omitempty"`
+	FailOnPresetCatalogChange           bool `yaml:"failOnPresetCatalogChange,omitempty" json:"failOnPresetCatalogChange,omitempty"`
 }
 
 type MutationPolicy struct {
-	Enabled                                                     bool                          `yaml:"enabled,omitempty" json:"enabled,omitempty"`
-	EnforcedScopes                                              []string                      `yaml:"enforcedScopes,omitempty" json:"enforcedScopes,omitempty"`
-	RequireLabel                                                bool                          `yaml:"requireLabel,omitempty" json:"requireLabel,omitempty"`
-	RequireNoteForHighImpact                                    bool                          `yaml:"requireNoteForHighImpact,omitempty" json:"requireNoteForHighImpact,omitempty"`
-	RequireChangeRefForHighImpact                               bool                          `yaml:"requireChangeRefForHighImpact,omitempty" json:"requireChangeRefForHighImpact,omitempty"`
-	RequireDifferentReviewerForProposals                        bool                          `yaml:"requireDifferentReviewerForProposals,omitempty" json:"requireDifferentReviewerForProposals,omitempty"`
-	MinApproversForHighImpactProposals                          int                           `yaml:"minApproversForHighImpactProposals,omitempty" json:"minApproversForHighImpactProposals,omitempty"`
-	RequireNotBeforeForHighImpactProposals                      bool                          `yaml:"requireNotBeforeForHighImpactProposals,omitempty" json:"requireNotBeforeForHighImpactProposals,omitempty"`
-	RequireVerificationForPromotedHighImpactProposals           bool                          `yaml:"requireVerificationForPromotedHighImpactProposals,omitempty" json:"requireVerificationForPromotedHighImpactProposals,omitempty"`
-	RequireShadowEvaluationForPromotedHighImpactProposals       bool                          `yaml:"requireShadowEvaluationForPromotedHighImpactProposals,omitempty" json:"requireShadowEvaluationForPromotedHighImpactProposals,omitempty"`
-	MinShadowHealthyVerificationsForPromotedHighImpactProposals int                           `yaml:"minShadowHealthyVerificationsForPromotedHighImpactProposals,omitempty" json:"minShadowHealthyVerificationsForPromotedHighImpactProposals,omitempty"`
-	MaxProposalAge                                              string                        `yaml:"maxProposalAge,omitempty" json:"maxProposalAge,omitempty"`
-	MaxApprovalAge                                              string                        `yaml:"maxApprovalAge,omitempty" json:"maxApprovalAge,omitempty"`
-	BlockedApplyWindows                                         []MutationApplyWindow         `yaml:"blockedApplyWindows,omitempty" json:"blockedApplyWindows,omitempty"`
-	ProposalQueue                                               ProposalQueuePolicy           `yaml:"proposalQueue,omitempty" json:"proposalQueue,omitempty"`
-	PolicyAlertNotifications                                    PolicyAlertNotificationPolicy `yaml:"policyAlertNotifications,omitempty" json:"policyAlertNotifications,omitempty"`
-	LimitAlertNotifications                                     PolicyAlertNotificationPolicy `yaml:"limitAlertNotifications,omitempty" json:"limitAlertNotifications,omitempty"`
-	LimitClassAlertNotifications                                PolicyAlertNotificationPolicy `yaml:"limitClassAlertNotifications,omitempty" json:"limitClassAlertNotifications,omitempty"`
-	LimitClassSnoozeNotifications                               PolicyAlertNotificationPolicy `yaml:"limitClassSnoozeNotifications,omitempty" json:"limitClassSnoozeNotifications,omitempty"`
+	Enabled                                                     bool                                         `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	EnforcedScopes                                              []string                                     `yaml:"enforcedScopes,omitempty" json:"enforcedScopes,omitempty"`
+	RequireLabel                                                bool                                         `yaml:"requireLabel,omitempty" json:"requireLabel,omitempty"`
+	RequireNoteForHighImpact                                    bool                                         `yaml:"requireNoteForHighImpact,omitempty" json:"requireNoteForHighImpact,omitempty"`
+	RequireChangeRefForHighImpact                               bool                                         `yaml:"requireChangeRefForHighImpact,omitempty" json:"requireChangeRefForHighImpact,omitempty"`
+	RequireDifferentReviewerForProposals                        bool                                         `yaml:"requireDifferentReviewerForProposals,omitempty" json:"requireDifferentReviewerForProposals,omitempty"`
+	MinApproversForHighImpactProposals                          int                                          `yaml:"minApproversForHighImpactProposals,omitempty" json:"minApproversForHighImpactProposals,omitempty"`
+	RequireNotBeforeForHighImpactProposals                      bool                                         `yaml:"requireNotBeforeForHighImpactProposals,omitempty" json:"requireNotBeforeForHighImpactProposals,omitempty"`
+	RequireVerificationForPromotedHighImpactProposals           bool                                         `yaml:"requireVerificationForPromotedHighImpactProposals,omitempty" json:"requireVerificationForPromotedHighImpactProposals,omitempty"`
+	RequireShadowEvaluationForPromotedHighImpactProposals       bool                                         `yaml:"requireShadowEvaluationForPromotedHighImpactProposals,omitempty" json:"requireShadowEvaluationForPromotedHighImpactProposals,omitempty"`
+	MinShadowHealthyVerificationsForPromotedHighImpactProposals int                                          `yaml:"minShadowHealthyVerificationsForPromotedHighImpactProposals,omitempty" json:"minShadowHealthyVerificationsForPromotedHighImpactProposals,omitempty"`
+	MaxProposalAge                                              string                                       `yaml:"maxProposalAge,omitempty" json:"maxProposalAge,omitempty"`
+	MaxApprovalAge                                              string                                       `yaml:"maxApprovalAge,omitempty" json:"maxApprovalAge,omitempty"`
+	BlockedApplyWindows                                         []MutationApplyWindow                        `yaml:"blockedApplyWindows,omitempty" json:"blockedApplyWindows,omitempty"`
+	ProposalQueue                                               ProposalQueuePolicy                          `yaml:"proposalQueue,omitempty" json:"proposalQueue,omitempty"`
+	PolicyAlertNotifications                                    PolicyAlertNotificationPolicy                `yaml:"policyAlertNotifications,omitempty" json:"policyAlertNotifications,omitempty"`
+	LimitAlertNotifications                                     PolicyAlertNotificationPolicy                `yaml:"limitAlertNotifications,omitempty" json:"limitAlertNotifications,omitempty"`
+	LimitClassAlertNotifications                                PolicyAlertNotificationPolicy                `yaml:"limitClassAlertNotifications,omitempty" json:"limitClassAlertNotifications,omitempty"`
+	LimitClassSnoozeNotifications                               PolicyAlertNotificationPolicy                `yaml:"limitClassSnoozeNotifications,omitempty" json:"limitClassSnoozeNotifications,omitempty"`
+	PolicyIncidentHistoryCheckpointAlertPolicies                []PolicyIncidentHistoryCheckpointAlertPolicy `yaml:"policyIncidentHistoryCheckpointAlertPolicies,omitempty" json:"policyIncidentHistoryCheckpointAlertPolicies,omitempty"`
 }
 
 type ProposalQueuePolicy struct {
@@ -90,6 +113,26 @@ type LimitAlertTypePolicy struct {
 	CriticalCount int `yaml:"criticalCount,omitempty" json:"criticalCount,omitempty"`
 }
 
+type PolicyIncidentHistoryCheckpointAlertPolicy struct {
+	Name                    string   `yaml:"name,omitempty" json:"name,omitempty"`
+	Owner                   string   `yaml:"owner,omitempty" json:"owner,omitempty"`
+	Purpose                 string   `yaml:"purpose,omitempty" json:"purpose,omitempty"`
+	Severity                string   `yaml:"severity,omitempty" json:"severity,omitempty"`
+	Statuses                []string `yaml:"statuses,omitempty" json:"statuses,omitempty"`
+	MinPending              int      `yaml:"minPending,omitempty" json:"minPending,omitempty"`
+	LagAfter                string   `yaml:"lagAfter,omitempty" json:"lagAfter,omitempty"`
+	HeartbeatAfter          string   `yaml:"heartbeatAfter,omitempty" json:"heartbeatAfter,omitempty"`
+	LeaseMissing            bool     `yaml:"leaseMissing,omitempty" json:"leaseMissing,omitempty"`
+	LeaseExpired            bool     `yaml:"leaseExpired,omitempty" json:"leaseExpired,omitempty"`
+	LeaseRenewWithin        string   `yaml:"leaseRenewWithin,omitempty" json:"leaseRenewWithin,omitempty"`
+	LeaseRenewalRecommended bool     `yaml:"leaseRenewalRecommended,omitempty" json:"leaseRenewalRecommended,omitempty"`
+	RunbookURL              string   `yaml:"runbookUrl,omitempty" json:"runbookUrl,omitempty"`
+	EscalationTeam          string   `yaml:"escalationTeam,omitempty" json:"escalationTeam,omitempty"`
+	ServiceTier             string   `yaml:"serviceTier,omitempty" json:"serviceTier,omitempty"`
+	BusinessImpact          string   `yaml:"businessImpact,omitempty" json:"businessImpact,omitempty"`
+	RemediationHint         string   `yaml:"remediationHint,omitempty" json:"remediationHint,omitempty"`
+}
+
 type LimitClassDigestHiddenStrategyPolicy struct {
 	DominantMode   string `yaml:"dominantMode,omitempty" json:"dominantMode,omitempty"`
 	MinReasons     int    `yaml:"minReasons,omitempty" json:"minReasons,omitempty"`
@@ -114,6 +157,47 @@ type LimitClassDigestAssertionGroupPresetExplainBundle struct {
 	Presets []string `yaml:"presets,omitempty" json:"presets,omitempty"`
 }
 
+type LimitClassDigestAssertionGroupPresetExplainAssertionBundle struct {
+	Kinds []string `yaml:"kinds,omitempty" json:"kinds,omitempty"`
+}
+
+type LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfile struct {
+	Bundles             []string                                    `yaml:"bundles,omitempty" json:"bundles,omitempty"`
+	Kinds               []string                                    `yaml:"kinds,omitempty" json:"kinds,omitempty"`
+	AllowedChangedKinds []string                                    `yaml:"allowedChangedKinds,omitempty" json:"allowedChangedKinds,omitempty"`
+	ExpectedFromValues  map[string]string                           `yaml:"expectedFromValues,omitempty" json:"expectedFromValues,omitempty"`
+	ExpectedToValues    map[string]string                           `yaml:"expectedToValues,omitempty" json:"expectedToValues,omitempty"`
+	AssertFromPresets   map[string][]string                         `yaml:"assertFromPresets,omitempty" json:"assertFromPresets,omitempty"`
+	AssertToPresets     map[string][]string                         `yaml:"assertToPresets,omitempty" json:"assertToPresets,omitempty"`
+	AssertFromRules     map[string][]string                         `yaml:"assertFromRules,omitempty" json:"assertFromRules,omitempty"`
+	AssertToRules       map[string][]string                         `yaml:"assertToRules,omitempty" json:"assertToRules,omitempty"`
+	AssertFromGroups    map[string][]LimitClassDigestAssertionGroup `yaml:"assertFromGroups,omitempty" json:"assertFromGroups,omitempty"`
+	AssertToGroups      map[string][]LimitClassDigestAssertionGroup `yaml:"assertToGroups,omitempty" json:"assertToGroups,omitempty"`
+}
+
+type LimitClassDigestAssertionGroupPresetExplainDiffProfile struct {
+	FromBundles           []string                                    `yaml:"fromBundles,omitempty" json:"fromBundles,omitempty"`
+	FromPresets           []string                                    `yaml:"fromPresets,omitempty" json:"fromPresets,omitempty"`
+	ToBundles             []string                                    `yaml:"toBundles,omitempty" json:"toBundles,omitempty"`
+	ToPresets             []string                                    `yaml:"toPresets,omitempty" json:"toPresets,omitempty"`
+	AllowedChangedPresets []string                                    `yaml:"allowedChangedPresets,omitempty" json:"allowedChangedPresets,omitempty"`
+	ExpectedFromValues    map[string]string                           `yaml:"expectedFromValues,omitempty" json:"expectedFromValues,omitempty"`
+	ExpectedToValues      map[string]string                           `yaml:"expectedToValues,omitempty" json:"expectedToValues,omitempty"`
+	AssertFromPresets     map[string][]string                         `yaml:"assertFromPresets,omitempty" json:"assertFromPresets,omitempty"`
+	AssertToPresets       map[string][]string                         `yaml:"assertToPresets,omitempty" json:"assertToPresets,omitempty"`
+	AssertFromRules       map[string][]string                         `yaml:"assertFromRules,omitempty" json:"assertFromRules,omitempty"`
+	AssertToRules         map[string][]string                         `yaml:"assertToRules,omitempty" json:"assertToRules,omitempty"`
+	AssertFromGroups      map[string][]LimitClassDigestAssertionGroup `yaml:"assertFromGroups,omitempty" json:"assertFromGroups,omitempty"`
+	AssertToGroups        map[string][]LimitClassDigestAssertionGroup `yaml:"assertToGroups,omitempty" json:"assertToGroups,omitempty"`
+}
+
+type LimitClassDigestAssertionGroupPresetExplainAssertionPreset struct {
+	PresetChain   []string                         `yaml:"presetChain,omitempty" json:"presetChain,omitempty"`
+	ExpectedValue string                           `yaml:"expectedValue,omitempty" json:"expectedValue,omitempty"`
+	Rules         []string                         `yaml:"rules,omitempty" json:"rules,omitempty"`
+	Groups        []LimitClassDigestAssertionGroup `yaml:"groups,omitempty" json:"groups,omitempty"`
+}
+
 type LimitClassDigestAssertionGroup struct {
 	Operator string                           `yaml:"operator,omitempty" json:"operator,omitempty"`
 	Rules    []string                         `yaml:"rules,omitempty" json:"rules,omitempty"`
@@ -134,6 +218,21 @@ type LimitClassDigestAssertionGroupPreset struct {
 type LimitClassDigestExplainDiffProfile struct {
 	FromRole             string                                      `yaml:"fromRole,omitempty" json:"fromRole,omitempty"`
 	ToRole               string                                      `yaml:"toRole,omitempty" json:"toRole,omitempty"`
+	Bundles              []string                                    `yaml:"bundles,omitempty" json:"bundles,omitempty"`
+	Fields               []string                                    `yaml:"fields,omitempty" json:"fields,omitempty"`
+	AllowedChangedFields []string                                    `yaml:"allowedChangedFields,omitempty" json:"allowedChangedFields,omitempty"`
+	ExpectedFromValues   map[string]string                           `yaml:"expectedFromValues,omitempty" json:"expectedFromValues,omitempty"`
+	ExpectedToValues     map[string]string                           `yaml:"expectedToValues,omitempty" json:"expectedToValues,omitempty"`
+	AssertFromPresets    map[string][]string                         `yaml:"assertFromPresets,omitempty" json:"assertFromPresets,omitempty"`
+	AssertToPresets      map[string][]string                         `yaml:"assertToPresets,omitempty" json:"assertToPresets,omitempty"`
+	AssertFromRules      map[string][]string                         `yaml:"assertFromRules,omitempty" json:"assertFromRules,omitempty"`
+	AssertToRules        map[string][]string                         `yaml:"assertToRules,omitempty" json:"assertToRules,omitempty"`
+	AssertFromGroups     map[string][]LimitClassDigestAssertionGroup `yaml:"assertFromGroups,omitempty" json:"assertFromGroups,omitempty"`
+	AssertToGroups       map[string][]LimitClassDigestAssertionGroup `yaml:"assertToGroups,omitempty" json:"assertToGroups,omitempty"`
+}
+
+type LimitClassDigestExplainBundleDiffProfile struct {
+	ProfileChain         []string                                    `yaml:"profileChain,omitempty" json:"profileChain,omitempty"`
 	Bundles              []string                                    `yaml:"bundles,omitempty" json:"bundles,omitempty"`
 	Fields               []string                                    `yaml:"fields,omitempty" json:"fields,omitempty"`
 	AllowedChangedFields []string                                    `yaml:"allowedChangedFields,omitempty" json:"allowedChangedFields,omitempty"`
@@ -405,7 +504,9 @@ type LimitAlertRecipientProfile struct {
 type JWTConfig struct {
 	Enabled       bool     `yaml:"enabled"`
 	Secret        string   `yaml:"secret"`
+	SecretRef     string   `yaml:"secretRef,omitempty" json:"secretRef,omitempty"`
 	Algorithms    []string `yaml:"algorithms"`
 	PublicKeyFile string   `yaml:"publicKeyFile"`
+	PublicKeyRef  string   `yaml:"publicKeyRef,omitempty" json:"publicKeyRef,omitempty"`
 	Required      bool     `yaml:"required"`
 }

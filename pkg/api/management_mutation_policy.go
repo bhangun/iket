@@ -71,7 +71,7 @@ func (api *ManagementAPI) enforceProposalFreshness(record *configProposalRecord,
 		requiredApprovers := requiredProposalApprovers(cfg, record)
 		if approvalCount < requiredApprovers {
 			record.Status = "pending"
-			if err := saveConfigProposalRecord(record); err != nil {
+			if err := api.saveConfigProposalRecord(record); err != nil {
 				api.logger.Warn("Proposal freshness recalculated but failed to persist pending state", logging.Error(err))
 			}
 			return coreerrors.New(coreerrors.CodeProposalStateConflict, fmt.Sprintf("Proposal requires %d fresh approval(s) before apply; current fresh approvals: %d", requiredApprovers, approvalCount))
@@ -92,7 +92,7 @@ func (api *ManagementAPI) enforceProposalExpiration(record *configProposalRecord
 		record.Status = "expired"
 		record.ExpiredAt = now
 		record.ExpirationReason = fmt.Sprintf("proposal exceeded max age of %s", maxAge)
-		if err := saveConfigProposalRecord(record); err != nil {
+		if err := api.saveConfigProposalRecord(record); err != nil {
 			api.logger.Warn("Proposal expired but failed to persist expiration state", logging.Error(err))
 		}
 		return coreerrors.New(coreerrors.CodeProposalStateConflict, fmt.Sprintf("Proposal expired because it exceeded max age of %s", maxAge))
@@ -343,7 +343,7 @@ func (api *ManagementAPI) applyManagedConfigChangeAfterPolicy(cfg *config.Config
 	if err := api.gateway.UpdateConfig(cfg); err != nil {
 		return err
 	}
-	revisionID, err := saveConfigRevision(action, label, note, changeRef, summary, cfg)
+	revisionID, err := api.saveConfigRevision(action, label, note, changeRef, summary, cfg)
 	if err != nil {
 		api.logger.Warn("Configuration updated but failed to record revision",
 			logging.String("action", action),

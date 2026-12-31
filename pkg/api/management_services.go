@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 
@@ -80,8 +79,8 @@ func (api *ManagementAPI) createService(w http.ResponseWriter, r *http.Request) 
 	var req struct {
 		Services []config.Service `json:"services"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		api.writeManagedError(w, managedError(coreerrors.CodeServiceInvalid, "Invalid service definition", err), http.StatusBadRequest)
+	if err := decodeLimitedManagementJSONBody(w, r, maxServiceMutationRequestBytes, &req); err != nil {
+		api.writeManagedError(w, managementPayloadDecodeError(err, coreerrors.CodeServiceInvalid, "Invalid service definition"), http.StatusBadRequest)
 		return
 	}
 
@@ -113,78 +112,31 @@ func (api *ManagementAPI) createService(w http.ResponseWriter, r *http.Request) 
 
 		label, note, changeRef := revisionMetadataFromRequest(r)
 		if proposalOnly {
-			notBefore, err := proposalNotBeforeFromRequest(r)
+			draft, canaryControls, err := api.managedConfigProposalDraftFromRequest(r, "services_replace", strategy, summary, simCfg)
 			if err != nil {
 				api.writeManagedError(w, err, http.StatusBadRequest)
 				return
 			}
-			if err := api.enforceProposalSchedule("services_replace", notBefore); err != nil {
-				api.writeManagedError(w, err, http.StatusBadRequest)
-				return
-			}
-			canaryPercent, err := proposalCanaryPercentFromRequest(r, nil)
-			if err != nil {
-				api.writeManagedError(w, err, http.StatusBadRequest)
-				return
-			}
-			canarySteps, err := proposalCanaryStepsFromRequest(r, nil)
-			if err != nil {
-				api.writeManagedError(w, err, http.StatusBadRequest)
-				return
-			}
-			canaryMinRequests, err := proposalCanaryMinRequestsFromRequest(r, nil)
-			if err != nil {
-				api.writeManagedError(w, err, http.StatusBadRequest)
-				return
-			}
-			canaryMaxErrorRate, err := proposalCanaryMaxErrorRateFromRequest(r, nil)
-			if err != nil {
-				api.writeManagedError(w, err, http.StatusBadRequest)
-				return
-			}
-			canaryMaxP95Latency, err := proposalCanaryMaxP95LatencyFromRequest(r, nil)
-			if err != nil {
-				api.writeManagedError(w, err, http.StatusBadRequest)
-				return
-			}
-			canaryAutoReconcile, err := proposalCanaryAutoReconcileFromRequest(r, nil)
-			if err != nil {
-				api.writeManagedError(w, err, http.StatusBadRequest)
-				return
-			}
-			canaryAutoInterval, err := proposalCanaryAutoIntervalFromRequest(r, nil)
-			if err != nil {
-				api.writeManagedError(w, err, http.StatusBadRequest)
-				return
-			}
-			canaryAutoReviewer := proposalCanaryAutoReviewerFromRequest(r, nil)
-			proposalID, err := saveConfigProposal("services_replace", strategy, proposalProposerFromRequest(r), proposalEnvironmentFromRequest(r), "", "", proposalCanaryServicesFromRequest(r, nil), proposalCanaryRoutesFromRequest(r, nil), proposalCanaryHeadersFromRequest(r, nil), canaryPercent, canarySteps, canaryMinRequests, canaryMaxErrorRate, canaryMaxP95Latency, canaryAutoReconcile, canaryAutoInterval, canaryAutoReviewer, label, note, changeRef, notBefore, requiredProposalApprovers(api.gateway.GetConfig(), &configProposalRecord{Action: "services_replace"}), summary, simCfg)
+			proposalID, err := api.saveConfigProposalDraft(draft)
 			if err != nil {
 				api.writeManagedError(w, managedProposalConflict("Failed to create proposal", err), http.StatusInternalServerError)
 				return
 			}
-			api.writeJSON(w, map[string]interface{}{
-				"success":                true,
-				"proposal_id":            proposalID,
-				"proposal_only":          true,
-				"replaced":               true,
-				"services_count":         len(req.Services),
-				"environment":            proposalEnvironmentFromRequest(r),
-				"not_before":             notBefore,
-				"canary_services":        proposalCanaryServicesFromRequest(r, nil),
-				"canary_routes":          proposalCanaryRoutesFromRequest(r, nil),
-				"canary_headers":         proposalCanaryHeadersFromRequest(r, nil),
-				"canary_percent":         canaryPercent,
-				"canary_steps":           canarySteps,
-				"canary_min_requests":    canaryMinRequests,
-				"canary_max_error_rate":  canaryMaxErrorRate,
-				"canary_max_p95_latency": canaryMaxP95Latency,
-				"canary_auto":            canaryAutoReconcile,
-				"canary_auto_interval":   canaryAutoInterval,
-				"canary_auto_reviewer":   canaryAutoReviewer,
-				"summary":                summary,
-				"message":                fmt.Sprintf("%d service(s) proposed for replacement", len(req.Services)),
-			})
+			response := map[string]interface{}{
+				"success":        true,
+				"proposal_id":    proposalID,
+				"proposal_only":  true,
+				"replaced":       true,
+				"services_count": len(req.Services),
+				"environment":    draft.Environment,
+				"not_before":     draft.NotBefore,
+				"summary":        summary,
+				"message":        fmt.Sprintf("%d service(s) proposed for replacement", len(req.Services)),
+			}
+			for key, value := range canaryControls.responseFields() {
+				response[key] = value
+			}
+			api.writeJSON(w, response)
 			return
 		}
 		if err := api.applyManagedConfigChange(simCfg, "services_replace", label, note, changeRef, summary); err != nil {
@@ -262,79 +214,32 @@ func (api *ManagementAPI) createService(w http.ResponseWriter, r *http.Request) 
 
 	label, note, changeRef := revisionMetadataFromRequest(r)
 	if proposalOnly {
-		notBefore, err := proposalNotBeforeFromRequest(r)
+		draft, canaryControls, err := api.managedConfigProposalDraftFromRequest(r, "services_merge", strategy, summary, simCfg)
 		if err != nil {
 			api.writeManagedError(w, err, http.StatusBadRequest)
 			return
 		}
-		if err := api.enforceProposalSchedule("services_merge", notBefore); err != nil {
-			api.writeManagedError(w, err, http.StatusBadRequest)
-			return
-		}
-		canaryPercent, err := proposalCanaryPercentFromRequest(r, nil)
-		if err != nil {
-			api.writeManagedError(w, err, http.StatusBadRequest)
-			return
-		}
-		canarySteps, err := proposalCanaryStepsFromRequest(r, nil)
-		if err != nil {
-			api.writeManagedError(w, err, http.StatusBadRequest)
-			return
-		}
-		canaryMinRequests, err := proposalCanaryMinRequestsFromRequest(r, nil)
-		if err != nil {
-			api.writeManagedError(w, err, http.StatusBadRequest)
-			return
-		}
-		canaryMaxErrorRate, err := proposalCanaryMaxErrorRateFromRequest(r, nil)
-		if err != nil {
-			api.writeManagedError(w, err, http.StatusBadRequest)
-			return
-		}
-		canaryMaxP95Latency, err := proposalCanaryMaxP95LatencyFromRequest(r, nil)
-		if err != nil {
-			api.writeManagedError(w, err, http.StatusBadRequest)
-			return
-		}
-		canaryAutoReconcile, err := proposalCanaryAutoReconcileFromRequest(r, nil)
-		if err != nil {
-			api.writeManagedError(w, err, http.StatusBadRequest)
-			return
-		}
-		canaryAutoInterval, err := proposalCanaryAutoIntervalFromRequest(r, nil)
-		if err != nil {
-			api.writeManagedError(w, err, http.StatusBadRequest)
-			return
-		}
-		canaryAutoReviewer := proposalCanaryAutoReviewerFromRequest(r, nil)
-		proposalID, err := saveConfigProposal("services_merge", strategy, proposalProposerFromRequest(r), proposalEnvironmentFromRequest(r), "", "", proposalCanaryServicesFromRequest(r, nil), proposalCanaryRoutesFromRequest(r, nil), proposalCanaryHeadersFromRequest(r, nil), canaryPercent, canarySteps, canaryMinRequests, canaryMaxErrorRate, canaryMaxP95Latency, canaryAutoReconcile, canaryAutoInterval, canaryAutoReviewer, label, note, changeRef, notBefore, requiredProposalApprovers(api.gateway.GetConfig(), &configProposalRecord{Action: "services_merge"}), summary, simCfg)
+		proposalID, err := api.saveConfigProposalDraft(draft)
 		if err != nil {
 			api.writeManagedError(w, managedProposalConflict("Failed to create proposal", err), http.StatusInternalServerError)
 			return
 		}
-		api.writeJSON(w, map[string]interface{}{
-			"success":                true,
-			"proposal_id":            proposalID,
-			"proposal_only":          true,
-			"added_services":         addedServices,
-			"added_routes":           addedRoutes,
-			"updated_routes":         updatedRoutes,
-			"environment":            proposalEnvironmentFromRequest(r),
-			"not_before":             notBefore,
-			"canary_services":        proposalCanaryServicesFromRequest(r, nil),
-			"canary_routes":          proposalCanaryRoutesFromRequest(r, nil),
-			"canary_headers":         proposalCanaryHeadersFromRequest(r, nil),
-			"canary_percent":         canaryPercent,
-			"canary_steps":           canarySteps,
-			"canary_min_requests":    canaryMinRequests,
-			"canary_max_error_rate":  canaryMaxErrorRate,
-			"canary_max_p95_latency": canaryMaxP95Latency,
-			"canary_auto":            canaryAutoReconcile,
-			"canary_auto_interval":   canaryAutoInterval,
-			"canary_auto_reviewer":   canaryAutoReviewer,
-			"summary":                summary,
-			"message":                "Service merge proposal created successfully",
-		})
+		response := map[string]interface{}{
+			"success":        true,
+			"proposal_id":    proposalID,
+			"proposal_only":  true,
+			"added_services": addedServices,
+			"added_routes":   addedRoutes,
+			"updated_routes": updatedRoutes,
+			"environment":    draft.Environment,
+			"not_before":     draft.NotBefore,
+			"summary":        summary,
+			"message":        "Service merge proposal created successfully",
+		}
+		for key, value := range canaryControls.responseFields() {
+			response[key] = value
+		}
+		api.writeJSON(w, response)
 		return
 	}
 	if err := api.applyManagedConfigChange(simCfg, "services_merge", label, note, changeRef, summary); err != nil {
@@ -362,8 +267,8 @@ func (api *ManagementAPI) updateService(w http.ResponseWriter, r *http.Request) 
 	}
 	name := mux.Vars(r)["name"]
 	var update config.Service
-	if err := json.NewDecoder(r.Body).Decode(&update); err != nil {
-		api.writeManagedError(w, managedError(coreerrors.CodeServiceInvalid, "Invalid service definition", err), http.StatusBadRequest)
+	if err := decodeLimitedManagementJSONBody(w, r, maxServiceMutationRequestBytes, &update); err != nil {
+		api.writeManagedError(w, managementPayloadDecodeError(err, coreerrors.CodeServiceInvalid, "Invalid service definition"), http.StatusBadRequest)
 		return
 	}
 

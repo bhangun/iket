@@ -4,13 +4,17 @@ import (
 	"bytes"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -160,7 +164,7 @@ security:
     - name: "ops-events"
       url: "https://ops.example.com/hooks/iket"
       format: "slack"
-      events: ["proposal.applied", "proposal.canary_aborted", "proposal.digest", "proposal.sla_stage_changed", "proposal.sla_resolved", "gateway.limit_alert_digest", "gateway.limit_alert", "gateway.limit_alert_opened", "gateway.limit_alert_stage_changed", "gateway.limit_alert_resolved", "gateway.policy_alert_digest", "gateway.policy_alert", "gateway.policy_alert_opened", "gateway.policy_alert_stage_changed", "gateway.policy_alert_resolved"]
+      events: ["proposal.applied", "proposal.canary_aborted", "proposal.digest", "proposal.sla_stage_changed", "proposal.sla_resolved", "gateway.limit_alert_digest", "gateway.limit_alert", "gateway.limit_alert_opened", "gateway.limit_alert_stage_changed", "gateway.limit_alert_resolved", "gateway.policy_alert_digest", "gateway.policy_alert", "gateway.policy_alert_opened", "gateway.policy_alert_stage_changed", "gateway.policy_alert_resolved", "gateway.policy_alert_acknowledged", "gateway.policy_alert_assigned", "gateway.policy_alert_snoozed", "gateway.policy_incident_attention_digest", "gateway.policy_incident_attention"]
       environments: ["prod", "staging"]
       timeout: "3s"
       retryCount: 2
@@ -196,6 +200,17 @@ plugins: {}
 `
 
 const serviceConfigTemplate = `version: 1
+identityProjectionPresets:
+  minimal_user:
+    subjectHeader: "X-Iket-Subject"
+    clientIDHeader: "X-Iket-Client-ID"
+  service_identity:
+    subjectHeader: "X-Iket-Subject"
+    clientIDHeader: "X-Iket-Client-ID"
+    providerHeader: "X-Iket-Provider"
+    authMethodHeader: "X-Iket-Auth-Method"
+  tenant_only:
+    tenantHeader: "X-Iket-Tenant"
 services:
   - name: "Example Service"
     host: "http://localhost:9000/api"
@@ -333,7 +348,7 @@ security:
     - name: "ops-events"
       url: "https://ops.example.com/hooks/iket"
       format: "slack"
-      events: ["proposal.applied", "proposal.canary_aborted", "proposal.digest", "proposal.sla_stage_changed", "proposal.sla_resolved", "gateway.limit_alert_digest", "gateway.limit_alert", "gateway.limit_alert_opened", "gateway.limit_alert_stage_changed", "gateway.limit_alert_resolved", "gateway.policy_alert_digest", "gateway.policy_alert", "gateway.policy_alert_opened", "gateway.policy_alert_stage_changed", "gateway.policy_alert_resolved"]
+      events: ["proposal.applied", "proposal.canary_aborted", "proposal.digest", "proposal.sla_stage_changed", "proposal.sla_resolved", "gateway.limit_alert_digest", "gateway.limit_alert", "gateway.limit_alert_opened", "gateway.limit_alert_stage_changed", "gateway.limit_alert_resolved", "gateway.policy_alert_digest", "gateway.policy_alert", "gateway.policy_alert_opened", "gateway.policy_alert_stage_changed", "gateway.policy_alert_resolved", "gateway.policy_alert_acknowledged", "gateway.policy_alert_assigned", "gateway.policy_alert_snoozed", "gateway.policy_incident_attention_digest", "gateway.policy_incident_attention"]
       environments: ["prod", "staging"]
       timeout: "3s"
       retryCount: 2
@@ -431,10 +446,37 @@ type doctorStatus struct {
 	lines []string
 }
 
+type doctorCheck struct {
+	Level   string `json:"level"`
+	Message string `json:"message"`
+}
+
+type doctorReport struct {
+	Command  string        `json:"command"`
+	OK       int           `json:"ok"`
+	Warnings int           `json:"warnings"`
+	Failures int           `json:"failures"`
+	Success  bool          `json:"success"`
+	Checks   []doctorCheck `json:"checks"`
+}
+
 type serverDoctorPorts struct {
 	http       string
 	https      string
 	enrollment string
+}
+
+type serverInitReport struct {
+	Action      string   `json:"action"`
+	Mode        string   `json:"mode"`
+	RootDir     string   `json:"root_dir"`
+	Files       []string `json:"files"`
+	Directories []string `json:"directories"`
+	WithEnv     bool     `json:"with_env"`
+	WithSystemd bool     `json:"with_systemd"`
+	Force       bool     `json:"force"`
+	DryRun      bool     `json:"dry_run"`
+	NextSteps   []string `json:"next_steps"`
 }
 
 func (d *doctorStatus) addOK(format string, args ...interface{}) {
@@ -450,6 +492,40 @@ func (d *doctorStatus) addWarn(format string, args ...interface{}) {
 func (d *doctorStatus) addFail(format string, args ...interface{}) {
 	d.fail++
 	d.lines = append(d.lines, "FAIL "+fmt.Sprintf(format, args...))
+}
+
+func (d *doctorStatus) report(commandName string) doctorReport {
+	checks := make([]doctorCheck, 0, len(d.lines))
+	for _, line := range d.lines {
+		level := "info"
+		message := strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(line, "OK   "):
+			level = "ok"
+			message = strings.TrimSpace(strings.TrimPrefix(line, "OK   "))
+		case strings.HasPrefix(line, "WARN "):
+			level = "warn"
+			message = strings.TrimSpace(strings.TrimPrefix(line, "WARN "))
+		case strings.HasPrefix(line, "FAIL "):
+			level = "fail"
+			message = strings.TrimSpace(strings.TrimPrefix(line, "FAIL "))
+		case strings.HasPrefix(line, "INFO "):
+			level = "info"
+			message = strings.TrimSpace(strings.TrimPrefix(line, "INFO "))
+		}
+		checks = append(checks, doctorCheck{
+			Level:   level,
+			Message: message,
+		})
+	}
+	return doctorReport{
+		Command:  commandName,
+		OK:       d.ok,
+		Warnings: d.warn,
+		Failures: d.fail,
+		Success:  d.fail == 0,
+		Checks:   checks,
+	}
 }
 
 func initServerCmd(rootCmd *cobra.Command) {
@@ -468,6 +544,7 @@ func initServerCmd(rootCmd *cobra.Command) {
 		forceOverwrite bool
 		currentUID     string
 		currentGID     string
+		initJSON       bool
 	)
 
 	serverCmd := &cobra.Command{
@@ -494,49 +571,50 @@ func initServerCmd(rootCmd *cobra.Command) {
 			}
 			selectedSystemdName := normalizeSystemdName(systemdName, selectedMode)
 			layout := newServerScaffoldLayout(rootDir, selectedSystemdName)
+			report := buildServerInitReport(layout, selectedMode, withEnv, withSystemd, forceOverwrite, dryRun)
 
-			for _, dir := range []string{layout.rootDir, layout.configDir, layout.certsDir, layout.logsDir} {
-				if err := os.MkdirAll(dir, 0755); err != nil {
-					return err
-				}
+			if err := checkServerScaffoldOverwrite(layout, selectedMode, withEnv, withSystemd, forceOverwrite); err != nil {
+				return err
 			}
-
-			if !forceOverwrite {
-				paths := []string{layout.configPath, layout.servicesPath}
-				if selectedMode == "docker" {
-					paths = append(paths, layout.composePath)
+			if dryRun {
+				if initJSON {
+					return printJSON(report)
 				}
-				if withEnv {
-					paths = append(paths, layout.envPath)
-				}
-				if withSystemd {
-					paths = append(paths, layout.systemdPath)
-				}
-				for _, path := range paths {
-					if _, err := os.Stat(path); err == nil {
-						return fmt.Errorf("%s already exists; re-run with --force to overwrite", path)
-					}
-				}
+				return printServerInitPreview(report)
+			}
+			if err := ensureServerScaffoldDirs(layout); err != nil {
+				return err
 			}
 
 			switch selectedMode {
 			case "docker":
-				return writeDockerScaffold(layout, imageName, adminPassword, httpPort, httpsPort, enrollmentPort, timezone, currentUID, currentGID, withEnv, withSystemd)
+				if err := writeDockerScaffold(layout, imageName, adminPassword, httpPort, httpsPort, enrollmentPort, timezone, currentUID, currentGID, withEnv, withSystemd, !initJSON); err != nil {
+					return err
+				}
 			case "host":
-				return writeHostScaffold(layout, adminPassword, httpPort, httpsPort, enrollmentPort, timezone, withEnv, withSystemd)
+				if err := writeHostScaffold(layout, adminPassword, httpPort, httpsPort, enrollmentPort, timezone, withEnv, withSystemd, !initJSON); err != nil {
+					return err
+				}
 			default:
 				return fmt.Errorf("unsupported server mode: %s", selectedMode)
 			}
+			if initJSON {
+				return printJSON(report)
+			}
+			return nil
 		},
 	}
 
 	var (
-		doctorMode       string
-		doctorDir        string
-		doctorSystemd    string
-		doctorContext    string
-		doctorURL        string
-		doctorSkipDocker bool
+		doctorMode            string
+		doctorDir             string
+		doctorSystemd         string
+		doctorContext         string
+		doctorURL             string
+		doctorIdentity        bool
+		doctorIdentityTimeout string
+		doctorSkipDocker      bool
+		doctorJSON            bool
 	)
 	doctorCmd := &cobra.Command{
 		Use:   "doctor",
@@ -553,13 +631,23 @@ func initServerCmd(rootCmd *cobra.Command) {
 			if err != nil {
 				return err
 			}
+			identityTimeout := 3 * time.Second
+			if parsed := strings.TrimSpace(doctorIdentityTimeout); parsed != "" {
+				duration, err := time.ParseDuration(parsed)
+				if err != nil {
+					return fmt.Errorf("invalid --identity-timeout: %w", err)
+				}
+				if duration > 0 {
+					identityTimeout = duration
+				}
+			}
 			selectedSystemdName := normalizeSystemdName(doctorSystemd, selectedMode)
 			layout := newServerScaffoldLayout(rootDir, selectedSystemdName)
 			switch selectedMode {
 			case "docker":
-				return runDockerDoctor(layout, doctorContext, doctorURL, doctorSkipDocker)
+				return runDockerDoctor(layout, doctorContext, doctorURL, doctorSkipDocker, doctorIdentity, identityTimeout, doctorJSON)
 			case "host":
-				return runHostDoctor(layout, doctorContext, doctorURL)
+				return runHostDoctor(layout, doctorContext, doctorURL, doctorIdentity, identityTimeout, doctorJSON)
 			default:
 				return fmt.Errorf("unsupported server mode: %s", selectedMode)
 			}
@@ -580,13 +668,17 @@ func initServerCmd(rootCmd *cobra.Command) {
 	initCmd.Flags().BoolVar(&withSystemd, "with-systemd", false, "Generate a systemd unit for this deployment")
 	initCmd.Flags().StringVar(&systemdName, "systemd-name", "", "Filename for the generated systemd unit")
 	initCmd.Flags().BoolVar(&forceOverwrite, "force", false, "Overwrite existing scaffold files")
+	initCmd.Flags().BoolVar(&initJSON, "json", false, "Print scaffold outputs as JSON")
 
 	doctorCmd.Flags().StringVar(&doctorMode, "mode", "docker", "Deployment mode: docker or host")
 	doctorCmd.Flags().StringVar(&doctorDir, "output", ".", "Directory containing the deployment scaffold")
 	doctorCmd.Flags().StringVar(&doctorSystemd, "systemd-name", "", "Expected filename for the generated systemd unit")
 	doctorCmd.Flags().StringVar(&doctorContext, "context", "", "Optional CLI context name to verify against the running gateway")
 	doctorCmd.Flags().StringVar(&doctorURL, "url", "", "Optional target admin URL to verify against the generated server certificate SANs")
+	doctorCmd.Flags().BoolVar(&doctorIdentity, "identity", false, "Check configured identity providers for discovery, JWKS, introspection, and secret resolution")
+	doctorCmd.Flags().StringVar(&doctorIdentityTimeout, "identity-timeout", "3s", "Timeout for each identity provider reachability check")
 	doctorCmd.Flags().BoolVar(&doctorSkipDocker, "skip-docker", false, "Skip docker/docker compose runtime checks")
+	doctorCmd.Flags().BoolVar(&doctorJSON, "json", false, "Print doctor results as JSON")
 
 	initServerRunCmd(serverCmd)
 	serverCmd.AddCommand(initCmd, doctorCmd)
@@ -614,7 +706,125 @@ func normalizeSystemdName(systemdName string, mode string) string {
 	return "iket-docker.service"
 }
 
-func writeDockerScaffold(layout serverScaffoldLayout, imageName, adminPassword, httpPort, httpsPort, enrollmentPort, timezone, currentUID, currentGID string, withEnv, withSystemd bool) error {
+func ensureServerScaffoldDirs(layout serverScaffoldLayout) error {
+	for _, dir := range []string{layout.rootDir, layout.configDir, layout.certsDir, layout.logsDir} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkServerScaffoldOverwrite(layout serverScaffoldLayout, mode string, withEnv, withSystemd, forceOverwrite bool) error {
+	if forceOverwrite {
+		return nil
+	}
+	paths := []string{layout.configPath, layout.servicesPath}
+	if mode == "docker" {
+		paths = append(paths, layout.composePath)
+	}
+	if withEnv {
+		paths = append(paths, layout.envPath)
+	}
+	if withSystemd {
+		paths = append(paths, layout.systemdPath)
+	}
+	for _, path := range paths {
+		if _, err := os.Stat(path); err == nil {
+			return fmt.Errorf("%s already exists; re-run with --force to overwrite", path)
+		}
+	}
+	return nil
+}
+
+func buildServerInitReport(layout serverScaffoldLayout, mode string, withEnv, withSystemd, forceOverwrite, dryRun bool) serverInitReport {
+	files := []string{layout.configPath, layout.servicesPath}
+	if mode == "docker" {
+		files = append(files, layout.composePath)
+	}
+	if withEnv {
+		files = append(files, layout.envPath)
+	}
+	if withSystemd {
+		files = append(files, layout.systemdPath)
+	}
+
+	nextSteps := []string{
+		fmt.Sprintf("Review %s and change the admin password.", layout.configPath),
+		fmt.Sprintf("Review %s and replace the example upstream/service routes.", layout.servicesPath),
+	}
+	if withEnv {
+		if mode == "docker" {
+			nextSteps = append(nextSteps, fmt.Sprintf("Adjust %s if you want different ports, image tags, database credentials, or UID/GID mapping.", layout.envPath))
+		} else {
+			nextSteps = append(nextSteps, fmt.Sprintf("Adjust %s if you want different ports or PostgreSQL connection settings.", layout.envPath))
+		}
+	}
+	if mode == "docker" {
+		nextSteps = append(nextSteps,
+			fmt.Sprintf("Start Iket with: cd %s && docker compose up -d", layout.rootDir),
+			fmt.Sprintf("Wait for first boot to auto-generate TLS assets in %s (ca.crt, ca.key, server.crt, server.key).", layout.certsDir),
+		)
+	} else {
+		nextSteps = append(nextSteps,
+			fmt.Sprintf("Start Iket with: iket-server --config %s --services %s", layout.configPath, layout.servicesPath),
+			fmt.Sprintf("Wait for first boot to auto-generate TLS assets in %s (ca.crt, ca.key, server.crt, server.key).", layout.certsDir),
+		)
+	}
+	if withSystemd {
+		nextSteps = append(nextSteps, fmt.Sprintf("Install the service with: sudo cp %s /etc/systemd/system/%s && sudo systemctl daemon-reload && sudo systemctl enable --now %s", layout.systemdPath, filepath.Base(layout.systemdPath), strings.TrimSuffix(filepath.Base(layout.systemdPath), ".service")))
+	}
+	if mode == "docker" {
+		nextSteps = append(nextSteps,
+			fmt.Sprintf("On the trusted server host, bootstrap the first local admin context with: iket setup docker --cert-dir %s --url https://<server>:8443", layout.certsDir),
+			"Use enrollment tokens later for additional remote admins: iket enroll create-token --name <admin-name> --out ./enroll.json",
+		)
+	} else {
+		nextSteps = append(nextSteps,
+			fmt.Sprintf("On the trusted server host, bootstrap the first local admin context with: iket setup docker --cert-dir %s --url https://<server>:8443", layout.certsDir),
+			"Bootstrap remote admin machines later with enrollment: iket enroll create-token --name <admin-name> --out ./enroll.json",
+		)
+	}
+
+	action := "generated"
+	if dryRun {
+		action = "preview"
+	}
+	return serverInitReport{
+		Action:      action,
+		Mode:        mode,
+		RootDir:     layout.rootDir,
+		Files:       files,
+		Directories: []string{layout.rootDir, layout.configDir, layout.certsDir, layout.logsDir},
+		WithEnv:     withEnv,
+		WithSystemd: withSystemd,
+		Force:       forceOverwrite,
+		DryRun:      dryRun,
+		NextSteps:   nextSteps,
+	}
+}
+
+func printServerInitPreview(report serverInitReport) error {
+	fmt.Printf("Iket server init preview\n")
+	fmt.Printf("  mode: %s\n", report.Mode)
+	fmt.Printf("  root: %s\n", report.RootDir)
+	fmt.Printf("  dry-run: true\n")
+	fmt.Printf("  files:\n")
+	for _, path := range report.Files {
+		fmt.Printf("    - %s\n", path)
+	}
+	fmt.Printf("  directories:\n")
+	for _, path := range report.Directories {
+		fmt.Printf("    - %s\n", path)
+	}
+	fmt.Printf("  next steps:\n")
+	for i, step := range report.NextSteps {
+		fmt.Printf("    %d. %s\n", i+1, step)
+	}
+	return nil
+}
+
+func writeDockerScaffold(layout serverScaffoldLayout, imageName, adminPassword, httpPort, httpsPort, enrollmentPort, timezone, currentUID, currentGID string, withEnv, withSystemd bool, emitSummary bool) error {
 	composeContent := fmt.Sprintf(prebuiltDockerComposeTemplate, imageName, httpPort, httpsPort, enrollmentPort, timezone)
 	configContent := fmt.Sprintf(prebuiltConfigTemplate, adminPassword)
 	envContent := fmt.Sprintf(prebuiltEnvTemplate, imageName, currentUID, currentGID, httpPort, httpsPort, enrollmentPort, timezone)
@@ -640,6 +850,9 @@ func writeDockerScaffold(layout serverScaffoldLayout, imageName, adminPassword, 
 		}
 	}
 
+	if !emitSummary {
+		return nil
+	}
 	fmt.Printf("Generated Docker server scaffold in %s\n", layout.rootDir)
 	fmt.Printf("  - %s\n", layout.composePath)
 	fmt.Printf("  - %s\n", layout.configPath)
@@ -670,7 +883,7 @@ func writeDockerScaffold(layout serverScaffoldLayout, imageName, adminPassword, 
 	return nil
 }
 
-func writeHostScaffold(layout serverScaffoldLayout, adminPassword, httpPort, httpsPort, enrollmentPort, timezone string, withEnv, withSystemd bool) error {
+func writeHostScaffold(layout serverScaffoldLayout, adminPassword, httpPort, httpsPort, enrollmentPort, timezone string, withEnv, withSystemd bool, emitSummary bool) error {
 	configContent := fmt.Sprintf(
 		hostConfigTemplate,
 		httpPort,
@@ -702,6 +915,9 @@ func writeHostScaffold(layout serverScaffoldLayout, adminPassword, httpPort, htt
 		}
 	}
 
+	if !emitSummary {
+		return nil
+	}
 	fmt.Printf("Generated host server scaffold in %s\n", layout.rootDir)
 	fmt.Printf("  - %s\n", layout.configPath)
 	fmt.Printf("  - %s\n", layout.servicesPath)
@@ -730,11 +946,13 @@ func writeHostScaffold(layout serverScaffoldLayout, adminPassword, httpPort, htt
 	return nil
 }
 
-func runDockerDoctor(layout serverScaffoldLayout, doctorContext string, doctorURL string, doctorSkipDocker bool) error {
+func runDockerDoctor(layout serverScaffoldLayout, doctorContext string, doctorURL string, doctorSkipDocker bool, doctorIdentity bool, identityTimeout time.Duration, jsonOutput bool) error {
 	status := &doctorStatus{}
 	checkPath := doctorCheckPathFn(status)
 
-	fmt.Printf("Inspecting Docker deployment in %s\n", layout.rootDir)
+	if !jsonOutput {
+		fmt.Printf("Inspecting Docker deployment in %s\n", layout.rootDir)
+	}
 	checkPath(layout.rootDir, "root directory", true)
 	composeExists := checkPath(layout.composePath, "docker-compose", false)
 	checkPath(layout.configDir, "config directory", true)
@@ -809,7 +1027,10 @@ func runDockerDoctor(layout serverScaffoldLayout, doctorContext string, doctorUR
 	checkTLSPort(status, "https admin tls", ports.https, filepath.Join(layout.certsDir, "ca.crt"), "localhost")
 	checkTLSPort(status, "https enrollment tls", ports.enrollment, filepath.Join(layout.certsDir, "ca.crt"), "localhost")
 	checkDoctorContext(status, doctorContext)
-	return finishDoctor(status, "server doctor")
+	if doctorIdentity {
+		checkIdentityProviders(status, layout.configPath, identityTimeout)
+	}
+	return finishDoctor(status, "server doctor", jsonOutput)
 }
 
 func readEnvFileMap(path string) map[string]string {
@@ -875,11 +1096,13 @@ func checkOwnershipPath(status *doctorStatus, label, path string, expectedUID, e
 	}
 }
 
-func runHostDoctor(layout serverScaffoldLayout, doctorContext string, doctorURL string) error {
+func runHostDoctor(layout serverScaffoldLayout, doctorContext string, doctorURL string, doctorIdentity bool, identityTimeout time.Duration, jsonOutput bool) error {
 	status := &doctorStatus{}
 	checkPath := doctorCheckPathFn(status)
 
-	fmt.Printf("Inspecting host deployment in %s\n", layout.rootDir)
+	if !jsonOutput {
+		fmt.Printf("Inspecting host deployment in %s\n", layout.rootDir)
+	}
 	checkPath(layout.rootDir, "root directory", true)
 	checkPath(layout.configDir, "config directory", true)
 	checkPath(layout.configPath, "gateway config", false)
@@ -912,7 +1135,252 @@ func runHostDoctor(layout serverScaffoldLayout, doctorContext string, doctorURL 
 	checkTLSPort(status, "https admin tls", ports.https, filepath.Join(layout.certsDir, "ca.crt"), "localhost")
 	checkTLSPort(status, "https enrollment tls", ports.enrollment, filepath.Join(layout.certsDir, "ca.crt"), "localhost")
 	checkDoctorContext(status, doctorContext)
-	return finishDoctor(status, "server doctor")
+	if doctorIdentity {
+		checkIdentityProviders(status, layout.configPath, identityTimeout)
+	}
+	return finishDoctor(status, "server doctor", jsonOutput)
+}
+
+func checkIdentityProviders(status *doctorStatus, configPath string, timeout time.Duration) {
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		status.addWarn("identity provider checks skipped; could not read %s: %v", configPath, err)
+		return
+	}
+	var cfg struct {
+		Identity iketconfig.IdentityConfig `yaml:"identity"`
+		Auth     iketconfig.AuthConfig     `yaml:"auth"`
+	}
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		status.addWarn("identity provider checks skipped; could not parse %s: %v", configPath, err)
+		return
+	}
+	if len(cfg.Identity.Providers) == 0 {
+		status.lines = append(status.lines, "INFO no identity providers configured in "+configPath)
+		return
+	}
+	providerUsage := identityProviderStrategyUsage(cfg.Auth)
+	client := &http.Client{Timeout: timeout}
+	for _, name := range sortedIdentityProviderNames(cfg.Identity.Providers) {
+		provider := cfg.Identity.Providers[name]
+		status.addOK("identity provider %q configured (type=%s)", name, strings.TrimSpace(provider.Type))
+		if len(providerUsage[name]) > 0 {
+			status.lines = append(status.lines, "INFO identity provider "+name+" used by strategies: "+strings.Join(providerUsage[name], ", "))
+		}
+		if ref := strings.TrimSpace(provider.ClientSecretRef); ref != "" {
+			if _, err := iketconfig.ResolveSecretRef(ref); err != nil {
+				status.addFail("identity provider %q secret ref could not be resolved: %v", name, err)
+			} else {
+				status.addOK("identity provider %q secret ref resolved successfully", name)
+			}
+		}
+		if ref := strings.TrimSpace(provider.BindPasswordRef); ref != "" {
+			if _, err := iketconfig.ResolveSecretRef(ref); err != nil {
+				status.addFail("identity provider %q LDAP bind password ref could not be resolved: %v", name, err)
+			} else {
+				status.addOK("identity provider %q LDAP bind password ref resolved successfully", name)
+			}
+		}
+		checkIdentityProviderURLs(status, name, provider)
+		checkIdentityProviderDiscovery(status, client, name, provider)
+		checkIdentityProviderJWKS(status, client, name, provider)
+		checkIdentityProviderIntrospection(status, client, name, provider)
+		checkIdentityProviderLDAP(status, name, provider, timeout)
+	}
+}
+
+func identityProviderStrategyUsage(authCfg iketconfig.AuthConfig) map[string][]string {
+	usage := map[string][]string{}
+	for name, strategy := range authCfg.Strategies {
+		provider := strings.TrimSpace(strategy.Provider)
+		if provider == "" {
+			continue
+		}
+		usage[provider] = append(usage[provider], name)
+	}
+	for name := range usage {
+		sort.Strings(usage[name])
+	}
+	return usage
+}
+
+func sortedIdentityProviderNames(providers map[string]iketconfig.IdentityProviderConfig) []string {
+	names := make([]string, 0, len(providers))
+	for name := range providers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func checkIdentityProviderURLs(status *doctorStatus, name string, provider iketconfig.IdentityProviderConfig) {
+	for fieldName, raw := range map[string]string{
+		"issuer":            provider.Issuer,
+		"jwks_uri":          provider.JWKSURI,
+		"introspection_uri": provider.IntrospectionURI,
+		"url":               provider.URL,
+	} {
+		value := strings.TrimSpace(raw)
+		if value == "" {
+			continue
+		}
+		if _, err := url.ParseRequestURI(value); err != nil {
+			status.addFail("identity provider %q has invalid %s: %v", name, fieldName, err)
+		} else {
+			status.addOK("identity provider %q %s is a valid URL", name, fieldName)
+		}
+	}
+}
+
+func checkIdentityProviderLDAP(status *doctorStatus, name string, provider iketconfig.IdentityProviderConfig, timeout time.Duration) {
+	if strings.TrimSpace(provider.Type) != "ldap" {
+		return
+	}
+	rawURL := strings.TrimSpace(provider.URL)
+	if rawURL == "" {
+		status.addFail("identity provider %q LDAP url is empty", name)
+		return
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Hostname() == "" {
+		status.addFail("identity provider %q LDAP url is invalid: %v", name, err)
+		return
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "ldap", "ldaps":
+	default:
+		status.addFail("identity provider %q LDAP url must use ldap:// or ldaps://", name)
+		return
+	}
+	if timeout <= 0 {
+		timeout = 2 * time.Second
+	}
+	port := parsed.Port()
+	if port == "" {
+		if strings.EqualFold(parsed.Scheme, "ldaps") {
+			port = "636"
+		} else {
+			port = "389"
+		}
+	}
+	address := net.JoinHostPort(parsed.Hostname(), port)
+	conn, err := net.DialTimeout("tcp", address, timeout)
+	if err != nil {
+		status.addWarn("identity provider %q LDAP endpoint not reachable on %s: %v", name, address, err)
+		return
+	}
+	_ = conn.Close()
+	status.addOK("identity provider %q LDAP endpoint reachable on %s", name, address)
+	if provider.StartTLS {
+		status.lines = append(status.lines, "INFO identity provider "+name+" uses LDAP StartTLS")
+	}
+	if caCertFile := strings.TrimSpace(provider.CACertFile); caCertFile != "" {
+		if fileExists(caCertFile) {
+			status.addOK("identity provider %q LDAP CA file present: %s", name, caCertFile)
+		} else {
+			status.addFail("identity provider %q LDAP CA file missing: %s", name, caCertFile)
+		}
+	}
+}
+
+func checkIdentityProviderDiscovery(status *doctorStatus, client *http.Client, name string, provider iketconfig.IdentityProviderConfig) {
+	issuer := strings.TrimSpace(provider.Issuer)
+	if issuer == "" || strings.TrimSpace(provider.Type) != "oidc" {
+		return
+	}
+	discoveryURL := strings.TrimRight(issuer, "/") + "/.well-known/openid-configuration"
+	resp, err := client.Get(discoveryURL)
+	if err != nil {
+		status.addWarn("identity provider %q discovery request failed: %v", name, err)
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		status.addWarn("identity provider %q discovery endpoint returned %d", name, resp.StatusCode)
+		return
+	}
+	var document struct {
+		Issuer  string `json:"issuer"`
+		JWKSURI string `json:"jwks_uri"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&document); err != nil {
+		status.addWarn("identity provider %q discovery response was not valid JSON: %v", name, err)
+		return
+	}
+	if strings.TrimSpace(document.JWKSURI) == "" {
+		status.addWarn("identity provider %q discovery response did not include jwks_uri", name)
+		return
+	}
+	status.addOK("identity provider %q discovery succeeded", name)
+}
+
+func checkIdentityProviderJWKS(status *doctorStatus, client *http.Client, name string, provider iketconfig.IdentityProviderConfig) {
+	jwksURI := strings.TrimSpace(provider.JWKSURI)
+	if jwksURI == "" {
+		return
+	}
+	resp, err := client.Get(jwksURI)
+	if err != nil {
+		status.addWarn("identity provider %q JWKS request failed: %v", name, err)
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		status.addWarn("identity provider %q JWKS endpoint returned %d", name, resp.StatusCode)
+		return
+	}
+	var document struct {
+		Keys []map[string]interface{} `json:"keys"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&document); err != nil {
+		status.addWarn("identity provider %q JWKS response was not valid JSON: %v", name, err)
+		return
+	}
+	if len(document.Keys) == 0 {
+		status.addWarn("identity provider %q JWKS response contained no keys", name)
+		return
+	}
+	status.addOK("identity provider %q JWKS reachable with %d key(s)", name, len(document.Keys))
+}
+
+func checkIdentityProviderIntrospection(status *doctorStatus, client *http.Client, name string, provider iketconfig.IdentityProviderConfig) {
+	introspectionURI := strings.TrimSpace(provider.IntrospectionURI)
+	if introspectionURI == "" {
+		return
+	}
+	form := url.Values{}
+	form.Set("token", "doctor-probe")
+	form.Set("token_type_hint", "access_token")
+	req, err := http.NewRequest(http.MethodPost, introspectionURI, strings.NewReader(form.Encode()))
+	if err != nil {
+		status.addWarn("identity provider %q introspection request could not be built: %v", name, err)
+		return
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if provider.ClientID != "" || strings.TrimSpace(provider.ClientSecretRef) != "" {
+		clientSecret, err := iketconfig.ResolveSecretRef(provider.ClientSecretRef)
+		if err != nil {
+			status.addFail("identity provider %q introspection secret resolution failed: %v", name, err)
+			return
+		}
+		req.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(provider.ClientID+":"+clientSecret)))
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		status.addWarn("identity provider %q introspection request failed: %v", name, err)
+		return
+	}
+	defer resp.Body.Close()
+	switch {
+	case resp.StatusCode >= 200 && resp.StatusCode < 300:
+		status.addOK("identity provider %q introspection endpoint reachable (status %d)", name, resp.StatusCode)
+	case resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusMethodNotAllowed:
+		status.addOK("identity provider %q introspection endpoint reachable (status %d)", name, resp.StatusCode)
+	case resp.StatusCode >= 500:
+		status.addWarn("identity provider %q introspection endpoint returned server error %d", name, resp.StatusCode)
+	default:
+		status.addWarn("identity provider %q introspection endpoint returned status %d", name, resp.StatusCode)
+	}
 }
 
 func doctorCheckPathFn(status *doctorStatus) func(string, string, bool) bool {
@@ -991,7 +1459,7 @@ func checkDoctorContext(status *doctorStatus, doctorContext string) {
 		status.addFail("CLI context %q not found", doctorContext)
 		return
 	}
-	if err := verifyCLIContext(ctx); err != nil {
+	if err := verifyCLIContextNamed(doctorContext, ctx); err != nil {
 		status.addWarn("CLI context %q failed verification: %v", doctorContext, err)
 		return
 	}
@@ -1127,7 +1595,16 @@ func stringifyIPs(ips []net.IP) []string {
 	return out
 }
 
-func finishDoctor(status *doctorStatus, commandName string) error {
+func finishDoctor(status *doctorStatus, commandName string, jsonOutput bool) error {
+	if jsonOutput {
+		if err := printJSON(status.report(commandName)); err != nil {
+			return err
+		}
+		if status.fail > 0 {
+			return fmt.Errorf("%s found %d failure(s)", commandName, status.fail)
+		}
+		return nil
+	}
 	fmt.Println()
 	for _, line := range status.lines {
 		fmt.Println(line)

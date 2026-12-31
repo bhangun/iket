@@ -30,14 +30,24 @@ type proposalQueueSLABreachEscalationState struct {
 }
 
 type gatewayPolicyAlertIncidentState struct {
-	IncidentID  string
-	Severity    string
-	ServiceName string
-	RoutePath   string
-	Reason      string
-	FirstSeenAt time.Time
-	LastSeenAt  time.Time
-	LastCount   int
+	IncidentID      string
+	Severity        string
+	ServiceName     string
+	RoutePath       string
+	Reason          string
+	FirstSeenAt     time.Time
+	LastSeenAt      time.Time
+	LastCount       int
+	AssignedAt      time.Time
+	AssignedTo      string
+	AssignedBy      string
+	AssignmentNote  string
+	AcknowledgedAt  time.Time
+	AcknowledgedBy  string
+	AcknowledgeNote string
+	SnoozedUntil    time.Time
+	SnoozedBy       string
+	SnoozeNote      string
 }
 
 type gatewayLimitAlertIncidentState struct {

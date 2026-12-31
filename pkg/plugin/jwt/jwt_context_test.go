@@ -1,8 +1,14 @@
 package jwt
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -72,6 +78,87 @@ func TestJWTPluginPublishesTypedRolesContext(t *testing.T) {
 		if !ok || claims.UserID != "user-a" {
 			t.Fatalf("expected jwt claims to remain available, got %+v ok=%v", claims, ok)
 		}
+		w.WriteHeader(http.StatusNoContent)
+	})).ServeHTTP(resp, req)
+
+	if resp.Code != http.StatusNoContent {
+		t.Fatalf("expected request to pass, got %d: %s", resp.Code, resp.Body.String())
+	}
+}
+
+func TestJWTPluginSupportsSecretRef(t *testing.T) {
+	t.Setenv("IKET_TEST_JWT_SECRET", "secret-from-env")
+
+	plugin := &JWTPlugin{}
+	if err := plugin.Initialize(map[string]interface{}{
+		"enabled":    true,
+		"secret_ref": "env:IKET_TEST_JWT_SECRET",
+	}); err != nil {
+		t.Fatalf("failed to initialize jwt plugin: %v", err)
+	}
+	token := jwtlib.NewWithClaims(jwtlib.SigningMethodHS256, Claims{
+		UserID: "user-a",
+		RegisteredClaims: jwtlib.RegisteredClaims{
+			Subject:   "subject-a",
+			ExpiresAt: jwtlib.NewNumericDate(time.Now().Add(time.Hour)),
+		},
+	})
+	tokenString, err := token.SignedString([]byte("secret-from-env"))
+	if err != nil {
+		t.Fatalf("failed to sign token: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("Authorization", "Bearer "+tokenString)
+	resp := httptest.NewRecorder()
+	plugin.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})).ServeHTTP(resp, req)
+
+	if resp.Code != http.StatusNoContent {
+		t.Fatalf("expected request to pass, got %d: %s", resp.Code, resp.Body.String())
+	}
+}
+
+func TestJWTPluginSupportsPublicKeyRef(t *testing.T) {
+	tmpDir := t.TempDir()
+	publicKeyPath := filepath.Join(tmpDir, "jwt-public.pem")
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("failed to generate rsa key: %v", err)
+	}
+	publicDER, err := x509.MarshalPKIXPublicKey(&privateKey.PublicKey)
+	if err != nil {
+		t.Fatalf("failed to marshal public key: %v", err)
+	}
+	publicPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: publicDER})
+	if err := os.WriteFile(publicKeyPath, publicPEM, 0o600); err != nil {
+		t.Fatalf("failed to write public key pem: %v", err)
+	}
+
+	plugin := &JWTPlugin{}
+	if err := plugin.Initialize(map[string]interface{}{
+		"enabled":        true,
+		"public_key_ref": "file:" + publicKeyPath,
+	}); err != nil {
+		t.Fatalf("failed to initialize jwt plugin: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	token := jwtlib.NewWithClaims(jwtlib.SigningMethodRS256, Claims{
+		UserID: "user-a",
+		RegisteredClaims: jwtlib.RegisteredClaims{
+			Subject:   "subject-a",
+			ExpiresAt: jwtlib.NewNumericDate(time.Now().Add(time.Hour)),
+		},
+	})
+	tokenString, err := token.SignedString(privateKey)
+	if err != nil {
+		t.Fatalf("failed to sign token: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+tokenString)
+	resp := httptest.NewRecorder()
+	plugin.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})).ServeHTTP(resp, req)
 

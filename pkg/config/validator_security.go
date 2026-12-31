@@ -14,11 +14,39 @@ type SecurityConfigRule struct{}
 
 func (r *SecurityConfigRule) Validate(cfg *Config) error {
 	if cfg.Security.TLS.Enabled {
-		if cfg.Security.TLS.CertFile == "" {
-			return errors.NewValidationError("security.tls.certFile", "certificate file is required when TLS is enabled")
+		if strings.TrimSpace(cfg.Security.TLS.CertFile) == "" && strings.TrimSpace(cfg.Security.TLS.CertRef) == "" {
+			return errors.NewValidationError("security.tls.certFile", "certificate file or certRef is required when TLS is enabled")
 		}
-		if cfg.Security.TLS.KeyFile == "" {
-			return errors.NewValidationError("security.tls.keyFile", "private key file is required when TLS is enabled")
+		if strings.TrimSpace(cfg.Security.TLS.KeyFile) == "" && strings.TrimSpace(cfg.Security.TLS.KeyRef) == "" {
+			return errors.NewValidationError("security.tls.keyFile", "private key file or keyRef is required when TLS is enabled")
+		}
+		if cfg.Security.TLS.ShouldAutoGenerate() && (strings.TrimSpace(cfg.Security.TLS.CertRef) != "" || strings.TrimSpace(cfg.Security.TLS.KeyRef) != "" || strings.TrimSpace(cfg.Security.TLS.ClientCARef) != "") {
+			return errors.NewValidationError("security.tls.autoGenerate", "TLS auto-generation requires file-based certFile, keyFile, and clientCAFile targets instead of refs")
+		}
+		if ref := strings.TrimSpace(cfg.Security.TLS.CertRef); ref != "" {
+			if _, err := ResolveTLSMaterial("", ref); err != nil {
+				return errors.NewValidationError("security.tls.certRef", "tls certRef must resolve from a supported non-empty source")
+			}
+		}
+		if ref := strings.TrimSpace(cfg.Security.TLS.KeyRef); ref != "" {
+			if _, err := ResolveTLSMaterial("", ref); err != nil {
+				return errors.NewValidationError("security.tls.keyRef", "tls keyRef must resolve from a supported non-empty source")
+			}
+		}
+		if strings.TrimSpace(cfg.Security.TLS.CertRef) != "" || strings.TrimSpace(cfg.Security.TLS.KeyRef) != "" {
+			if _, err := LoadTLSCertificateFromConfig(cfg.Security.TLS); err != nil {
+				return errors.NewValidationError("security.tls", "tls certificate and private key must resolve to a valid key pair")
+			}
+		}
+		if ref := strings.TrimSpace(cfg.Security.TLS.ClientCARef); ref != "" {
+			if _, err := ResolveTLSMaterial("", ref); err != nil {
+				return errors.NewValidationError("security.tls.clientCARef", "tls clientCARef must resolve from a supported non-empty source")
+			}
+		}
+		if strings.TrimSpace(cfg.Security.TLS.ClientCARef) != "" {
+			if _, err := LoadClientCAPoolFromConfig(cfg.Security.TLS); err != nil {
+				return errors.NewValidationError("security.tls.clientCARef", "tls client CA material must contain valid PEM certificates")
+			}
 		}
 		if cfg.Security.TLS.Port < 0 || cfg.Security.TLS.Port > 65535 {
 			return errors.NewValidationError("security.tls.port", "TLS port must be between 0 and 65535")
@@ -36,6 +64,9 @@ func (r *SecurityConfigRule) Validate(cfg *Config) error {
 	if cfg.Security.TLS.HTTP3Enabled && !cfg.Security.TLS.Enabled {
 		return errors.NewValidationError("security.tls.http3Enabled", "HTTP/3 requires TLS to be enabled")
 	}
+	if err := validateGeoIPConfig(cfg.Security.GeoIP); err != nil {
+		return err
+	}
 
 	if cfg.Security.EnableBasicAuth {
 		if len(cfg.Security.BasicAuthUsers) == 0 {
@@ -52,6 +83,19 @@ func (r *SecurityConfigRule) Validate(cfg *Config) error {
 			if k == "" || v == "" {
 				return errors.NewValidationError("security.clients", "client ID and secret must not be empty")
 			}
+		}
+	}
+
+	if ref := strings.TrimSpace(cfg.Security.Jwt.SecretRef); ref != "" {
+		if _, err := ResolveSecretRef(ref); err != nil {
+			return errors.NewValidationError("security.jwt.secretRef", "jwt secretRef must resolve from a supported non-empty source")
+		}
+	}
+	if ref := strings.TrimSpace(cfg.Security.Jwt.PublicKeyRef); ref != "" {
+		if resolved, err := ResolveSecretRef(ref); err != nil {
+			return errors.NewValidationError("security.jwt.publicKeyRef", "jwt publicKeyRef must resolve from a supported non-empty source")
+		} else if _, err := LoadRSAPublicKeyPEM([]byte(resolved)); err != nil {
+			return errors.NewValidationError("security.jwt.publicKeyRef", "jwt publicKeyRef must contain a valid RSA public key PEM")
 		}
 	}
 
@@ -167,6 +211,9 @@ func (r *SecurityConfigRule) Validate(cfg *Config) error {
 		return err
 	}
 	if err := validatePolicyAlertNotificationPolicy("security.mutationPolicy.limitClassSnoozeNotifications", cfg.Security.MutationPolicy.LimitClassSnoozeNotifications); err != nil {
+		return err
+	}
+	if err := validatePolicyIncidentHistoryCheckpointAlertPolicies("security.mutationPolicy.policyIncidentHistoryCheckpointAlertPolicies", cfg.Security.MutationPolicy.PolicyIncidentHistoryCheckpointAlertPolicies); err != nil {
 		return err
 	}
 	for name, classConfig := range cfg.Security.LimitAlertBucketClasses {
@@ -430,12 +477,494 @@ func (r *SecurityConfigRule) Validate(cfg *Config) error {
 			}
 		}
 	}
+	for name, bundle := range cfg.Security.LimitClassDigestAssertionGroupPresetExplainAssertionBundles {
+		bundleName := strings.TrimSpace(name)
+		if bundleName == "" {
+			return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionBundles", "limit class digest assertion group preset explain assertion bundles require a non-empty name")
+		}
+		if len(bundle.Kinds) == 0 {
+			return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionBundles."+bundleName+".kinds", "limit class digest assertion group preset explain assertion bundles require at least one kind")
+		}
+		for _, kind := range bundle.Kinds {
+			resolvedKind := strings.ToLower(strings.TrimSpace(kind))
+			if resolvedKind == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionBundles."+bundleName+".kinds", "limit class digest assertion group preset explain assertion bundle kinds must not be empty")
+			}
+			if resolvedKind != "expected_value" && resolvedKind != "rules" && resolvedKind != "groups" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionBundles."+bundleName+".kinds", "limit class digest assertion group preset explain assertion bundle kinds must be expected_value, rules, or groups")
+			}
+		}
+	}
+	for name, bundle := range cfg.Security.LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundles {
+		bundleName := strings.TrimSpace(name)
+		if bundleName == "" {
+			return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundles", "limit class digest assertion group preset explain assertion diff profile explain bundles require a non-empty name")
+		}
+		if len(bundle.Fields) == 0 {
+			return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundles."+bundleName+".fields", "limit class digest assertion group preset explain assertion diff profile explain bundles require at least one field")
+		}
+		for _, field := range bundle.Fields {
+			if strings.TrimSpace(field) == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundles."+bundleName+".fields", "limit class digest assertion group preset explain assertion diff profile explain bundle fields must not be empty")
+			}
+		}
+	}
+	for name, bundle := range cfg.Security.LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundles {
+		bundleName := strings.TrimSpace(name)
+		if bundleName == "" {
+			return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundles", "limit class digest assertion group preset explain assertion diff profile explain-bundle diff profile explain bundles require a non-empty name")
+		}
+		if len(bundle.Fields) == 0 {
+			return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundles."+bundleName+".fields", "limit class digest assertion group preset explain assertion diff profile explain-bundle diff profile explain bundles require at least one field")
+		}
+		for _, field := range bundle.Fields {
+			if strings.TrimSpace(field) == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundles."+bundleName+".fields", "limit class digest assertion group preset explain assertion diff profile explain-bundle diff profile explain bundle fields must not be empty")
+			}
+		}
+	}
+	for name, bundle := range cfg.Security.LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundles {
+		bundleName := strings.TrimSpace(name)
+		if bundleName == "" {
+			return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundles", "limit class digest assertion group preset explain assertion diff profile explain-bundle diff profile explain-bundle diff profile explain bundles require a non-empty name")
+		}
+		if len(bundle.Fields) == 0 {
+			return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundles."+bundleName+".fields", "limit class digest assertion group preset explain assertion diff profile explain-bundle diff profile explain-bundle diff profile explain bundles require at least one field")
+		}
+		for _, field := range bundle.Fields {
+			if strings.TrimSpace(field) == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundles."+bundleName+".fields", "limit class digest assertion group preset explain assertion diff profile explain-bundle diff profile explain-bundle diff profile explain bundle fields must not be empty")
+			}
+		}
+	}
+	for name, profile := range cfg.Security.LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfiles {
+		profileName := strings.TrimSpace(name)
+		if profileName == "" {
+			return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfiles", "limit class digest assertion group preset explain assertion diff profile explain-bundle diff profile explain-bundle diff profile explain diff profiles require a non-empty name")
+		}
+		for _, parentName := range profile.ProfileChain {
+			resolvedName := strings.TrimSpace(parentName)
+			if resolvedName == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfiles."+profileName+".profileChain", "limit class digest assertion group preset explain assertion diff profile explain-bundle diff profile explain-bundle diff profile explain diff profile chains must not contain empty profile names")
+			}
+			if _, ok := cfg.Security.LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfiles[resolvedName]; !ok {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfiles."+profileName+".profileChain", "limit class digest assertion group preset explain assertion diff profile explain-bundle diff profile explain-bundle diff profile explain diff profile chains must reference defined security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfiles entries")
+			}
+		}
+		for _, bundleName := range profile.Bundles {
+			resolvedName := strings.TrimSpace(bundleName)
+			if resolvedName == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfiles."+profileName+".bundles", "limit class digest assertion group preset explain assertion diff profile explain-bundle diff profile explain-bundle diff profile explain diff profile bundles must not contain empty values")
+			}
+			if _, ok := cfg.Security.LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundles[resolvedName]; !ok {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfiles."+profileName+".bundles", "limit class digest assertion group preset explain assertion diff profile explain-bundle diff profile explain-bundle diff profile explain diff profile bundles must reference defined security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundles entries")
+			}
+		}
+		for _, field := range profile.Fields {
+			if strings.TrimSpace(field) == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfiles."+profileName+".fields", "limit class digest assertion group preset explain assertion diff profile explain-bundle diff profile explain-bundle diff profile explain diff profile fields must not contain empty values")
+			}
+		}
+		for _, field := range profile.AllowedChangedFields {
+			if strings.TrimSpace(field) == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfiles."+profileName+".allowedChangedFields", "limit class digest assertion group preset explain assertion diff profile explain-bundle diff profile explain-bundle diff profile explain diff profile allowedChangedFields must not contain empty values")
+			}
+		}
+		for field := range profile.ExpectedFromValues {
+			if strings.TrimSpace(field) == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfiles."+profileName+".expectedFromValues", "limit class digest assertion group preset explain assertion diff profile explain-bundle diff profile explain-bundle diff profile explain diff profile expectedFromValues must not contain empty field names")
+			}
+		}
+		for field := range profile.ExpectedToValues {
+			if strings.TrimSpace(field) == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfiles."+profileName+".expectedToValues", "limit class digest assertion group preset explain assertion diff profile explain-bundle diff profile explain-bundle diff profile explain diff profile expectedToValues must not contain empty field names")
+			}
+		}
+		if err := validateLimitClassDigestAssertionGroupPresetExplainAssertionPresetRefs("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfiles."+profileName+".assertFromPresets", profile.AssertFromPresets, cfg.Security.LimitClassDigestAssertionGroupPresetExplainAssertionPresets); err != nil {
+			return err
+		}
+		if err := validateLimitClassDigestAssertionGroupPresetExplainAssertionPresetRefs("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfiles."+profileName+".assertToPresets", profile.AssertToPresets, cfg.Security.LimitClassDigestAssertionGroupPresetExplainAssertionPresets); err != nil {
+			return err
+		}
+		if err := validateLimitClassDigestExplainAssertionRules("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfiles."+profileName+".assertFromRules", profile.AssertFromRules); err != nil {
+			return err
+		}
+		if err := validateLimitClassDigestExplainAssertionRules("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfiles."+profileName+".assertToRules", profile.AssertToRules); err != nil {
+			return err
+		}
+		if err := validateLimitClassDigestExplainAssertionGroups("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfiles."+profileName+".assertFromGroups", profile.AssertFromGroups); err != nil {
+			return err
+		}
+		if err := validateLimitClassDigestExplainAssertionGroups("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfiles."+profileName+".assertToGroups", profile.AssertToGroups); err != nil {
+			return err
+		}
+		if err := detectLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfileCycle("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfiles."+profileName, profileName, cfg.Security.LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfiles, map[string]bool{}, map[string]bool{}); err != nil {
+			return err
+		}
+	}
+	for name, profile := range cfg.Security.LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfiles {
+		profileName := strings.TrimSpace(name)
+		if profileName == "" {
+			return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfiles", "limit class digest assertion group preset explain assertion diff profile explain-bundle diff profile explain diff profiles require a non-empty name")
+		}
+		for _, bundleName := range profile.Bundles {
+			resolvedName := strings.TrimSpace(bundleName)
+			if resolvedName == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfiles."+profileName+".bundles", "limit class digest assertion group preset explain assertion diff profile explain-bundle diff profile explain diff profile bundles must not contain empty values")
+			}
+			if _, ok := cfg.Security.LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundles[resolvedName]; !ok {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfiles."+profileName+".bundles", "limit class digest assertion group preset explain assertion diff profile explain-bundle diff profile explain diff profile bundles must reference defined security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundles entries")
+			}
+		}
+		for _, field := range profile.Fields {
+			if strings.TrimSpace(field) == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfiles."+profileName+".fields", "limit class digest assertion group preset explain assertion diff profile explain-bundle diff profile explain diff profile fields must not contain empty values")
+			}
+		}
+		for _, field := range profile.AllowedChangedFields {
+			if strings.TrimSpace(field) == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfiles."+profileName+".allowedChangedFields", "limit class digest assertion group preset explain assertion diff profile explain-bundle diff profile explain diff profile allowedChangedFields must not contain empty values")
+			}
+		}
+		for field := range profile.ExpectedFromValues {
+			if strings.TrimSpace(field) == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfiles."+profileName+".expectedFromValues", "limit class digest assertion group preset explain assertion diff profile explain-bundle diff profile explain diff profile expectedFromValues must not contain empty field names")
+			}
+		}
+		for field := range profile.ExpectedToValues {
+			if strings.TrimSpace(field) == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfiles."+profileName+".expectedToValues", "limit class digest assertion group preset explain assertion diff profile explain-bundle diff profile explain diff profile expectedToValues must not contain empty field names")
+			}
+		}
+		if err := validateLimitClassDigestAssertionGroupPresetExplainAssertionPresetRefs("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfiles."+profileName+".assertFromPresets", profile.AssertFromPresets, cfg.Security.LimitClassDigestAssertionGroupPresetExplainAssertionPresets); err != nil {
+			return err
+		}
+		if err := validateLimitClassDigestAssertionGroupPresetExplainAssertionPresetRefs("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfiles."+profileName+".assertToPresets", profile.AssertToPresets, cfg.Security.LimitClassDigestAssertionGroupPresetExplainAssertionPresets); err != nil {
+			return err
+		}
+		if err := validateLimitClassDigestExplainAssertionRules("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfiles."+profileName+".assertFromRules", profile.AssertFromRules); err != nil {
+			return err
+		}
+		if err := validateLimitClassDigestExplainAssertionRules("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfiles."+profileName+".assertToRules", profile.AssertToRules); err != nil {
+			return err
+		}
+		if err := validateLimitClassDigestExplainAssertionGroups("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfiles."+profileName+".assertFromGroups", profile.AssertFromGroups); err != nil {
+			return err
+		}
+		if err := validateLimitClassDigestExplainAssertionGroups("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfiles."+profileName+".assertToGroups", profile.AssertToGroups); err != nil {
+			return err
+		}
+	}
+	for name, profile := range cfg.Security.LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfiles {
+		profileName := strings.TrimSpace(name)
+		if profileName == "" {
+			return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfiles", "limit class digest assertion group preset explain assertion diff profile explain diff profiles require a non-empty name")
+		}
+		for _, bundleName := range profile.Bundles {
+			resolvedName := strings.TrimSpace(bundleName)
+			if resolvedName == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfiles."+profileName+".bundles", "limit class digest assertion group preset explain assertion diff profile explain diff profile bundles must not contain empty values")
+			}
+			if _, ok := cfg.Security.LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundles[resolvedName]; !ok {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfiles."+profileName+".bundles", "limit class digest assertion group preset explain assertion diff profile explain diff profile bundles must reference defined security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundles entries")
+			}
+		}
+		for _, field := range profile.Fields {
+			if strings.TrimSpace(field) == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfiles."+profileName+".fields", "limit class digest assertion group preset explain assertion diff profile explain diff profile fields must not contain empty values")
+			}
+		}
+		for _, field := range profile.AllowedChangedFields {
+			if strings.TrimSpace(field) == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfiles."+profileName+".allowedChangedFields", "limit class digest assertion group preset explain assertion diff profile explain diff profile allowedChangedFields must not contain empty values")
+			}
+		}
+		for field := range profile.ExpectedFromValues {
+			if strings.TrimSpace(field) == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfiles."+profileName+".expectedFromValues", "limit class digest assertion group preset explain assertion diff profile explain diff profile expectedFromValues must not contain empty field names")
+			}
+		}
+		for field := range profile.ExpectedToValues {
+			if strings.TrimSpace(field) == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfiles."+profileName+".expectedToValues", "limit class digest assertion group preset explain assertion diff profile explain diff profile expectedToValues must not contain empty field names")
+			}
+		}
+		if err := validateLimitClassDigestAssertionPresetRefs("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfiles."+profileName+".assertFromPresets", profile.AssertFromPresets, cfg.Security.LimitClassDigestAssertionPresets); err != nil {
+			return err
+		}
+		if err := validateLimitClassDigestAssertionPresetRefs("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfiles."+profileName+".assertToPresets", profile.AssertToPresets, cfg.Security.LimitClassDigestAssertionPresets); err != nil {
+			return err
+		}
+		for field, rules := range profile.AssertFromRules {
+			if strings.TrimSpace(field) == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfiles."+profileName+".assertFromRules", "limit class digest assertion group preset explain assertion diff profile explain diff profile assertFromRules must not contain empty field names")
+			}
+			for _, rule := range rules {
+				if strings.TrimSpace(rule) == "" {
+					return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfiles."+profileName+".assertFromRules", "limit class digest assertion group preset explain assertion diff profile explain diff profile assertFromRules must not contain empty rule values")
+				}
+			}
+		}
+		for field, rules := range profile.AssertToRules {
+			if strings.TrimSpace(field) == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfiles."+profileName+".assertToRules", "limit class digest assertion group preset explain assertion diff profile explain diff profile assertToRules must not contain empty field names")
+			}
+			for _, rule := range rules {
+				if strings.TrimSpace(rule) == "" {
+					return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfiles."+profileName+".assertToRules", "limit class digest assertion group preset explain assertion diff profile explain diff profile assertToRules must not contain empty rule values")
+				}
+			}
+		}
+		for field := range profile.AssertFromGroups {
+			if strings.TrimSpace(field) == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfiles."+profileName+".assertFromGroups", "limit class digest assertion group preset explain assertion diff profile explain diff profile assertFromGroups must not contain empty field names")
+			}
+		}
+		for field := range profile.AssertToGroups {
+			if strings.TrimSpace(field) == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfiles."+profileName+".assertToGroups", "limit class digest assertion group preset explain assertion diff profile explain diff profile assertToGroups must not contain empty field names")
+			}
+		}
+	}
+	for name, profile := range cfg.Security.LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles {
+		profileName := strings.TrimSpace(name)
+		if profileName == "" {
+			return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles", "limit class digest assertion group preset explain assertion diff profiles require a non-empty name")
+		}
+		for _, bundleName := range profile.Bundles {
+			resolvedName := strings.TrimSpace(bundleName)
+			if resolvedName == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles."+profileName+".bundles", "limit class digest assertion group preset explain assertion diff profile bundles must not contain empty values")
+			}
+			if _, ok := cfg.Security.LimitClassDigestAssertionGroupPresetExplainAssertionBundles[resolvedName]; !ok {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles."+profileName+".bundles", "limit class digest assertion group preset explain assertion diff profile bundles must reference defined security.limitClassDigestAssertionGroupPresetExplainAssertionBundles entries")
+			}
+		}
+		for _, kind := range profile.Kinds {
+			resolvedKind := strings.ToLower(strings.TrimSpace(kind))
+			if resolvedKind == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles."+profileName+".kinds", "limit class digest assertion group preset explain assertion diff profile kinds must not contain empty values")
+			}
+			if resolvedKind != "expected_value" && resolvedKind != "rules" && resolvedKind != "groups" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles."+profileName+".kinds", "limit class digest assertion group preset explain assertion diff profile kinds must be expected_value, rules, or groups")
+			}
+		}
+		for _, kind := range profile.AllowedChangedKinds {
+			resolvedKind := strings.ToLower(strings.TrimSpace(kind))
+			if resolvedKind == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles."+profileName+".allowedChangedKinds", "limit class digest assertion group preset explain assertion diff profile allowedChangedKinds must not contain empty values")
+			}
+			if resolvedKind != "expected_value" && resolvedKind != "rules" && resolvedKind != "groups" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles."+profileName+".allowedChangedKinds", "limit class digest assertion group preset explain assertion diff profile allowedChangedKinds must be expected_value, rules, or groups")
+			}
+		}
+		for kind := range profile.ExpectedFromValues {
+			resolvedKind := strings.ToLower(strings.TrimSpace(kind))
+			if resolvedKind == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles."+profileName+".expectedFromValues", "limit class digest assertion group preset explain assertion diff profile expectedFromValues must not contain empty kind names")
+			}
+			if resolvedKind != "expected_value" && resolvedKind != "rules" && resolvedKind != "groups" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles."+profileName+".expectedFromValues", "limit class digest assertion group preset explain assertion diff profile expectedFromValues must use expected_value, rules, or groups as keys")
+			}
+		}
+		for kind := range profile.ExpectedToValues {
+			resolvedKind := strings.ToLower(strings.TrimSpace(kind))
+			if resolvedKind == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles."+profileName+".expectedToValues", "limit class digest assertion group preset explain assertion diff profile expectedToValues must not contain empty kind names")
+			}
+			if resolvedKind != "expected_value" && resolvedKind != "rules" && resolvedKind != "groups" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles."+profileName+".expectedToValues", "limit class digest assertion group preset explain assertion diff profile expectedToValues must use expected_value, rules, or groups as keys")
+			}
+		}
+		if err := validateLimitClassDigestAssertionGroupPresetExplainAssertionPresetRefs("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles."+profileName+".assertFromPresets", profile.AssertFromPresets, cfg.Security.LimitClassDigestAssertionGroupPresetExplainAssertionPresets); err != nil {
+			return err
+		}
+		if err := validateLimitClassDigestAssertionGroupPresetExplainAssertionPresetRefs("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles."+profileName+".assertToPresets", profile.AssertToPresets, cfg.Security.LimitClassDigestAssertionGroupPresetExplainAssertionPresets); err != nil {
+			return err
+		}
+		for kind := range profile.AssertFromRules {
+			resolvedKind := strings.ToLower(strings.TrimSpace(kind))
+			if resolvedKind == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles."+profileName+".assertFromRules", "limit class digest assertion group preset explain assertion diff profile assertFromRules must not contain empty kind names")
+			}
+			if resolvedKind != "expected_value" && resolvedKind != "rules" && resolvedKind != "groups" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles."+profileName+".assertFromRules", "limit class digest assertion group preset explain assertion diff profile assertFromRules must use expected_value, rules, or groups as keys")
+			}
+		}
+		for kind := range profile.AssertToRules {
+			resolvedKind := strings.ToLower(strings.TrimSpace(kind))
+			if resolvedKind == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles."+profileName+".assertToRules", "limit class digest assertion group preset explain assertion diff profile assertToRules must not contain empty kind names")
+			}
+			if resolvedKind != "expected_value" && resolvedKind != "rules" && resolvedKind != "groups" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles."+profileName+".assertToRules", "limit class digest assertion group preset explain assertion diff profile assertToRules must use expected_value, rules, or groups as keys")
+			}
+		}
+		for kind := range profile.AssertFromGroups {
+			resolvedKind := strings.ToLower(strings.TrimSpace(kind))
+			if resolvedKind == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles."+profileName+".assertFromGroups", "limit class digest assertion group preset explain assertion diff profile assertFromGroups must not contain empty kind names")
+			}
+			if resolvedKind != "expected_value" && resolvedKind != "rules" && resolvedKind != "groups" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles."+profileName+".assertFromGroups", "limit class digest assertion group preset explain assertion diff profile assertFromGroups must use expected_value, rules, or groups as keys")
+			}
+		}
+		for kind := range profile.AssertToGroups {
+			resolvedKind := strings.ToLower(strings.TrimSpace(kind))
+			if resolvedKind == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles."+profileName+".assertToGroups", "limit class digest assertion group preset explain assertion diff profile assertToGroups must not contain empty kind names")
+			}
+			if resolvedKind != "expected_value" && resolvedKind != "rules" && resolvedKind != "groups" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles."+profileName+".assertToGroups", "limit class digest assertion group preset explain assertion diff profile assertToGroups must use expected_value, rules, or groups as keys")
+			}
+		}
+		if err := validateLimitClassDigestExplainAssertionRules("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles."+profileName+".assertFromRules", profile.AssertFromRules); err != nil {
+			return err
+		}
+		if err := validateLimitClassDigestExplainAssertionRules("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles."+profileName+".assertToRules", profile.AssertToRules); err != nil {
+			return err
+		}
+		if err := validateLimitClassDigestExplainAssertionGroups("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles."+profileName+".assertFromGroups", profile.AssertFromGroups); err != nil {
+			return err
+		}
+		if err := validateLimitClassDigestExplainAssertionGroups("security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles."+profileName+".assertToGroups", profile.AssertToGroups); err != nil {
+			return err
+		}
+	}
+	for name, profile := range cfg.Security.LimitClassDigestAssertionGroupPresetExplainDiffProfiles {
+		profileName := strings.TrimSpace(name)
+		if profileName == "" {
+			return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainDiffProfiles", "limit class digest assertion group preset explain diff profiles require a non-empty name")
+		}
+		for _, bundleName := range profile.FromBundles {
+			resolvedName := strings.TrimSpace(bundleName)
+			if resolvedName == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainDiffProfiles."+profileName+".fromBundles", "limit class digest assertion group preset explain diff profile fromBundles must not contain empty values")
+			}
+			if _, ok := cfg.Security.LimitClassDigestAssertionGroupPresetExplainBundles[resolvedName]; !ok {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainDiffProfiles."+profileName+".fromBundles", "limit class digest assertion group preset explain diff profile fromBundles must reference defined security.limitClassDigestAssertionGroupPresetExplainBundles entries")
+			}
+		}
+		for _, bundleName := range profile.ToBundles {
+			resolvedName := strings.TrimSpace(bundleName)
+			if resolvedName == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainDiffProfiles."+profileName+".toBundles", "limit class digest assertion group preset explain diff profile toBundles must not contain empty values")
+			}
+			if _, ok := cfg.Security.LimitClassDigestAssertionGroupPresetExplainBundles[resolvedName]; !ok {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainDiffProfiles."+profileName+".toBundles", "limit class digest assertion group preset explain diff profile toBundles must reference defined security.limitClassDigestAssertionGroupPresetExplainBundles entries")
+			}
+		}
+		for _, presetName := range profile.FromPresets {
+			resolvedName := strings.TrimSpace(presetName)
+			if resolvedName == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainDiffProfiles."+profileName+".fromPresets", "limit class digest assertion group preset explain diff profile fromPresets must not contain empty values")
+			}
+			if _, ok := cfg.Security.LimitClassDigestAssertionGroupPresets[resolvedName]; !ok {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainDiffProfiles."+profileName+".fromPresets", "limit class digest assertion group preset explain diff profile fromPresets must reference defined security.limitClassDigestAssertionGroupPresets entries")
+			}
+		}
+		for _, presetName := range profile.ToPresets {
+			resolvedName := strings.TrimSpace(presetName)
+			if resolvedName == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainDiffProfiles."+profileName+".toPresets", "limit class digest assertion group preset explain diff profile toPresets must not contain empty values")
+			}
+			if _, ok := cfg.Security.LimitClassDigestAssertionGroupPresets[resolvedName]; !ok {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainDiffProfiles."+profileName+".toPresets", "limit class digest assertion group preset explain diff profile toPresets must reference defined security.limitClassDigestAssertionGroupPresets entries")
+			}
+		}
+		for _, presetName := range profile.AllowedChangedPresets {
+			if strings.TrimSpace(presetName) == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainDiffProfiles."+profileName+".allowedChangedPresets", "limit class digest assertion group preset explain diff profile allowedChangedPresets must not contain empty values")
+			}
+		}
+		for presetName := range profile.ExpectedFromValues {
+			resolvedName := strings.TrimSpace(presetName)
+			if resolvedName == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainDiffProfiles."+profileName+".expectedFromValues", "limit class digest assertion group preset explain diff profile expectedFromValues must not contain empty preset names")
+			}
+			if _, ok := cfg.Security.LimitClassDigestAssertionGroupPresets[resolvedName]; !ok {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainDiffProfiles."+profileName+".expectedFromValues", "limit class digest assertion group preset explain diff profile expectedFromValues must use defined security.limitClassDigestAssertionGroupPresets keys")
+			}
+		}
+		for presetName := range profile.ExpectedToValues {
+			resolvedName := strings.TrimSpace(presetName)
+			if resolvedName == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainDiffProfiles."+profileName+".expectedToValues", "limit class digest assertion group preset explain diff profile expectedToValues must not contain empty preset names")
+			}
+			if _, ok := cfg.Security.LimitClassDigestAssertionGroupPresets[resolvedName]; !ok {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainDiffProfiles."+profileName+".expectedToValues", "limit class digest assertion group preset explain diff profile expectedToValues must use defined security.limitClassDigestAssertionGroupPresets keys")
+			}
+		}
+		if err := validateLimitClassDigestAssertionGroupPresetExplainAssertionPresetRefs("security.limitClassDigestAssertionGroupPresetExplainDiffProfiles."+profileName+".assertFromPresets", profile.AssertFromPresets, cfg.Security.LimitClassDigestAssertionGroupPresetExplainAssertionPresets); err != nil {
+			return err
+		}
+		if err := validateLimitClassDigestAssertionGroupPresetExplainAssertionPresetRefs("security.limitClassDigestAssertionGroupPresetExplainDiffProfiles."+profileName+".assertToPresets", profile.AssertToPresets, cfg.Security.LimitClassDigestAssertionGroupPresetExplainAssertionPresets); err != nil {
+			return err
+		}
+		for presetName := range profile.AssertFromRules {
+			resolvedName := strings.TrimSpace(presetName)
+			if resolvedName == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainDiffProfiles."+profileName+".assertFromRules", "limit class digest assertion group preset explain diff profile assertFromRules must not contain empty preset names")
+			}
+			if _, ok := cfg.Security.LimitClassDigestAssertionGroupPresets[resolvedName]; !ok {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainDiffProfiles."+profileName+".assertFromRules", "limit class digest assertion group preset explain diff profile assertFromRules must use defined security.limitClassDigestAssertionGroupPresets keys")
+			}
+		}
+		for presetName := range profile.AssertToRules {
+			resolvedName := strings.TrimSpace(presetName)
+			if resolvedName == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainDiffProfiles."+profileName+".assertToRules", "limit class digest assertion group preset explain diff profile assertToRules must not contain empty preset names")
+			}
+			if _, ok := cfg.Security.LimitClassDigestAssertionGroupPresets[resolvedName]; !ok {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainDiffProfiles."+profileName+".assertToRules", "limit class digest assertion group preset explain diff profile assertToRules must use defined security.limitClassDigestAssertionGroupPresets keys")
+			}
+		}
+		for presetName := range profile.AssertFromGroups {
+			resolvedName := strings.TrimSpace(presetName)
+			if resolvedName == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainDiffProfiles."+profileName+".assertFromGroups", "limit class digest assertion group preset explain diff profile assertFromGroups must not contain empty preset names")
+			}
+			if _, ok := cfg.Security.LimitClassDigestAssertionGroupPresets[resolvedName]; !ok {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainDiffProfiles."+profileName+".assertFromGroups", "limit class digest assertion group preset explain diff profile assertFromGroups must use defined security.limitClassDigestAssertionGroupPresets keys")
+			}
+		}
+		for presetName := range profile.AssertToGroups {
+			resolvedName := strings.TrimSpace(presetName)
+			if resolvedName == "" {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainDiffProfiles."+profileName+".assertToGroups", "limit class digest assertion group preset explain diff profile assertToGroups must not contain empty preset names")
+			}
+			if _, ok := cfg.Security.LimitClassDigestAssertionGroupPresets[resolvedName]; !ok {
+				return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainDiffProfiles."+profileName+".assertToGroups", "limit class digest assertion group preset explain diff profile assertToGroups must use defined security.limitClassDigestAssertionGroupPresets keys")
+			}
+		}
+		if err := validateLimitClassDigestExplainAssertionRules("security.limitClassDigestAssertionGroupPresetExplainDiffProfiles."+profileName+".assertFromRules", profile.AssertFromRules); err != nil {
+			return err
+		}
+		if err := validateLimitClassDigestExplainAssertionRules("security.limitClassDigestAssertionGroupPresetExplainDiffProfiles."+profileName+".assertToRules", profile.AssertToRules); err != nil {
+			return err
+		}
+		if err := validateLimitClassDigestExplainAssertionGroups("security.limitClassDigestAssertionGroupPresetExplainDiffProfiles."+profileName+".assertFromGroups", profile.AssertFromGroups); err != nil {
+			return err
+		}
+		if err := validateLimitClassDigestExplainAssertionGroups("security.limitClassDigestAssertionGroupPresetExplainDiffProfiles."+profileName+".assertToGroups", profile.AssertToGroups); err != nil {
+			return err
+		}
+	}
 	for name, preset := range cfg.Security.LimitClassDigestAssertionGroupPresets {
 		presetName := strings.TrimSpace(name)
 		if presetName == "" {
 			return errors.NewValidationError("security.limitClassDigestAssertionGroupPresets", "limit class digest assertion group presets require a non-empty name")
 		}
 		if err := validateLimitClassDigestAssertionGroupPreset("security.limitClassDigestAssertionGroupPresets."+presetName, preset, cfg.Security.LimitClassDigestAssertionGroupPresets); err != nil {
+			return err
+		}
+	}
+	for name, preset := range cfg.Security.LimitClassDigestAssertionGroupPresetExplainAssertionPresets {
+		presetName := strings.TrimSpace(name)
+		if presetName == "" {
+			return errors.NewValidationError("security.limitClassDigestAssertionGroupPresetExplainAssertionPresets", "limit class digest assertion group preset explain assertion presets require a non-empty name")
+		}
+		if err := validateLimitClassDigestAssertionGroupPresetExplainAssertionPreset("security.limitClassDigestAssertionGroupPresetExplainAssertionPresets."+presetName, preset, cfg.Security.LimitClassDigestAssertionGroupPresetExplainAssertionPresets); err != nil {
 			return err
 		}
 	}
@@ -1322,6 +1851,35 @@ func validateLimitClassDigestAssertionGroupPreset(field string, preset LimitClas
 	return nil
 }
 
+func validateLimitClassDigestAssertionGroupPresetExplainAssertionPreset(field string, preset LimitClassDigestAssertionGroupPresetExplainAssertionPreset, presets map[string]LimitClassDigestAssertionGroupPresetExplainAssertionPreset) error {
+	for _, presetName := range preset.PresetChain {
+		resolved := strings.TrimSpace(presetName)
+		if resolved == "" {
+			return errors.NewValidationError(field+".presetChain", "limit class digest assertion group preset explain assertion preset chains must not contain empty preset names")
+		}
+		if _, ok := presets[resolved]; !ok {
+			return errors.NewValidationError(field+".presetChain", "limit class digest assertion group preset explain assertion preset chains must reference defined security.limitClassDigestAssertionGroupPresetExplainAssertionPresets entries")
+		}
+	}
+	if len(preset.PresetChain) == 0 && strings.TrimSpace(preset.ExpectedValue) == "" && len(preset.Rules) == 0 && len(preset.Groups) == 0 {
+		return errors.NewValidationError(field, "limit class digest assertion group preset explain assertion presets must include at least one presetChain entry, expectedValue, rule, or group")
+	}
+	for _, rule := range preset.Rules {
+		if err := validateLimitClassDigestExplainAssertionRule(field+".rules", strings.TrimSpace(rule)); err != nil {
+			return err
+		}
+	}
+	for idx, group := range preset.Groups {
+		if err := validateLimitClassDigestExplainAssertionGroup(fmt.Sprintf("%s.groups[%d]", field, idx), group); err != nil {
+			return err
+		}
+	}
+	if err := detectLimitClassDigestAssertionGroupPresetExplainAssertionPresetCycle(field, strings.TrimPrefix(field, "security.limitClassDigestAssertionGroupPresetExplainAssertionPresets."), presets, map[string]bool{}, map[string]bool{}); err != nil {
+		return err
+	}
+	return nil
+}
+
 func detectLimitClassDigestAssertionPresetCycle(field string, current string, presets map[string]LimitClassDigestAssertionPreset, visiting map[string]bool, visited map[string]bool) error {
 	if current == "" {
 		return nil
@@ -1372,6 +1930,56 @@ func detectLimitClassDigestAssertionGroupPresetCycle(field string, current strin
 	return nil
 }
 
+func detectLimitClassDigestAssertionGroupPresetExplainAssertionPresetCycle(field string, current string, presets map[string]LimitClassDigestAssertionGroupPresetExplainAssertionPreset, visiting map[string]bool, visited map[string]bool) error {
+	if current == "" {
+		return nil
+	}
+	if visited[current] {
+		return nil
+	}
+	if visiting[current] {
+		return errors.NewValidationError(field+".presetChain", "limit class digest assertion group preset explain assertion preset chains must not contain cycles")
+	}
+	preset, ok := presets[current]
+	if !ok {
+		return nil
+	}
+	visiting[current] = true
+	for _, name := range preset.PresetChain {
+		if err := detectLimitClassDigestAssertionGroupPresetExplainAssertionPresetCycle(field, strings.TrimSpace(name), presets, visiting, visited); err != nil {
+			return err
+		}
+	}
+	delete(visiting, current)
+	visited[current] = true
+	return nil
+}
+
+func detectLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfileCycle(field string, current string, profiles map[string]LimitClassDigestExplainBundleDiffProfile, visiting map[string]bool, visited map[string]bool) error {
+	if current == "" {
+		return nil
+	}
+	if visited[current] {
+		return nil
+	}
+	if visiting[current] {
+		return errors.NewValidationError(field+".profileChain", "limit class digest assertion group preset explain assertion diff profile explain-bundle diff profile explain-bundle diff profile explain diff profile chains must not contain cycles")
+	}
+	profile, ok := profiles[current]
+	if !ok {
+		return nil
+	}
+	visiting[current] = true
+	for _, name := range profile.ProfileChain {
+		if err := detectLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfileCycle(field, strings.TrimSpace(name), profiles, visiting, visited); err != nil {
+			return err
+		}
+	}
+	delete(visiting, current)
+	visited[current] = true
+	return nil
+}
+
 func validateLimitClassDigestAssertionPresetRefs(field string, refs map[string][]string, presets map[string]LimitClassDigestAssertionPreset) error {
 	for name, entries := range refs {
 		resolvedName := strings.TrimSpace(name)
@@ -1404,6 +2012,25 @@ func validateLimitClassDigestAssertionGroupPresetRefs(field string, refs map[str
 			}
 			if _, ok := presets[resolvedEntry]; !ok {
 				return errors.NewValidationError(field+"."+resolvedName, "limit class digest assertion group preset references must point to defined security.limitClassDigestAssertionGroupPresets entries")
+			}
+		}
+	}
+	return nil
+}
+
+func validateLimitClassDigestAssertionGroupPresetExplainAssertionPresetRefs(field string, refs map[string][]string, presets map[string]LimitClassDigestAssertionGroupPresetExplainAssertionPreset) error {
+	for name, entries := range refs {
+		resolvedName := strings.TrimSpace(name)
+		if resolvedName == "" {
+			return errors.NewValidationError(field, "limit class digest assertion group preset explain assertion preset references must not contain empty preset target names")
+		}
+		for _, entry := range entries {
+			resolvedEntry := strings.TrimSpace(entry)
+			if resolvedEntry == "" {
+				return errors.NewValidationError(field+"."+resolvedName, "limit class digest assertion group preset explain assertion preset references must not contain empty preset names")
+			}
+			if _, ok := presets[resolvedEntry]; !ok {
+				return errors.NewValidationError(field+"."+resolvedName, "limit class digest assertion group preset explain assertion preset references must point to defined security.limitClassDigestAssertionGroupPresetExplainAssertionPresets entries")
 			}
 		}
 	}

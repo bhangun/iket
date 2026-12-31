@@ -259,7 +259,7 @@ func (api *ManagementAPI) observeProposalShadowVerification(record *configPropos
 	shadowVerification["last_healthy"] = record.ShadowLastHealthy
 	shadowVerification["shadow_ready"] = record.ShadowReady
 	shadowVerification["shadow_ready_at"] = record.ShadowReadyAt
-	return saveConfigProposalRecord(record)
+	return api.saveConfigProposalRecord(record)
 }
 
 func (api *ManagementAPI) markProposalShadowReady(record *configProposalRecord, result map[string]interface{}) {
@@ -289,7 +289,7 @@ func (api *ManagementAPI) markProposalShadowReady(record *configProposalRecord, 
 		record.ShadowReadyAt = time.Now().UTC()
 		shadowVerification["shadow_ready"] = true
 		shadowVerification["shadow_ready_at"] = record.ShadowReadyAt
-		if err := saveConfigProposalRecord(record); err == nil {
+		if err := api.saveConfigProposalRecord(record); err == nil {
 			api.emitProposalEvent("proposal.shadow_ready", record, map[string]interface{}{
 				"healthy_streak":  record.ShadowVerificationPasses,
 				"required_streak": required,
@@ -303,7 +303,7 @@ func (api *ManagementAPI) markProposalShadowReady(record *configProposalRecord, 
 		record.ShadowReadyAt = time.Time{}
 		shadowVerification["shadow_ready"] = false
 		shadowVerification["shadow_ready_at"] = record.ShadowReadyAt
-		_ = saveConfigProposalRecord(record)
+		_ = api.saveConfigProposalRecord(record)
 	}
 }
 

@@ -109,6 +109,12 @@ Content-Type: application/json
 }
 ```
 
+Gateway config update requests use the management API strict JSON guard: the
+media type must be JSON, the body must be no larger than 2 MiB, duplicate
+fields are rejected, and only one JSON document is accepted. The config schema
+validation still runs after decoding for both `strategy=replace` and
+`strategy=merge`.
+
 **Response:**
 ```json
 {
@@ -242,6 +248,11 @@ Content-Type: application/json
 }
 ```
 
+Plugin config payloads are plugin-specific maps, so plugin-defined keys remain
+flexible. The management API still applies the strict JSON guard: the media
+type must be JSON, the body must be no larger than 1 MiB, duplicate fields are
+rejected, and only one JSON document is accepted.
+
 **Response:**
 ```json
 {
@@ -309,7 +320,85 @@ GET /plugins/{name}/status
 }
 ```
 
-### 3. Route Management
+### 3. Service & Route Management
+
+#### List All Services
+```http
+GET /services
+```
+
+**Response:**
+```json
+{
+  "services": [
+    {
+      "name": "orders",
+      "host": "http://orders.internal",
+      "base_path": "/api",
+      "routes": []
+    }
+  ]
+}
+```
+
+#### Create Or Merge Services
+```http
+POST /services?strategy=merge
+Content-Type: application/json
+```
+
+**Request Body:**
+```json
+{
+  "services": [
+    {
+      "name": "orders",
+      "host": "http://orders.internal",
+      "routes": [
+        {
+          "path": "/orders",
+          "methods": ["GET"],
+          "backend": [
+            {
+              "url_pattern": "/orders",
+              "host": "http://orders.internal"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+Use `strategy=replace` to replace the full remote service set. Add
+`dry_run=true` to preview without mutating live configuration, or
+`proposal=true` to create a governed proposal.
+
+Service create/update requests use the management API strict JSON guard: the
+media type must be JSON, the body must be no larger than 1 MiB, duplicate
+fields and unknown fields are rejected, and only one JSON document is accepted.
+Duplicate-field errors include `details.issue=duplicate_json_field` and the
+offending `details.field`.
+
+#### Update Service
+```http
+PUT /services/{name}
+Content-Type: application/json
+```
+
+**Request Body:**
+```json
+{
+  "description": "Primary order service",
+  "host": "http://orders-v2.internal",
+  "base_path": "/api",
+  "routes": []
+}
+```
+
+`dry_run=true` previews the route additions/updates and service metadata
+changes without applying them.
 
 #### List All Routes
 ```http
@@ -379,21 +468,41 @@ Content-Type: application/json
 **Request Body:**
 ```json
 {
-  "path": "/api/v2/*",
-  "destination": "http://backend-v2:3001",
-  "methods": ["GET", "POST"],
-  "require_auth": true,
-  "timeout": 60,
-  "strip_path": true
+  "service_name": "orders",
+  "route": {
+    "path": "/v2/orders",
+    "methods": ["GET", "POST"],
+    "requireAuth": true,
+    "stripPath": true,
+    "backend": [
+      {
+        "url_pattern": "/v2/orders",
+        "host": "http://orders-v2.internal"
+      }
+    ]
+  }
 }
 ```
+
+The shorthand top-level fields `path`, `method`, `methods`, `backend`,
+`enabled`, `requireAuth`/`require_auth`, `stripPath`/`strip_path`, and
+`requireJwt`/`require_jwt` are also accepted for simple route creation.
+Route create and update requests use the management API strict JSON guard:
+the media type must be JSON, the body must be no larger than 256 KiB,
+duplicate fields are rejected, and only one JSON document is accepted.
+Create requests also reject unknown top-level fields.
 
 **Response:**
 ```json
 {
   "success": true,
-  "route_id": "route-2",
-  "message": "Route created successfully"
+  "message": "Route created successfully",
+  "data": {
+    "route_id": "route-2",
+    "summary": {
+      "action": "create"
+    }
+  }
 }
 ```
 
@@ -415,7 +524,13 @@ Content-Type: application/json
 ```json
 {
   "success": true,
-  "message": "Route updated successfully"
+  "message": "Route updated successfully",
+  "data": {
+    "route_id": "route-2",
+    "summary": {
+      "action": "update"
+    }
+  }
 }
 ```
 
@@ -600,20 +715,49 @@ GET /certificates
 #### Upload Certificate
 ```http
 POST /certificates
-Content-Type: multipart/form-data
+Content-Type: application/json
 ```
 
-**Form Data:**
-- `cert_file`: Certificate file (.crt, .pem)
-- `key_file`: Private key file (.key, .pem)
-- `name`: Certificate name
+**Request Body:**
+```json
+{
+  "name": "main-cert",
+  "type": "tls",
+  "cert_pem": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n",
+  "key_pem": "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
+}
+```
+
+The request body is decoded with the management API strict JSON guard: the
+media type must be `application/json` or an `+json` type, the body must be no
+larger than 1 MiB, unknown fields are rejected, duplicate fields are rejected,
+and only one JSON document is accepted. Duplicate fields return structured
+details:
+
+```json
+{
+  "error": {
+    "code": "CERTIFICATE_INVALID_PAYLOAD",
+    "message": "Invalid certificate payload",
+    "details": {
+      "issue": "duplicate_json_field",
+      "field": "name"
+    }
+  }
+}
+```
+
+Oversized bodies return `REQUEST_BODY_TOO_LARGE` with HTTP `413`; unsupported
+media types return `UNSUPPORTED_MEDIA_TYPE` with HTTP `415`.
 
 **Response:**
 ```json
 {
   "success": true,
-  "certificate_id": "cert-2",
-  "message": "Certificate uploaded successfully"
+  "message": "Certificate uploaded successfully",
+  "data": {
+    "certificate_id": "cert-2"
+  }
 }
 ```
 
@@ -702,6 +846,8 @@ All endpoints return consistent error responses:
 - `AUTHENTICATION_REQUIRED`: Missing or invalid authentication
 - `PERMISSION_DENIED`: Insufficient permissions
 - `VALIDATION_ERROR`: Invalid request data
+- `REQUEST_BODY_TOO_LARGE`: Request JSON exceeded the endpoint body-size limit
+- `UNSUPPORTED_MEDIA_TYPE`: Request body declared a non-JSON media type
 - `NOT_FOUND`: Resource not found
 - `CONFLICT`: Resource conflict
 - `INTERNAL_ERROR`: Server error
@@ -755,4 +901,4 @@ API versioning is handled via URL path:
 - HTTPS/TLS encryption recommended
 - CORS headers for web dashboard
 - Input validation and sanitization
-- Rate limiting to prevent abuse 
+- Rate limiting to prevent abuse

@@ -231,6 +231,7 @@ func initGenCmd(rootCmd *cobra.Command) {
 	genCmd.Flags().StringVar(&options.WarningReportFormat, "warning-report-format", "markdown", "Warning report format: markdown or json")
 	genCmd.Flags().StringVar(&options.PrintWarningSummary, "print-warning-summary", "", "Print warning data to stdout in markdown or json before generation continues")
 	initGenPresetCmd(genCmd)
+	initGenAPICmd(genCmd)
 	rootCmd.AddCommand(genCmd)
 }
 
@@ -684,7 +685,7 @@ func splitCSVOverrideUpper(value string) []string {
 }
 
 func buildGenCommandLongHelp() string {
-	return "Launch an interactive generator for Docker-first Iket deployments, including config.yaml and service.yaml scaffolds.\n\n" +
+	return "Launch Iket generators for deployment scaffolds and API specification artifacts.\n\n" +
 		"Supported override keys for `--set` and `--from-env`:\n  - " + strings.Join(supportedDockerPresetOverrideKeys, "\n  - ") + "\n\n" +
 		"Auth requirements:\n" + formatDockerAuthRequirementsBlock("  ") + "\n" +
 		"Preflight checks:\n" + formatDockerPreflightChecksBlock("  ") + "\n" +
@@ -699,7 +700,8 @@ func buildGenCommandLongHelp() string {
 		"  iket gen --docker --preset ./presets/base.yaml --set deployment-name=team-a --set http-port=8088 --yes\n" +
 		"  iket gen --docker --preset ./presets/base.yaml --from-env IKET_GEN_ --yes\n" +
 		"  iket gen --docker --preset ./presets/base.yaml --fail-on-warning security --warning-report ./warnings.json --warning-report-format json --yes\n" +
-		"  iket gen --docker --preset ./presets/base.yaml --print-warning-summary json --yes"
+		"  iket gen --docker --preset ./presets/base.yaml --print-warning-summary json --yes\n" +
+		"  iket gen api --spec openapi --config ./config/config.yaml --services ./config/service.yaml --output ./openapi.yaml"
 }
 
 func buildGenPresetCommandLongHelp() string {
@@ -1040,8 +1042,9 @@ func buildGeneratedServiceYAML(answers dockerWizardAnswers) (string, error) {
 	services := buildGeneratedServices(answers)
 
 	payload := map[string]interface{}{
-		"version":  1,
-		"services": services,
+		"version":                   1,
+		"identityProjectionPresets": generatedIdentityProjectionPresets(),
+		"services":                  services,
 	}
 
 	bytes, err := yaml.Marshal(payload)
@@ -1161,6 +1164,9 @@ func buildGeneratedServices(answers dockerWizardAnswers) []map[string]interface{
 				if strings.TrimSpace(routeAnswer.AuthPlugin) != "" {
 					route["auth_plugin"] = routeAnswer.AuthPlugin
 				}
+				if preset := defaultIdentityProjectionPresetForAuthMode(svc.AuthMode); preset != "" {
+					route["identityProjectionPreset"] = preset
+				}
 				if len(routeAnswer.Scopes) > 0 {
 					route["scopes"] = routeAnswer.Scopes
 				}
@@ -1216,6 +1222,35 @@ func buildGeneratedServices(answers dockerWizardAnswers) []map[string]interface{
 	}
 
 	return services
+}
+
+func generatedIdentityProjectionPresets() map[string]interface{} {
+	return map[string]interface{}{
+		"minimal_user": map[string]interface{}{
+			"subjectHeader":  "X-Iket-Subject",
+			"clientIDHeader": "X-Iket-Client-ID",
+		},
+		"service_identity": map[string]interface{}{
+			"subjectHeader":    "X-Iket-Subject",
+			"clientIDHeader":   "X-Iket-Client-ID",
+			"providerHeader":   "X-Iket-Provider",
+			"authMethodHeader": "X-Iket-Auth-Method",
+		},
+		"tenant_only": map[string]interface{}{
+			"tenantHeader": "X-Iket-Tenant",
+		},
+	}
+}
+
+func defaultIdentityProjectionPresetForAuthMode(authMode string) string {
+	switch strings.ToLower(strings.TrimSpace(authMode)) {
+	case "apikey":
+		return "service_identity"
+	case "jwt", "oauth2":
+		return "minimal_user"
+	default:
+		return ""
+	}
 }
 
 func applyGovernancePreset(policy map[string]interface{}, preset string) {

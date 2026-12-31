@@ -40,6 +40,73 @@ func TestSelectRouteBackendSkipsTemporarilyUnhealthyBackend(t *testing.T) {
 	}
 }
 
+func TestExplainRuntimeRouteBackendReportsFallbackWhenPreferredIsOpen(t *testing.T) {
+	cfg := &config.Config{Server: config.ServerConfig{Port: 8080}}
+	gw, err := NewGateway(Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+
+	route := config.RouterConfig{
+		Path:        "/auth/{rest:.*}",
+		ServiceName: "identity",
+		ServiceHost: "http://identity-default:8080",
+		Backends: []config.Backend{
+			{URLPattern: "/v1/{rest:.*}", Host: "http://identity-v1:8080", Weight: 5, FailureThreshold: 1, Cooldown: "1m"},
+			{URLPattern: "/v2/{rest:.*}", Host: "http://identity-v2:8080", Weight: 1, FailureThreshold: 1, Cooldown: "1m"},
+		},
+	}
+
+	preferred, preferredDestination := gw.selectRouteBackend(route, "sticky-client")
+	gw.recordBackendFailure(route, preferred, preferredDestination, context.DeadlineExceeded)
+
+	explanation := gw.ExplainRuntimeRouteBackend(route, "sticky-client")
+	if explanation == nil {
+		t.Fatalf("expected runtime backend explanation")
+	}
+	if !explanation.FallbackFromPreferred {
+		t.Fatalf("expected fallback from preferred backend")
+	}
+	if explanation.FallbackReason != "circuit_open" {
+		t.Fatalf("expected fallback reason circuit_open, got %q", explanation.FallbackReason)
+	}
+	if explanation.EffectiveHost != "http://identity-v2:8080" {
+		t.Fatalf("expected fallback host identity-v2, got %q", explanation.EffectiveHost)
+	}
+}
+
+func TestExplainRuntimeRouteBackendCandidatesMarksPreferredAndFallback(t *testing.T) {
+	cfg := &config.Config{Server: config.ServerConfig{Port: 8080}}
+	gw, err := NewGateway(Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+
+	route := config.RouterConfig{
+		Path:        "/auth/{rest:.*}",
+		ServiceName: "identity",
+		ServiceHost: "http://identity-default:8080",
+		Backends: []config.Backend{
+			{URLPattern: "/v1/{rest:.*}", Host: "http://identity-v1:8080", Weight: 5, FailureThreshold: 1, Cooldown: "1m"},
+			{URLPattern: "/v2/{rest:.*}", Host: "http://identity-v2:8080", Weight: 1, FailureThreshold: 1, Cooldown: "1m"},
+		},
+	}
+
+	preferred, preferredDestination := gw.selectRouteBackend(route, "sticky-client")
+	gw.recordBackendFailure(route, preferred, preferredDestination, context.DeadlineExceeded)
+
+	candidates := gw.ExplainRuntimeRouteBackendCandidates(route, "sticky-client")
+	if len(candidates) != 2 {
+		t.Fatalf("expected 2 candidates, got %d", len(candidates))
+	}
+	if !candidates[0].Preferred || candidates[0].Reason != "circuit_open" {
+		t.Fatalf("expected first candidate to be preferred and open, got %#v", candidates[0])
+	}
+	if !candidates[1].Selected || candidates[1].Reason != "selected_runtime_fallback" {
+		t.Fatalf("expected second candidate to be selected runtime fallback, got %#v", candidates[1])
+	}
+}
+
 func TestRecordBackendSuccessClearsUnhealthyState(t *testing.T) {
 	cfg := &config.Config{Server: config.ServerConfig{Port: 8080}}
 	gw, err := NewGateway(Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")

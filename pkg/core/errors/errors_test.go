@@ -82,6 +82,8 @@ func TestDescriptorCatalogDefaultsAndStatuses(t *testing.T) {
 		{name: "config unavailable", code: CodeConfigNotAvailable, wantMessage: "Configuration not available", wantStatus: http.StatusInternalServerError},
 		{name: "plugin unsupported", code: CodePluginUnsupported, wantMessage: "Plugin does not support this operation", wantStatus: http.StatusNotImplemented},
 		{name: "certificate pem invalid", code: CodeCertificatePEMInvalid, wantMessage: "Invalid cert_pem", wantStatus: http.StatusBadRequest},
+		{name: "request body too large", code: CodeRequestBodyTooLarge, wantMessage: "Request body too large", wantStatus: http.StatusRequestEntityTooLarge},
+		{name: "unsupported media type", code: CodeUnsupportedMediaType, wantMessage: "Unsupported media type", wantStatus: http.StatusUnsupportedMediaType},
 		{name: "proposal verification", code: CodeProposalVerificationFailed, wantMessage: "Proposal verification failed", wantStatus: http.StatusInternalServerError},
 		{name: "canary state conflict", code: CodeCanaryStateConflict, wantMessage: "Canary rollout state conflict", wantStatus: http.StatusConflict},
 		{name: "upstream error", code: CodeUpstreamError, wantMessage: "Upstream request failed", wantStatus: http.StatusBadGateway},
@@ -108,6 +110,8 @@ func TestFallbackCodeForStatusMatrix(t *testing.T) {
 		want   string
 	}{
 		{status: http.StatusBadRequest, want: CodeValidationError},
+		{status: http.StatusRequestEntityTooLarge, want: CodeRequestBodyTooLarge},
+		{status: http.StatusUnsupportedMediaType, want: CodeUnsupportedMediaType},
 		{status: http.StatusUnauthorized, want: CodeAuthenticationRequired},
 		{status: http.StatusForbidden, want: CodePermissionDenied},
 		{status: http.StatusNotFound, want: CodeConfigNotFound},

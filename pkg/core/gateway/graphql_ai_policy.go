@@ -163,6 +163,114 @@ func applyAIPolicyToRoute(route config.RouterConfig, policy *config.AIPolicyPres
 	if len(policy.AllowedUpstreamHosts) > 0 {
 		effectiveRoute.AllowedUpstreamHosts = policy.AllowedUpstreamHosts
 	}
+	if policy.RequireAgentContext {
+		effectiveRoute.RequireAgentContext = policy.RequireAgentContext
+	}
+	if len(policy.AgentContextHeaders) > 0 {
+		effectiveRoute.AgentContextHeaders = policy.AgentContextHeaders
+	}
+	if policy.RequireAgentApproval {
+		effectiveRoute.RequireAgentApproval = policy.RequireAgentApproval
+	}
+	if len(policy.AgentApprovalHeaders) > 0 {
+		effectiveRoute.AgentApprovalHeaders = policy.AgentApprovalHeaders
+	}
+	if len(policy.AgentApprovalIDHeaders) > 0 {
+		effectiveRoute.AgentApprovalIDHeaders = policy.AgentApprovalIDHeaders
+	}
+	if len(policy.AgentApprovalRequiredRisks) > 0 {
+		effectiveRoute.AgentApprovalRequiredRisks = policy.AgentApprovalRequiredRisks
+	}
+	if policy.BindAgentApprovalToContext {
+		effectiveRoute.BindAgentApprovalToContext = policy.BindAgentApprovalToContext
+	}
+	if len(policy.AgentApprovalContextHeaders) > 0 {
+		effectiveRoute.AgentApprovalContextHeaders = policy.AgentApprovalContextHeaders
+	}
+	if policy.BindAgentApprovalToRisk {
+		effectiveRoute.BindAgentApprovalToRisk = policy.BindAgentApprovalToRisk
+	}
+	if len(policy.AgentApprovalRiskHeaders) > 0 {
+		effectiveRoute.AgentApprovalRiskHeaders = policy.AgentApprovalRiskHeaders
+	}
+	if policy.BindAgentApprovalToActionID {
+		effectiveRoute.BindAgentApprovalToActionID = policy.BindAgentApprovalToActionID
+	}
+	if len(policy.AgentApprovalActionIDHeaders) > 0 {
+		effectiveRoute.AgentApprovalActionIDHeaders = policy.AgentApprovalActionIDHeaders
+	}
+	if policy.BindAgentApprovalToRequestBodyHash {
+		effectiveRoute.BindAgentApprovalToRequestBodyHash = policy.BindAgentApprovalToRequestBodyHash
+	}
+	if len(policy.AgentApprovalRequestBodyHashHeaders) > 0 {
+		effectiveRoute.AgentApprovalRequestBodyHashHeaders = policy.AgentApprovalRequestBodyHashHeaders
+	}
+	if len(policy.AgentApprovalIssuedAtHeaders) > 0 {
+		effectiveRoute.AgentApprovalIssuedAtHeaders = policy.AgentApprovalIssuedAtHeaders
+	}
+	if strings.TrimSpace(policy.AgentApprovalMaxAge) != "" {
+		effectiveRoute.AgentApprovalMaxAge = policy.AgentApprovalMaxAge
+	}
+	if policy.RejectDuplicateAgentApprovalID {
+		effectiveRoute.RejectDuplicateAgentApprovalID = policy.RejectDuplicateAgentApprovalID
+	}
+	if strings.TrimSpace(policy.AgentApprovalIDReplayWindow) != "" {
+		effectiveRoute.AgentApprovalIDReplayWindow = policy.AgentApprovalIDReplayWindow
+	}
+	if policy.AgentApprovalIDReplayMaxEntries > 0 {
+		effectiveRoute.AgentApprovalIDReplayMaxEntries = policy.AgentApprovalIDReplayMaxEntries
+	}
+	if policy.RequireAgentApprovalSignature {
+		effectiveRoute.RequireAgentApprovalSignature = policy.RequireAgentApprovalSignature
+	}
+	if strings.TrimSpace(policy.AgentApprovalSignatureKeyID) != "" {
+		effectiveRoute.AgentApprovalSignatureKeyID = policy.AgentApprovalSignatureKeyID
+	}
+	if strings.TrimSpace(policy.AgentApprovalSignatureKeyIDHeader) != "" {
+		effectiveRoute.AgentApprovalSignatureKeyIDHeader = policy.AgentApprovalSignatureKeyIDHeader
+	}
+	if len(policy.AgentApprovalSignatureKeys) > 0 {
+		effectiveRoute.AgentApprovalSignatureKeys = policy.AgentApprovalSignatureKeys
+	}
+	if strings.TrimSpace(policy.AgentApprovalSignatureSecret) != "" {
+		effectiveRoute.AgentApprovalSignatureSecret = policy.AgentApprovalSignatureSecret
+	}
+	if strings.TrimSpace(policy.AgentApprovalSignatureSecretEnv) != "" {
+		effectiveRoute.AgentApprovalSignatureSecretEnv = policy.AgentApprovalSignatureSecretEnv
+	}
+	if len(policy.AgentApprovalSignaturePreviousSecrets) > 0 {
+		effectiveRoute.AgentApprovalSignaturePreviousSecrets = policy.AgentApprovalSignaturePreviousSecrets
+	}
+	if len(policy.AgentApprovalSignaturePreviousSecretEnvs) > 0 {
+		effectiveRoute.AgentApprovalSignaturePreviousSecretEnvs = policy.AgentApprovalSignaturePreviousSecretEnvs
+	}
+	if strings.TrimSpace(policy.AgentApprovalSignatureHeader) != "" {
+		effectiveRoute.AgentApprovalSignatureHeader = policy.AgentApprovalSignatureHeader
+	}
+	if strings.TrimSpace(policy.AgentApprovalSignatureTimestampHeader) != "" {
+		effectiveRoute.AgentApprovalSignatureTimestampHeader = policy.AgentApprovalSignatureTimestampHeader
+	}
+	if strings.TrimSpace(policy.AgentApprovalSignatureMaxAge) != "" {
+		effectiveRoute.AgentApprovalSignatureMaxAge = policy.AgentApprovalSignatureMaxAge
+	}
+	if policy.RequireAgentActionID {
+		effectiveRoute.RequireAgentActionID = policy.RequireAgentActionID
+	}
+	if len(policy.AgentActionIDHeaders) > 0 {
+		effectiveRoute.AgentActionIDHeaders = policy.AgentActionIDHeaders
+	}
+	if policy.RejectDuplicateAgentActionID {
+		effectiveRoute.RejectDuplicateAgentActionID = policy.RejectDuplicateAgentActionID
+	}
+	if strings.TrimSpace(policy.AgentActionIDReplayWindow) != "" {
+		effectiveRoute.AgentActionIDReplayWindow = policy.AgentActionIDReplayWindow
+	}
+	if policy.AgentActionIDReplayMaxEntries > 0 {
+		effectiveRoute.AgentActionIDReplayMaxEntries = policy.AgentActionIDReplayMaxEntries
+	}
+	if strings.TrimSpace(policy.AgentActionRisk) != "" {
+		effectiveRoute.AgentActionRisk = policy.AgentActionRisk
+	}
 	if len(policy.SuccessResponseFields) > 0 {
 		effectiveRoute.SuccessResponseFields = policy.SuccessResponseFields
 	}

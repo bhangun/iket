@@ -5,6 +5,8 @@ import (
 	"strings"
 )
 
+const maxClientCommonNameLength = 64
+
 func intValue(value interface{}) int {
 	switch v := value.(type) {
 	case int:
@@ -86,6 +88,12 @@ func sanitizedClientCommonName(name string) string {
 		}
 	}
 	out := strings.Trim(b.String(), "-")
+	if out == "" {
+		return "iket"
+	}
+	if len(out) > maxClientCommonNameLength {
+		out = strings.Trim(out[:maxClientCommonNameLength], "-_")
+	}
 	if out == "" {
 		return "iket"
 	}

@@ -11,11 +11,20 @@ func normalizeLegacyConfig(cfg *Config) {
 	if activeTLS.CertFile == "" && legacyTLS.CertFile != "" {
 		cfg.Security.TLS.CertFile = legacyTLS.CertFile
 	}
+	if activeTLS.CertRef == "" && legacyTLS.CertRef != "" {
+		cfg.Security.TLS.CertRef = legacyTLS.CertRef
+	}
 	if activeTLS.KeyFile == "" && legacyTLS.KeyFile != "" {
 		cfg.Security.TLS.KeyFile = legacyTLS.KeyFile
 	}
+	if activeTLS.KeyRef == "" && legacyTLS.KeyRef != "" {
+		cfg.Security.TLS.KeyRef = legacyTLS.KeyRef
+	}
 	if activeTLS.ClientCAFile == "" && legacyTLS.ClientCAFile != "" {
 		cfg.Security.TLS.ClientCAFile = legacyTLS.ClientCAFile
+	}
+	if activeTLS.ClientCARef == "" && legacyTLS.ClientCARef != "" {
+		cfg.Security.TLS.ClientCARef = legacyTLS.ClientCARef
 	}
 	if activeTLS.ClientAuthType == "" && legacyTLS.ClientAuthType != "" {
 		cfg.Security.TLS.ClientAuthType = legacyTLS.ClientAuthType

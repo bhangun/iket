@@ -59,17 +59,13 @@ func initContextCmd(rootCmd *cobra.Command) {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
-			cfg, err := loadCLIConfig()
-			if err != nil {
-				return err
-			}
-
-			if _, ok := cfg.Contexts[name]; !ok {
-				return fmt.Errorf("context %q not found", name)
-			}
-
-			cfg.CurrentContext = name
-			if err := saveCLIConfig(cfg); err != nil {
+			if err := updateCLIConfig(func(cfg *CLIConfig) error {
+				if _, ok := cfg.Contexts[name]; !ok {
+					return fmt.Errorf("context %q not found", name)
+				}
+				cfg.CurrentContext = name
+				return nil
+			}); err != nil {
 				return err
 			}
 
@@ -100,6 +96,12 @@ func initContextCmd(rootCmd *cobra.Command) {
 
 			fmt.Printf("Testing context %q\n", name)
 			fmt.Printf("  URL: %s\n", ctx.ServerURL)
+			if ctx.InstanceID != "" {
+				fmt.Printf("  Instance ID: %s\n", ctx.InstanceID)
+			}
+			if ctx.ServerFingerprint != "" {
+				fmt.Printf("  Server fingerprint: %s\n", ctx.ServerFingerprint)
+			}
 			if ctx.CAFile != "" {
 				fmt.Printf("  CA: %s\n", ctx.CAFile)
 			}
@@ -108,6 +110,11 @@ func initContextCmd(rootCmd *cobra.Command) {
 			}
 			if ctx.KeyFile != "" {
 				fmt.Printf("  Key: %s\n", ctx.KeyFile)
+			}
+			authStatus, authErr := basicAuthEnvStatusLine(name)
+			fmt.Printf("  %s\n", authStatus)
+			if authErr != nil {
+				return fmt.Errorf("admin Basic Auth env is incomplete: %w", authErr)
 			}
 
 			if ctx.CAFile != "" {
@@ -126,7 +133,7 @@ func initContextCmd(rootCmd *cobra.Command) {
 				}
 			}
 
-			if err := verifyCLIContext(ctx); err != nil {
+			if err := verifyCLIContextNamed(name, ctx); err != nil {
 				return fmt.Errorf("gateway verification failed: %w", err)
 			}
 
@@ -137,14 +144,16 @@ func initContextCmd(rootCmd *cobra.Command) {
 
 	// Add context
 	var (
-		addURL        string
-		addCert       string
-		addKey        string
-		addCA         string
-		addCertDir    string
-		addSkipVerify bool
-		addStrict     bool
-		addActivate   bool
+		addURL         string
+		addCert        string
+		addKey         string
+		addCA          string
+		addCertDir     string
+		addInstanceID  string
+		addFingerprint string
+		addSkipVerify  bool
+		addStrict      bool
+		addActivate    bool
 	)
 	addCmd := &cobra.Command{
 		Use:   "add [name]",
@@ -152,10 +161,6 @@ func initContextCmd(rootCmd *cobra.Command) {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
-			cfg, err := loadCLIConfig()
-			if err != nil {
-				return err
-			}
 
 			if addURL == "" {
 				return fmt.Errorf("server URL is required (use --url)")
@@ -184,27 +189,33 @@ func initContextCmd(rootCmd *cobra.Command) {
 				ctx.CertFile = installed.CertFile
 				ctx.KeyFile = installed.KeyFile
 			} else {
-				ctx.CertFile, err = validateOptionalFile(addCert, "client certificate")
+				certFile, err := validateOptionalFile(addCert, "client certificate")
 				if err != nil {
 					return err
 				}
-				ctx.KeyFile, err = validateOptionalFile(addKey, "client key")
+				keyFile, err := validateOptionalFile(addKey, "client key")
 				if err != nil {
 					return err
 				}
-				ctx.CAFile, err = validateOptionalFile(addCA, "CA certificate")
+				caFile, err := validateOptionalFile(addCA, "CA certificate")
 				if err != nil {
 					return err
 				}
+				ctx.CertFile = certFile
+				ctx.KeyFile = keyFile
+				ctx.CAFile = caFile
+			}
+			if err := applyContextIdentityMetadata(&ctx, addInstanceID, addFingerprint, true); err != nil {
+				return err
 			}
 
-			cfg.Contexts[name] = ctx
-
-			if addActivate || len(cfg.Contexts) == 1 {
-				cfg.CurrentContext = name
-			}
-
-			if err := saveCLIConfig(cfg); err != nil {
+			if err := updateCLIConfig(func(cfg *CLIConfig) error {
+				cfg.Contexts[name] = ctx
+				if addActivate || len(cfg.Contexts) == 1 {
+					cfg.CurrentContext = name
+				}
+				return nil
+			}); err != nil {
 				return err
 			}
 
@@ -217,6 +228,8 @@ func initContextCmd(rootCmd *cobra.Command) {
 	addCmd.Flags().StringVar(&addKey, "key", "", "Client key file")
 	addCmd.Flags().StringVar(&addCA, "ca", "", "CA certificate file")
 	addCmd.Flags().StringVar(&addCertDir, "cert-dir", "", "Directory containing ca.crt, client.crt, and client.key")
+	addCmd.Flags().StringVar(&addInstanceID, "instance-id", "", "Iket instance id to store on the context")
+	addCmd.Flags().StringVar(&addFingerprint, "server-fingerprint", "", "Expected sha256 fingerprint for the server trust CA")
 	addCmd.Flags().BoolVar(&addSkipVerify, "skip-verify", false, "Skip TLS verification")
 	addCmd.Flags().BoolVar(&addStrict, "strict", false, "Enable strict mode (requires confirmation for state-changing commands)")
 	addCmd.Flags().BoolVar(&addActivate, "activate", false, "Set this context as the active context")
@@ -228,26 +241,21 @@ func initContextCmd(rootCmd *cobra.Command) {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
-			cfg, err := loadCLIConfig()
-			if err != nil {
-				return err
-			}
-
-			if _, ok := cfg.Contexts[name]; !ok {
-				return fmt.Errorf("context %q not found", name)
-			}
-
-			delete(cfg.Contexts, name)
-			if cfg.CurrentContext == name {
-				cfg.CurrentContext = ""
-				// Set to first available if any
-				for k := range cfg.Contexts {
-					cfg.CurrentContext = k
-					break
+			if err := updateCLIConfig(func(cfg *CLIConfig) error {
+				if _, ok := cfg.Contexts[name]; !ok {
+					return fmt.Errorf("context %q not found", name)
 				}
-			}
-
-			if err := saveCLIConfig(cfg); err != nil {
+				delete(cfg.Contexts, name)
+				if cfg.CurrentContext == name {
+					cfg.CurrentContext = ""
+					// Set to first available if any
+					for k := range cfg.Contexts {
+						cfg.CurrentContext = k
+						break
+					}
+				}
+				return nil
+			}); err != nil {
 				return err
 			}
 

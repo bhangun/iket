@@ -126,6 +126,74 @@ func TestGetAllRoutesFromServicesMergesGlobalServiceAndRouteAIPresets(t *testing
 	}
 }
 
+func TestGetAllRoutesFromServicesMergesGlobalServiceAndRouteIdentityProjectionPresets(t *testing.T) {
+	cfg := &Config{
+		IdentityProjectionPresets: map[string]IdentityProjectionPreset{
+			"shared":       {SubjectHeader: "X-Global-Subject"},
+			"minimal_user": {SubjectHeader: "X-Global-Override-Subject"},
+		},
+		Services: []ServiceConfig{{
+			Version: 1,
+			Services: []Service{{
+				Name: "identity",
+				Host: "http://identity:8080",
+				IdentityProjectionPresets: map[string]IdentityProjectionPreset{
+					"shared": {TenantHeader: "X-Service-Tenant"},
+					"svc":    {ScopesHeader: "X-Service-Scopes"},
+				},
+				Routes: []RouterConfig{{
+					Path:   "/login",
+					Method: "POST",
+					IdentityProjectionPresets: map[string]IdentityProjectionPreset{
+						"shared": {RolesHeader: "X-Route-Roles"},
+					},
+				}},
+			}},
+		}},
+	}
+
+	routes := cfg.GetAllRoutesFromServices(nil)
+	if len(routes) != 1 {
+		t.Fatalf("expected 1 route, got %d", len(routes))
+	}
+	if got := routes[0].IdentityProjectionPresets["shared"]; got.RolesHeader != "X-Route-Roles" {
+		t.Fatalf("expected route-level identity projection preset to win, got %#v", got)
+	}
+	if got := routes[0].IdentityProjectionPresets["svc"]; got.ScopesHeader != "X-Service-Scopes" {
+		t.Fatalf("expected service-level identity projection preset to remain available, got %#v", got)
+	}
+	if got := routes[0].IdentityProjectionPresets["minimal_user"]; got.SubjectHeader != "X-Global-Override-Subject" {
+		t.Fatalf("expected configured minimal_user preset to override built-in, got %#v", got)
+	}
+}
+
+func TestGetAllRoutesFromServicesIncludesBuiltinIdentityProjectionPresets(t *testing.T) {
+	cfg := &Config{
+		Services: []ServiceConfig{{
+			Version: 1,
+			Services: []Service{{
+				Name: "identity",
+				Host: "http://identity:8080",
+				Routes: []RouterConfig{{
+					Path:   "/login",
+					Method: "POST",
+				}},
+			}},
+		}},
+	}
+
+	routes := cfg.GetAllRoutesFromServices(nil)
+	if len(routes) != 1 {
+		t.Fatalf("expected 1 route, got %d", len(routes))
+	}
+	if got := routes[0].IdentityProjectionPresets["minimal_user"]; got.SubjectHeader != "X-Iket-Subject" || got.ClientIDHeader != "X-Iket-Client-ID" {
+		t.Fatalf("expected built-in minimal_user preset to be present, got %#v", got)
+	}
+	if got := routes[0].IdentityProjectionPresets["tenant_only"]; got.TenantHeader != "X-Iket-Tenant" {
+		t.Fatalf("expected built-in tenant_only preset to be present, got %#v", got)
+	}
+}
+
 func TestServicesConfigRuleRejectsInvalidBackendHost(t *testing.T) {
 	cfg := &Config{
 		Server: ServerConfig{Port: 8080},

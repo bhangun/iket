@@ -16,15 +16,16 @@ type ServiceConfig struct {
 
 // Service represents a service in the new configuration format
 type Service struct {
-	Name            string                    `yaml:"name,omitempty" json:"name,omitempty"`
-	Description     string                    `yaml:"description,omitempty" json:"description,omitempty"`
-	Host            string                    `yaml:"host" json:"host"`
-	BasePath        string                    `yaml:"base_path,omitempty" json:"base_path,omitempty"`
-	AIPolicyPresets map[string]AIPolicyPreset `yaml:"aiPolicyPresets,omitempty" json:"ai_policy_presets,omitempty"`
-	Tags            []string                  `yaml:"tags,omitempty" json:"tags,omitempty"`
-	Group           string                    `yaml:"group,omitempty" json:"group,omitempty"`
-	Scopes          []string                  `yaml:"scopes,omitempty" json:"scopes,omitempty"`
-	Routes          []RouterConfig            `yaml:"routes" json:"routes"`
+	Name                      string                              `yaml:"name,omitempty" json:"name,omitempty"`
+	Description               string                              `yaml:"description,omitempty" json:"description,omitempty"`
+	Host                      string                              `yaml:"host" json:"host"`
+	BasePath                  string                              `yaml:"base_path,omitempty" json:"base_path,omitempty"`
+	IdentityProjectionPresets map[string]IdentityProjectionConfig `yaml:"identityProjectionPresets,omitempty" json:"identity_projection_presets,omitempty"`
+	AIPolicyPresets           map[string]AIPolicyPreset           `yaml:"aiPolicyPresets,omitempty" json:"ai_policy_presets,omitempty"`
+	Tags                      []string                            `yaml:"tags,omitempty" json:"tags,omitempty"`
+	Group                     string                              `yaml:"group,omitempty" json:"group,omitempty"`
+	Scopes                    []string                            `yaml:"scopes,omitempty" json:"scopes,omitempty"`
+	Routes                    []RouterConfig                      `yaml:"routes" json:"routes"`
 }
 
 // Backend represents a backend configuration for routes
@@ -78,12 +79,28 @@ func joinRouteSegments(parts ...string) string {
 	return "/" + result
 }
 
-func cloneRouteWithService(route RouterConfig, service Service, globalAIPolicyPresets map[string]AIPolicyPreset) RouterConfig {
+func cloneRouteWithService(route RouterConfig, service Service, globalAIPolicyPresets map[string]AIPolicyPreset, globalIdentityProjectionPresets map[string]IdentityProjectionConfig) RouterConfig {
 	cloned := route
 	cloned.Path = service.EffectiveRoutePath(route)
 	cloned.Methods = route.EffectiveMethods()
 	cloned.ServiceName = service.Name
 	cloned.ServiceHost = service.Host
+	builtinIdentityProjectionPresets := BuiltinIdentityProjectionPresets()
+	if len(builtinIdentityProjectionPresets) > 0 || len(globalIdentityProjectionPresets) > 0 || len(service.IdentityProjectionPresets) > 0 || len(route.IdentityProjectionPresets) > 0 {
+		cloned.IdentityProjectionPresets = make(map[string]IdentityProjectionConfig, len(builtinIdentityProjectionPresets)+len(globalIdentityProjectionPresets)+len(service.IdentityProjectionPresets)+len(route.IdentityProjectionPresets))
+		for name, preset := range builtinIdentityProjectionPresets {
+			cloned.IdentityProjectionPresets[name] = preset
+		}
+		for name, preset := range globalIdentityProjectionPresets {
+			cloned.IdentityProjectionPresets[name] = preset
+		}
+		for name, preset := range service.IdentityProjectionPresets {
+			cloned.IdentityProjectionPresets[name] = preset
+		}
+		for name, preset := range route.IdentityProjectionPresets {
+			cloned.IdentityProjectionPresets[name] = preset
+		}
+	}
 	if len(globalAIPolicyPresets) > 0 || len(service.AIPolicyPresets) > 0 || len(route.AIPolicyPresets) > 0 {
 		cloned.AIPolicyPresets = make(map[string]AIPolicyPreset, len(globalAIPolicyPresets)+len(service.AIPolicyPresets)+len(route.AIPolicyPresets))
 		for name, preset := range globalAIPolicyPresets {
@@ -146,7 +163,7 @@ func (c *Config) GetAllRoutesFromServices(logger *logging.Logger) []RouterConfig
 	for _, serviceConfig := range c.Services {
 		for _, service := range serviceConfig.Services {
 			for _, route := range service.Routes {
-				allRoutes = append(allRoutes, cloneRouteWithService(route, service, c.AIPolicyPresets))
+				allRoutes = append(allRoutes, cloneRouteWithService(route, service, c.AIPolicyPresets, c.IdentityProjectionPresets))
 			}
 			if logger != nil {
 				logger.Info("Loaded Services", logging.Any("service", service))
@@ -198,6 +215,9 @@ func (c *Config) RemoveService(name string) error {
 
 // Add helper to find parent service for a route
 func (c *Config) FindServiceForRoute(path string, method string, matchHeaders map[string]string) *Service {
+	if c == nil {
+		return nil
+	}
 	for _, serviceConfig := range c.Services {
 		for _, service := range serviceConfig.Services {
 			for _, route := range service.Routes {

@@ -1,11 +1,14 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
+	"github.com/bhangun/iket/pkg/app"
 	"github.com/spf13/cobra"
 )
 
@@ -20,11 +23,38 @@ var (
 )
 
 var rootCmd = &cobra.Command{
-	Use:   "iket",
-	Short: "Iket Gateway management CLI",
+	Use:     "iket",
+	Short:   "Iket Gateway management CLI",
+	Version: app.Version,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 		topLevel := topLevelCommandName(cmd)
-		if topLevel == "cert" || topLevel == "setup" || topLevel == "context" || topLevel == "enroll" || topLevel == "server" || topLevel == "docker" || topLevel == "simulate" || topLevel == "test" || topLevel == "gen" {
+		if topLevel == "cert" || topLevel == "setup" || topLevel == "context" || topLevel == "enroll" || topLevel == "server" || topLevel == "docker" || topLevel == "simulate" || topLevel == "test" || topLevel == "gen" || topLevel == "update" || topLevel == "migrate" || topLevel == "openapi" {
+			return nil
+		}
+		if cmd.CommandPath() == "iket gateway identity-provider-test" {
+			if configFlag := cmd.Flags().Lookup("config"); configFlag != nil && strings.TrimSpace(configFlag.Value.String()) != "" {
+				return nil
+			}
+		}
+		if cmd.CommandPath() == "iket gateway identity-scenario init" {
+			return nil
+		}
+		if cmd.CommandPath() == "iket gateway identity-scenario validate" {
+			return nil
+		}
+		if cmd.CommandPath() == "iket gateway identity-scenario validate-suite" {
+			return nil
+		}
+		if cmd.CommandPath() == "iket gateway identity-scenario run" {
+			return nil
+		}
+		if cmd.CommandPath() == "iket gateway identity-scenario suite" {
+			return nil
+		}
+		if cmd.CommandPath() == "iket gateway identity-scenario suite-diff" {
+			return nil
+		}
+		if cmd.CommandPath() == "iket gateway identity-scenario suite-diff-pack" {
 			return nil
 		}
 
@@ -72,15 +102,12 @@ var rootCmd = &cobra.Command{
 			}
 		}
 
-		apiClient, err = NewAPIClient(
-			ctx.ServerURL,
-			ctx.SkipVerify,
-			ctx.CAFile,
-			ctx.CertFile,
-			ctx.KeyFile,
-		)
+		apiClient, err = NewAPIClientForNamedContext(cliConfig.CurrentContext, ctx)
 		if err != nil {
 			return fmt.Errorf("failed to initialize API client: %w", err)
+		}
+		if err := verifyAPIClientContextIdentity(ctx, apiClient); err != nil {
+			return fmt.Errorf("failed to verify CLI context identity: %w", err)
 		}
 
 		return nil
@@ -96,88 +123,138 @@ func topLevelCommandName(cmd *cobra.Command) string {
 
 func isDangerousCommandPath(cmdPath string, args []string) bool {
 	safeCommandPaths := map[string]bool{
-		"iket gateway status":                                                        true,
-		"iket gateway edition":                                                       true,
-		"iket gateway capabilities":                                                  true,
-		"iket gateway capability":                                                    true,
-		"iket gateway extension":                                                     true,
-		"iket gateway extensions":                                                    true,
-		"iket gateway self-test":                                                     true,
-		"iket gateway metrics":                                                       true,
-		"iket gateway system":                                                        true,
-		"iket gateway backends":                                                      true,
-		"iket gateway route-policy":                                                  true,
-		"iket gateway route-policy-diff":                                             true,
-		"iket gateway limit-class-digest-profile":                                    true,
-		"iket gateway limit-class-digest-profile-diff":                               true,
-		"iket gateway limit-class-digest-profile-explain":                            true,
-		"iket gateway limit-class-digest-profile-explain-diff":                       true,
-		"iket gateway limit-class-digest-profile-explain-bundle":                     true,
-		"iket gateway limit-class-digest-profile-explain-bundle-diff":                true,
-		"iket gateway limit-class-digest-assertion-preset":                           true,
-		"iket gateway limit-class-digest-assertion-preset-diff":                      true,
-		"iket gateway limit-class-digest-assertion-group-preset":                     true,
-		"iket gateway limit-class-digest-assertion-group-preset-diff":                true,
-		"iket gateway limit-class-digest-assertion-group-preset-explain":             true,
-		"iket gateway limit-class-digest-assertion-group-preset-explain-bundle":      true,
-		"iket gateway limit-class-digest-assertion-group-preset-explain-bundle-diff": true,
-		"iket gateway limit-class-digest-assertion-group-preset-explain-diff":        true,
-		"iket gateway limit-class-digest-assertion-preset-explain":                   true,
-		"iket gateway limit-class-digest-assertion-preset-explain-bundle":            true,
-		"iket gateway limit-class-digest-assertion-preset-explain-bundle-diff":       true,
-		"iket gateway limit-class-digest-assertion-preset-explain-diff":              true,
-		"iket gateway limit-hits":                                                    true,
-		"iket gateway limit-buckets":                                                 true,
-		"iket gateway limit-classes":                                                 true,
-		"iket gateway limit-class-alerts":                                            true,
-		"iket gateway limit-class-snoozes":                                           true,
-		"iket gateway notify-limit-class-snoozes":                                    true,
-		"iket gateway limit-class-incidents":                                         true,
-		"iket gateway acknowledge-limit-class-incident":                              true,
-		"iket gateway snooze-limit-class-incident":                                   true,
-		"iket gateway notify-limit-class-alerts":                                     true,
-		"iket gateway limit-alerts":                                                  true,
-		"iket gateway notify-limit-alerts":                                           true,
-		"iket gateway policy-hits":                                                   true,
-		"iket gateway policy-alerts":                                                 true,
-		"iket gateway shadow-report":                                                 true,
-		"iket gateway shadow-evaluate":                                               true,
-		"iket simulate":                                                              true,
-		"iket test":                                                                  true,
-		"iket service list":                                                          true,
-		"iket route list":                                                            true,
-		"iket route get":                                                             true,
-		"iket logs tail":                                                             true,
-		"iket logs list":                                                             true,
-		"iket logs trace":                                                            true,
-		"iket plugin list":                                                           true,
-		"iket plugin get":                                                            true,
-		"iket plugin status":                                                         true,
-		"iket plugin health":                                                         true,
-		"iket plugin diff-config":                                                    true,
-		"iket client list":                                                           true,
-		"iket client get":                                                            true,
-		"iket context list":                                                          true,
-		"iket context test":                                                          true,
-		"iket cert status":                                                           true,
-		"iket cert list-remote":                                                      true,
-		"iket backup list":                                                           true,
-		"iket revision list":                                                         true,
-		"iket revision show":                                                         true,
-		"iket revision diff":                                                         true,
-		"iket notification deliveries":                                               true,
-		"iket notification show":                                                     true,
-		"iket proposal list":                                                         true,
-		"iket proposal queue":                                                        true,
-		"iket proposal show":                                                         true,
-		"iket proposal readiness":                                                    true,
-		"iket proposal verify":                                                       true,
-		"iket proposal canary status":                                                true,
-		"iket proposal canary evaluate":                                              true,
-		"iket config diff":                                                           true,
-		"iket service diff":                                                          true,
-		"iket route diff-create":                                                     true,
-		"iket route diff-update":                                                     true,
+		"iket gateway status":                                                                        true,
+		"iket gateway edition":                                                                       true,
+		"iket gateway capabilities":                                                                  true,
+		"iket gateway capability":                                                                    true,
+		"iket gateway extension":                                                                     true,
+		"iket gateway extensions":                                                                    true,
+		"iket gateway self-test":                                                                     true,
+		"iket gateway identity-provider-test":                                                        true,
+		"iket gateway metrics":                                                                       true,
+		"iket gateway system":                                                                        true,
+		"iket gateway backends":                                                                      true,
+		"iket gateway route-policy":                                                                  true,
+		"iket gateway route-policy-diff":                                                             true,
+		"iket gateway route-policy-diff-suite":                                                       true,
+		"iket gateway limit-class-digest-profile":                                                    true,
+		"iket gateway limit-class-digest-profile-diff":                                               true,
+		"iket gateway limit-class-digest-profile-explain":                                            true,
+		"iket gateway limit-class-digest-profile-explain-diff":                                       true,
+		"iket gateway limit-class-digest-profile-explain-bundle":                                     true,
+		"iket gateway limit-class-digest-profile-explain-bundle-diff":                                true,
+		"iket gateway limit-class-digest-assertion-preset":                                           true,
+		"iket gateway limit-class-digest-assertion-preset-diff":                                      true,
+		"iket gateway limit-class-digest-assertion-group-preset":                                     true,
+		"iket gateway limit-class-digest-assertion-group-preset-diff":                                true,
+		"iket gateway limit-class-digest-assertion-group-preset-explain-assertion-preset":            true,
+		"iket gateway limit-class-digest-assertion-group-preset-explain-assertion-diff-profile":      true,
+		"iket gateway limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-diff": true,
+		"iket gateway limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle-diff-profile":                                                       true,
+		"iket gateway limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle-diff-profile-diff":                                                  true,
+		"iket gateway limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle-diff-profile-explain-bundle-diff-profile":                           true,
+		"iket gateway limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle-diff-profile-explain-bundle-diff-profile-diff":                      true,
+		"iket gateway limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle-diff-profile-explain-bundle-diff-profile-explain-diff-profile":      true,
+		"iket gateway limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle-diff-profile-explain-bundle-diff-profile-explain-diff-profile-diff": true,
+		"iket gateway limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle-diff-profile-explain-bundle-diff-profile-explain":                   true,
+		"iket gateway limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle-diff-profile-explain-bundle-diff-profile-explain-diff":              true,
+		"iket gateway limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle-diff-profile-explain-bundle-diff-profile-explain-bundle":            true,
+		"iket gateway limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle-diff-profile-explain-bundle-diff-profile-explain-bundle-diff":       true,
+		"iket gateway limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle-diff-profile-explain-bundle-diff-profile-explain-bundle-diff-suite": true,
+		"iket gateway limit-class-digest-assertion-bundle-diff-profile":                                                                                                           true,
+		"iket gateway limit-class-digest-assertion-bundle-diff-profile-diff":                                                                                                      true,
+		"iket gateway limit-class-digest-assertion-bundle-diff-comparison-profile":                                                                                                true,
+		"iket gateway limit-class-digest-assertion-bundle-diff-comparison-profile-diff":                                                                                           true,
+		"iket gateway limit-class-digest-assertion-bundle-diff-profile-explain":                                                                                                   true,
+		"iket gateway limit-class-digest-assertion-bundle-diff-profile-explain-diff":                                                                                              true,
+		"iket gateway limit-class-digest-assertion-bundle-diff-profile-explain-bundle":                                                                                            true,
+		"iket gateway limit-class-digest-assertion-bundle-diff-profile-explain-bundle-diff":                                                                                       true,
+		"iket gateway limit-class-digest-assertion-bundle-diff-suite":                                                                                                             true,
+		"iket gateway limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle-diff-profile-explain":                                               true,
+		"iket gateway limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle-diff-profile-explain-bundle":                                        true,
+		"iket gateway limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle-diff-profile-explain-bundle-diff":                                   true,
+		"iket gateway limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle-diff-profile-explain-diff":                                          true,
+		"iket gateway limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain":                                                                           true,
+		"iket gateway limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle":                                                                    true,
+		"iket gateway limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle-diff":                                                               true,
+		"iket gateway limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-diff":                                                                      true,
+		"iket gateway limit-class-digest-assertion-group-preset-explain-assertion-preset-diff":                                                                                    true,
+		"iket gateway limit-class-digest-assertion-group-preset-explain-assertion-preset-explain":                                                                                 true,
+		"iket gateway limit-class-digest-assertion-group-preset-explain-assertion-preset-explain-bundle":                                                                          true,
+		"iket gateway limit-class-digest-assertion-group-preset-explain-assertion-preset-explain-bundle-diff":                                                                     true,
+		"iket gateway limit-class-digest-assertion-group-preset-explain-assertion-preset-explain-diff":                                                                            true,
+		"iket gateway limit-class-digest-assertion-group-preset-explain":                                                                                                          true,
+		"iket gateway limit-class-digest-assertion-group-preset-explain-bundle":                                                                                                   true,
+		"iket gateway limit-class-digest-assertion-group-preset-explain-bundle-diff":                                                                                              true,
+		"iket gateway limit-class-digest-assertion-group-preset-explain-diff":                                                                                                     true,
+		"iket gateway limit-class-digest-assertion-preset-explain":                                                                                                                true,
+		"iket gateway limit-class-digest-assertion-preset-explain-bundle":                                                                                                         true,
+		"iket gateway limit-class-digest-assertion-preset-explain-bundle-diff":                                                                                                    true,
+		"iket gateway limit-class-digest-assertion-preset-explain-diff":                                                                                                           true,
+		"iket gateway limit-hits":                                       true,
+		"iket gateway limit-buckets":                                    true,
+		"iket gateway limit-classes":                                    true,
+		"iket gateway limit-class-alerts":                               true,
+		"iket gateway limit-class-snoozes":                              true,
+		"iket gateway notify-limit-class-snoozes":                       true,
+		"iket gateway limit-class-incidents":                            true,
+		"iket gateway acknowledge-limit-class-incident":                 true,
+		"iket gateway snooze-limit-class-incident":                      true,
+		"iket gateway notify-limit-class-alerts":                        true,
+		"iket gateway limit-alerts":                                     true,
+		"iket gateway notify-limit-alerts":                              true,
+		"iket gateway policy-hits":                                      true,
+		"iket gateway policy-alerts":                                    true,
+		"iket gateway policy-incidents":                                 true,
+		"iket gateway notify-policy-incident-attention":                 true,
+		"iket gateway notify-policy-incident-history-checkpoints":       true,
+		"iket gateway heartbeat-policy-incident-history-checkpoint":     true,
+		"iket gateway policy-incident-history-checkpoint-lease":         true,
+		"iket gateway lease-policy-incident-history-checkpoint":         true,
+		"iket gateway release-policy-incident-history-checkpoint-lease": true,
+		"iket gateway policy-incident-history-checkpoints-summary":      true,
+		"iket gateway acknowledge-policy-incident":                      true,
+		"iket gateway assign-policy-incident":                           true,
+		"iket gateway snooze-policy-incident":                           true,
+		"iket gateway notify-policy-alerts":                             true,
+		"iket gateway shadow-report":                                    true,
+		"iket gateway shadow-evaluate":                                  true,
+		"iket simulate":                                                 true,
+		"iket test":                                                     true,
+		"iket service list":                                             true,
+		"iket route list":                                               true,
+		"iket route get":                                                true,
+		"iket logs tail":                                                true,
+		"iket logs list":                                                true,
+		"iket logs trace":                                               true,
+		"iket plugin list":                                              true,
+		"iket plugin get":                                               true,
+		"iket plugin status":                                            true,
+		"iket plugin health":                                            true,
+		"iket plugin diff-config":                                       true,
+		"iket client list":                                              true,
+		"iket client get":                                               true,
+		"iket context list":                                             true,
+		"iket context test":                                             true,
+		"iket cert status":                                              true,
+		"iket cert list-remote":                                         true,
+		"iket backup list":                                              true,
+		"iket revision list":                                            true,
+		"iket revision show":                                            true,
+		"iket revision diff":                                            true,
+		"iket notification deliveries":                                  true,
+		"iket notification show":                                        true,
+		"iket proposal list":                                            true,
+		"iket proposal queue":                                           true,
+		"iket proposal show":                                            true,
+		"iket proposal readiness":                                       true,
+		"iket proposal verify":                                          true,
+		"iket proposal canary status":                                   true,
+		"iket proposal canary evaluate":                                 true,
+		"iket config diff":                                              true,
+		"iket service diff":                                             true,
+		"iket route diff-create":                                        true,
+		"iket route diff-update":                                        true,
 	}
 
 	if cmdPath == "iket gateway config" && len(args) == 0 {
@@ -246,6 +323,9 @@ func main() {
 	initEnrollCmd(rootCmd)
 	initServerCmd(rootCmd)
 	initGenCmd(rootCmd)
+	initUpdateCmd(rootCmd)
+	initMigrateCmd(rootCmd)
+	initOpenAPICmd(rootCmd)
 	initConfigApplyCmd(rootCmd)
 	initPushCmd(rootCmd)
 	initPullCmd(rootCmd)
@@ -259,7 +339,11 @@ func main() {
 	initAdminCoverageCmds(rootCmd)
 
 	if err := rootCmd.Execute(); err != nil {
-		fmt.Println(err)
+		var exitErr cliExitError
+		if errors.As(err, &exitErr) {
+			os.Exit(exitErr.Code)
+		}
+		fmt.Println(formatCLIError(err))
 		os.Exit(1)
 	}
 }
@@ -486,14 +570,33 @@ func initGatewayCmd(rootCmd *cobra.Command) {
 	})
 
 	var (
-		selfTestPath   string
-		selfTestMethod string
+		selfTestPath      string
+		selfTestMethod    string
+		selfTestHeaders   []string
+		selfTestBucketKey string
+		selfTestPrincipal simulatePrincipalInput
 	)
 	selfTestCmd := &cobra.Command{
 		Use:   "self-test",
 		Short: "Run config self-test for a sample request",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			apiPath := fmt.Sprintf("/api/v1/gateway/config/self-test?path=%s&method=%s", url.QueryEscape(selfTestPath), url.QueryEscape(strings.ToUpper(selfTestMethod)))
+			principal, err := buildSamplePrincipal(selfTestPrincipal)
+			if err != nil {
+				return err
+			}
+			values := url.Values{}
+			values.Set("path", selfTestPath)
+			values.Set("method", strings.ToUpper(selfTestMethod))
+			if strings.TrimSpace(selfTestBucketKey) != "" {
+				values.Set("bucket_key", strings.TrimSpace(selfTestBucketKey))
+			}
+			appendSamplePrincipalQuery(values, principal)
+			for _, header := range selfTestHeaders {
+				if strings.TrimSpace(header) != "" {
+					values.Add("header", strings.TrimSpace(header))
+				}
+			}
+			apiPath := "/api/v1/gateway/config/self-test?" + values.Encode()
 			resp, err := apiClient.Do("GET", apiPath, nil)
 			if err != nil {
 				return err
@@ -504,7 +607,138 @@ func initGatewayCmd(rootCmd *cobra.Command) {
 	}
 	selfTestCmd.Flags().StringVar(&selfTestPath, "path", "/example", "Sample request path")
 	selfTestCmd.Flags().StringVar(&selfTestMethod, "method", "GET", "Sample request method")
+	selfTestCmd.Flags().StringSliceVar(&selfTestHeaders, "header", nil, "Optional route-match header in Name:Value format; repeat as needed")
+	selfTestCmd.Flags().StringVar(&selfTestBucketKey, "bucket-key", "", "Optional rollout bucket key for percent-gated routes")
+	selfTestCmd.Flags().StringVar(&selfTestPrincipal.PrincipalFile, "principal-file", "", "Optional JSON file describing a sample principal for auth-aware self-test")
+	selfTestCmd.Flags().StringVar(&selfTestPrincipal.Source, "principal-source", "", "Sample principal source such as jwt, oauth2, apikey, mtls, or basic_auth")
+	selfTestCmd.Flags().StringVar(&selfTestPrincipal.Subject, "principal-subject", "", "Sample principal subject")
+	selfTestCmd.Flags().StringVar(&selfTestPrincipal.Issuer, "principal-issuer", "", "Sample principal issuer")
+	selfTestCmd.Flags().StringVar(&selfTestPrincipal.ClientID, "principal-client-id", "", "Sample principal client ID")
+	selfTestCmd.Flags().StringVar(&selfTestPrincipal.Tenant, "principal-tenant", "", "Sample principal tenant attribute")
+	selfTestCmd.Flags().StringSliceVar(&selfTestPrincipal.Roles, "role", nil, "Sample principal role; repeat as needed")
+	selfTestCmd.Flags().StringSliceVar(&selfTestPrincipal.Groups, "group", nil, "Sample principal group; repeat as needed")
+	selfTestCmd.Flags().StringSliceVar(&selfTestPrincipal.Scopes, "scope", nil, "Sample principal scope; repeat as needed")
+	selfTestCmd.Flags().StringSliceVar(&selfTestPrincipal.Audience, "audience", nil, "Sample principal audience; repeat as needed")
+	selfTestCmd.Flags().StringSliceVar(&selfTestPrincipal.Attributes, "attribute", nil, "Sample principal custom attribute in key=value form; repeat as needed")
 	gatewayCmd.AddCommand(selfTestCmd)
+
+	var (
+		identityProviderConfigPath                    string
+		identityProviderClaimMap                      string
+		identityProviderSampleClaimsFile              string
+		identityProviderBearerToken                   string
+		identityProviderBearerTokenFile               string
+		identityProviderLiveTokenIntrospection        bool
+		identityProviderCompareClaimMap               string
+		identityProviderCompareClaimsFile             string
+		identityProviderCompareBearerToken            string
+		identityProviderCompareBearerTokenFile        string
+		identityProviderCompareLiveTokenIntrospection bool
+		identityProviderAuthorizationPolicy           string
+		identityProviderRoutePath                     string
+		identityProviderRouteMethod                   string
+		identityProviderRouteHeaders                  []string
+		identityProviderRouteBucketKey                string
+		identityProviderCompareRoutePath              string
+		identityProviderCompareRouteMethod            string
+		identityProviderCompareRouteHeaders           []string
+		identityProviderCompareRouteBucketKey         string
+		identityProviderLDAPUsername                  string
+		identityProviderLDAPPasswordRef               string
+		identityProviderJSON                          bool
+		identityProviderTimeout                       string
+	)
+	identityProviderTestCmd := &cobra.Command{
+		Use:   "identity-provider-test <name>",
+		Short: "Inspect one identity provider's federation reachability and config",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			timeout := 3 * time.Second
+			if parsed := strings.TrimSpace(identityProviderTimeout); parsed != "" {
+				duration, err := time.ParseDuration(parsed)
+				if err != nil {
+					return fmt.Errorf("invalid --timeout: %w", err)
+				}
+				if duration > 0 {
+					timeout = duration
+				}
+			}
+			cfg, source, err := loadConfigForIdentityProviderTest(identityProviderConfigPath)
+			if err != nil {
+				return err
+			}
+			sampleClaims, err := loadSampleClaimsMap(identityProviderSampleClaimsFile)
+			if err != nil {
+				return err
+			}
+			compareSampleClaims, err := loadSampleClaimsMap(identityProviderCompareClaimsFile)
+			if err != nil {
+				return err
+			}
+			bearerToken, err := readSampleBearerToken(simulatePrincipalInput{
+				BearerToken:     identityProviderBearerToken,
+				BearerTokenFile: identityProviderBearerTokenFile,
+			})
+			if err != nil {
+				return err
+			}
+			compareBearerToken, err := readSampleBearerToken(simulatePrincipalInput{
+				BearerToken:     identityProviderCompareBearerToken,
+				BearerTokenFile: identityProviderCompareBearerTokenFile,
+			})
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(bearerToken) != "" && strings.TrimSpace(identityProviderRoutePath) == "" {
+				return fmt.Errorf("--bearer-token and --bearer-token-file require --route-path")
+			}
+			if strings.TrimSpace(compareBearerToken) != "" && strings.TrimSpace(identityProviderRoutePath) == "" && strings.TrimSpace(identityProviderCompareRoutePath) == "" {
+				return fmt.Errorf("--compare-bearer-token and --compare-bearer-token-file require --route-path or --compare-route-path")
+			}
+			routeHeaders, err := parseSimulateHeaders(identityProviderRouteHeaders)
+			if err != nil {
+				return err
+			}
+			compareRouteHeaders, err := parseSimulateHeaders(identityProviderCompareRouteHeaders)
+			if err != nil {
+				return err
+			}
+			report, err := inspectIdentityProvider(cfg, args[0], source, identityProviderClaimMap, identityProviderSampleClaimsFile, sampleClaims, bearerToken, identityProviderLiveTokenIntrospection, identityProviderCompareClaimMap, identityProviderCompareClaimsFile, compareSampleClaims, compareBearerToken, identityProviderCompareLiveTokenIntrospection, identityProviderAuthorizationPolicy, identityProviderRoutePath, identityProviderRouteMethod, routeHeaders, identityProviderRouteBucketKey, identityProviderCompareRoutePath, identityProviderCompareRouteMethod, compareRouteHeaders, identityProviderCompareRouteBucketKey, identityProviderLDAPUsername, identityProviderLDAPPasswordRef, timeout)
+			if err != nil {
+				return err
+			}
+			if identityProviderJSON {
+				return printJSON(report)
+			}
+			return printIdentityProviderTestReport(report)
+		},
+	}
+	identityProviderTestCmd.Flags().StringVar(&identityProviderConfigPath, "config", "", "Optional local config.yaml to inspect instead of the active remote context")
+	identityProviderTestCmd.Flags().StringVar(&identityProviderClaimMap, "claim-map", "", "Optional claim map to use for normalized principal preview")
+	identityProviderTestCmd.Flags().StringVar(&identityProviderSampleClaimsFile, "sample-claims-file", "", "Optional JSON or YAML claims object to normalize through the provider claim map")
+	identityProviderTestCmd.Flags().StringVar(&identityProviderBearerToken, "bearer-token", "", "Optional sample bearer token to normalize through the selected route contract")
+	identityProviderTestCmd.Flags().StringVar(&identityProviderBearerTokenFile, "bearer-token-file", "", "Optional file containing a sample bearer token to normalize through the selected route contract")
+	identityProviderTestCmd.Flags().BoolVar(&identityProviderLiveTokenIntrospection, "live-token-introspection", false, "Allow provider-backed oauth2 introspection for opaque sample bearer tokens")
+	identityProviderTestCmd.Flags().StringVar(&identityProviderCompareClaimMap, "compare-claim-map", "", "Optional second claim map to compare against the primary normalized principal preview")
+	identityProviderTestCmd.Flags().StringVar(&identityProviderCompareClaimsFile, "compare-sample-claims-file", "", "Optional second JSON or YAML claims object to compare against the primary normalized principal preview")
+	identityProviderTestCmd.Flags().StringVar(&identityProviderCompareBearerToken, "compare-bearer-token", "", "Optional second sample bearer token to compare against the primary route contract preview")
+	identityProviderTestCmd.Flags().StringVar(&identityProviderCompareBearerTokenFile, "compare-bearer-token-file", "", "Optional file containing a second sample bearer token to compare against the primary route contract preview")
+	identityProviderTestCmd.Flags().BoolVar(&identityProviderCompareLiveTokenIntrospection, "compare-live-token-introspection", false, "Allow provider-backed oauth2 introspection for the comparison opaque sample bearer token")
+	identityProviderTestCmd.Flags().StringVar(&identityProviderAuthorizationPolicy, "authorization-policy", "", "Optional authorization policy to evaluate against the normalized principal previews")
+	identityProviderTestCmd.Flags().StringVar(&identityProviderRoutePath, "route-path", "", "Optional route path to preview route auth, authorization, and identity projection behavior")
+	identityProviderTestCmd.Flags().StringVar(&identityProviderRouteMethod, "route-method", "GET", "Optional route method to pair with --route-path")
+	identityProviderTestCmd.Flags().StringSliceVar(&identityProviderRouteHeaders, "route-header", nil, "Optional route-match header in Name:Value format; repeat as needed")
+	identityProviderTestCmd.Flags().StringVar(&identityProviderRouteBucketKey, "route-bucket-key", "", "Optional rollout bucket key to pair with --route-path for percent-gated routes")
+	identityProviderTestCmd.Flags().StringVar(&identityProviderCompareRoutePath, "compare-route-path", "", "Optional second route path to compare against the primary route contract")
+	identityProviderTestCmd.Flags().StringVar(&identityProviderCompareRouteMethod, "compare-route-method", "GET", "Optional second route method to pair with --compare-route-path")
+	identityProviderTestCmd.Flags().StringSliceVar(&identityProviderCompareRouteHeaders, "compare-route-header", nil, "Optional second route-match header in Name:Value format; repeat as needed")
+	identityProviderTestCmd.Flags().StringVar(&identityProviderCompareRouteBucketKey, "compare-route-bucket-key", "", "Optional second rollout bucket key to pair with --compare-route-path for percent-gated routes")
+	identityProviderTestCmd.Flags().StringVar(&identityProviderLDAPUsername, "ldap-username", "", "Optional LDAP username for a live ldap_bind check")
+	identityProviderTestCmd.Flags().StringVar(&identityProviderLDAPPasswordRef, "ldap-password-ref", "", "Secret ref for the LDAP password used with --ldap-username")
+	identityProviderTestCmd.Flags().BoolVar(&identityProviderJSON, "json", false, "Print the provider inspection as JSON")
+	identityProviderTestCmd.Flags().StringVar(&identityProviderTimeout, "timeout", "3s", "Timeout for discovery, JWKS, and introspection reachability checks")
+	gatewayCmd.AddCommand(identityProviderTestCmd)
+	initIdentityScenarioCmd(gatewayCmd)
 
 	rootCmd.AddCommand(gatewayCmd)
 }

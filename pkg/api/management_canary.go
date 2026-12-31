@@ -10,7 +10,7 @@ import (
 )
 
 func (api *ManagementAPI) evaluateProposalCanary(w http.ResponseWriter, r *http.Request) {
-	record, err := loadConfigProposal(mux.Vars(r)["id"])
+	record, err := api.loadConfigProposal(mux.Vars(r)["id"])
 	if err != nil {
 		api.writeManagedError(w, err, http.StatusNotFound)
 		return
@@ -28,7 +28,7 @@ func (api *ManagementAPI) evaluateProposalCanary(w http.ResponseWriter, r *http.
 }
 
 func (api *ManagementAPI) advanceProposalCanary(w http.ResponseWriter, r *http.Request) {
-	record, err := loadConfigProposal(mux.Vars(r)["id"])
+	record, err := api.loadConfigProposal(mux.Vars(r)["id"])
 	if err != nil {
 		api.writeManagedError(w, err, http.StatusNotFound)
 		return
@@ -105,7 +105,7 @@ func (api *ManagementAPI) advanceProposalCanary(w http.ResponseWriter, r *http.R
 }
 
 func (api *ManagementAPI) reconcileProposalCanary(w http.ResponseWriter, r *http.Request) {
-	record, err := loadConfigProposal(mux.Vars(r)["id"])
+	record, err := api.loadConfigProposal(mux.Vars(r)["id"])
 	if err != nil {
 		api.writeManagedError(w, err, http.StatusNotFound)
 		return

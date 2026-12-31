@@ -21,6 +21,7 @@ func NewConfigValidator() *ConfigValidator {
 			&ServerConfigRule{},
 			&SecurityConfigRule{},
 			&StorageConfigRule{},
+			&IdentityConfigRule{},
 			&ServicesConfigRule{},
 			&PluginsConfigRule{},
 		},

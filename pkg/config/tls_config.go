@@ -10,8 +10,11 @@ type TLSConfig struct {
 	EnrollmentPort       int      `yaml:"enrollmentPort,omitempty"`
 	EnrollmentMaxActive  int      `yaml:"enrollmentMaxActive,omitempty"`
 	CertFile             string   `yaml:"certFile"`
+	CertRef              string   `yaml:"certRef,omitempty"`
 	KeyFile              string   `yaml:"keyFile"`
+	KeyRef               string   `yaml:"keyRef,omitempty"`
 	ClientCAFile         string   `yaml:"clientCAFile"`
+	ClientCARef          string   `yaml:"clientCARef,omitempty"`
 	ClientAuthType       string   `yaml:"clientAuthType"` // NoClientCert, RequestClientCert, RequireAnyClientCert, VerifyClientCertIfGiven, RequireAndVerifyClientCert
 	MinVersion           string   `yaml:"minVersion"`
 	Ciphers              []string `yaml:"ciphers"`

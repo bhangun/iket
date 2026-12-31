@@ -77,7 +77,7 @@ func (api *ManagementAPI) buildProposalVerification(record *configProposalRecord
 		return result, nil
 	}
 
-	sourceRecord, err := loadConfigProposal(strings.TrimSpace(record.PromotedFrom))
+	sourceRecord, err := api.loadConfigProposal(strings.TrimSpace(record.PromotedFrom))
 	if err != nil {
 		result["source_error"] = err.Error()
 		return result, nil

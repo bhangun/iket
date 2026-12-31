@@ -16,12 +16,15 @@ import (
 type ctxKey string
 
 const clientIPKey ctxKey = "clientIP"
+const geoIPKey ctxKey = "geoIP"
 const matchedRouteKey ctxKey = "matchedRoute"
 const routeVarsKey ctxKey = "routeVars"
 const tenantRealmKey ctxKey = "tenantRealm"
 const requestIDKey ctxKey = "requestID"
+const agentActionIDKey ctxKey = "agentActionID"
 const graphQLOperationKey ctxKey = "graphqlOperationName"
 const policyHitHeader = "X-Iket-Policy-Hit"
+const agentActionIDHeader = "X-Agent-Action-Id"
 
 type matchedRouteContext struct {
 	Route config.RouterConfig
@@ -64,11 +67,47 @@ func GetClientIP(r *http.Request) string {
 	return ""
 }
 
+func GetGeoIP(r *http.Request) (GeoIPInfo, bool) {
+	if r == nil {
+		return GeoIPInfo{}, false
+	}
+	if info, ok := r.Context().Value(geoIPKey).(GeoIPInfo); ok && !info.Empty() {
+		return info, true
+	}
+	return GeoIPInfo{}, false
+}
+
 func GetRequestID(r *http.Request) string {
 	if requestID, ok := r.Context().Value(requestIDKey).(string); ok {
 		return requestID
 	}
 	return ""
+}
+
+func GetAgentActionID(r *http.Request) string {
+	if actionID, ok := r.Context().Value(agentActionIDKey).(string); ok {
+		return actionID
+	}
+	return ""
+}
+
+func resolvedAgentActionID(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if actionID := strings.TrimSpace(GetAgentActionID(r)); actionID != "" {
+		return actionID
+	}
+	return strings.TrimSpace(r.Header.Get(agentActionIDHeader))
+}
+
+func setAgentActionIDHeader(headers http.Header, r *http.Request) {
+	if headers == nil {
+		return
+	}
+	if actionID := resolvedAgentActionID(r); actionID != "" {
+		headers.Set(agentActionIDHeader, actionID)
+	}
 }
 
 func GetMatchedRoute(r *http.Request) (config.RouterConfig, bool) {
@@ -150,4 +189,11 @@ func serviceNameForLog(g *Gateway, r *http.Request) string {
 
 func withClientIP(ctx context.Context, clientIP string) context.Context {
 	return context.WithValue(ctx, clientIPKey, clientIP)
+}
+
+func withGeoIP(ctx context.Context, info GeoIPInfo) context.Context {
+	if info.Empty() {
+		return ctx
+	}
+	return context.WithValue(ctx, geoIPKey, info)
 }

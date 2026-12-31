@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/bhangun/iket/pkg/config"
+	"github.com/bhangun/iket/pkg/core/authcontext"
 )
 
 func normalizeForwardedHeaders(r *http.Request) {
@@ -23,6 +24,9 @@ func applyUpstreamHeaders(
 
 	if realm := GetTenantRealm(r); realm != "" && headers.Get("X-Realm") == "" {
 		headers.Set("X-Realm", realm)
+	}
+	if identity, ok := authcontext.IdentityContextFromContext(r.Context()); ok {
+		applyIdentityProjectionHeaders(headers, effectiveRoute, identity)
 	}
 	if !routeTransformsEnabled(r, effectiveRoute, "request_headers") {
 		applyRequestHeaderRedactions(headers, effectiveRoute)

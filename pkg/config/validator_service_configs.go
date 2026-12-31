@@ -9,6 +9,10 @@ func validateGlobalAIPolicyPresets(cfg *Config) error {
 	return validateAIPolicyPresetMap("aiPolicyPresets", cfg.AIPolicyPresets)
 }
 
+func validateGlobalIdentityProjectionPresets(cfg *Config) error {
+	return validateIdentityProjectionPresetMap("identityProjectionPresets", cfg.IdentityProjectionPresets)
+}
+
 func validateServiceConfig(cfg *Config, serviceConfigIndex int, serviceConfig ServiceConfig) error {
 	if serviceConfig.Version <= 0 {
 		return validationError(serviceConfigField(serviceConfigIndex, "version"), "version must be positive")
@@ -53,6 +57,9 @@ func validateService(cfg *Config, serviceConfigIndex, serviceIndex int, service 
 	if err := validateAIPolicyPresetMap(serviceField(serviceConfigIndex, serviceIndex, "aiPolicyPresets"), service.AIPolicyPresets); err != nil {
 		return err
 	}
+	if err := validateIdentityProjectionPresetMap(serviceField(serviceConfigIndex, serviceIndex, "identityProjectionPresets"), service.IdentityProjectionPresets); err != nil {
+		return err
+	}
 	if len(service.Routes) == 0 {
 		return validationError(serviceField(serviceConfigIndex, serviceIndex, "routes"), "at least one route must be configured")
 	}
@@ -81,6 +88,19 @@ func validateAIPolicyPresetMap(field string, presets map[string]AIPolicyPreset) 
 			return validationError(field, "aiPolicyPresets must not contain empty preset names")
 		}
 		if err := validateGraphQLOperationPolicyField(fmt.Sprintf("%s.%s", field, trimmedName), presetPolicy, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateIdentityProjectionPresetMap(field string, presets map[string]IdentityProjectionPreset) error {
+	for presetName, preset := range presets {
+		trimmedName := strings.TrimSpace(presetName)
+		if trimmedName == "" {
+			return validationError(field, "identityProjectionPresets must not contain empty preset names")
+		}
+		if err := validateIdentityProjectionPresetField(fmt.Sprintf("%s.%s", field, trimmedName), preset); err != nil {
 			return err
 		}
 	}

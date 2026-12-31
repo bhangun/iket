@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"sort"
@@ -14,6 +16,11 @@ import (
 )
 
 var gatewayPolicyHitsWindow string
+var gatewayPolicyHitsMode string
+var gatewayPolicyHitsServiceName string
+var gatewayPolicyHitsRoutePath string
+var gatewayPolicyHitsReason string
+var gatewayPolicyHitsMinCount int
 var gatewayLimitHitsWindow string
 var gatewayLimitBucketsWindow string
 var gatewayLimitBucketsMinCount int
@@ -36,18 +43,112 @@ var gatewayLimitAlertsWindow string
 var gatewayLimitAlertsMinCount int
 var gatewayPolicyAlertsWindow string
 var gatewayPolicyAlertsMinCount int
+var gatewayPolicyAlertsIncludeAudit bool
+var gatewayPolicyIncidentsSeverity string
+var gatewayPolicyIncidentsServiceName string
+var gatewayPolicyIncidentsRoutePath string
+var gatewayPolicyIncidentsReason string
+var gatewayPolicyIncidentsAudit string
+var gatewayPolicyIncidentsAssignedTo string
+var gatewayPolicyIncidentsUnassigned bool
+var gatewayPolicyIncidentsAttentionOnly bool
+var gatewayPolicyIncidentsAttentionAfter string
+var gatewayPolicyIncidentsOnlyOnChange bool
+var gatewayPolicyIncidentsMinInterval string
+var gatewayPolicyIncidentsForce bool
+var gatewayPolicyIncidentsMaxIncidents int
+var gatewayPolicyIncidentsRefresh bool
+var gatewayPolicyIncidentsWindow string
+var gatewayPolicyIncidentsMinCount int
+var gatewayPolicyIncidentsIncludeAudit bool
+var gatewayPolicyIncidentsMinSeverity string
+var gatewayPolicyIncidentsEmitEvents bool
+var gatewayPolicyIncidentID string
+var gatewayPolicyIncidentAssignee string
+var gatewayPolicyIncidentReviewer string
+var gatewayPolicyIncidentNote string
+var gatewayPolicyIncidentSnoozeDuration string
+var gatewayPolicyIncidentHistoryAction string
+var gatewayPolicyIncidentHistoryEvent string
+var gatewayPolicyIncidentHistoryActor string
+var gatewayPolicyIncidentHistoryServiceName string
+var gatewayPolicyIncidentHistoryRoutePath string
+var gatewayPolicyIncidentHistoryReason string
+var gatewayPolicyIncidentHistoryAssignee string
+var gatewayPolicyIncidentHistoryAfterEventID string
+var gatewayPolicyIncidentHistoryCheckpoint string
+var gatewayPolicyIncidentHistoryAdvanceCheckpoint bool
+var gatewayPolicyIncidentHistoryRequireCheckpointLease bool
+var gatewayPolicyIncidentHistoryRenewCheckpointLease bool
+var gatewayPolicyIncidentHistoryCheckpointStatus string
+var gatewayPolicyIncidentHistoryCheckpointPendingOnly bool
+var gatewayPolicyIncidentHistoryCheckpointAttentionOnly bool
+var gatewayPolicyIncidentHistoryCheckpointLeasedOnly bool
+var gatewayPolicyIncidentHistoryCheckpointActiveLeaseOnly bool
+var gatewayPolicyIncidentHistoryCheckpointMissingLeaseOnly bool
+var gatewayPolicyIncidentHistoryCheckpointExpiredLeaseOnly bool
+var gatewayPolicyIncidentHistoryCheckpointLeaseRenewalRecommendedOnly bool
+var gatewayPolicyIncidentHistoryCheckpointMinPending int
+var gatewayPolicyIncidentHistoryCheckpointLagAfter string
+var gatewayPolicyIncidentHistoryCheckpointHeartbeatAfter string
+var gatewayPolicyIncidentHistoryCheckpointLeaseRenewWithin string
+var gatewayPolicyIncidentHistoryCheckpointMinAlertSeverity string
+var gatewayPolicyIncidentHistoryCheckpointAlertPolicy string
+var gatewayPolicyIncidentHistoryCheckpointAlertPolicyReason string
+var gatewayPolicyIncidentHistoryCheckpointActionableOnly bool
+var gatewayPolicyIncidentHistoryCheckpointMissingActionabilityOnly bool
+var gatewayPolicyIncidentHistoryCheckpointMissingRunbookOnly bool
+var gatewayPolicyIncidentHistoryCheckpointMissingBusinessImpactOnly bool
+var gatewayPolicyIncidentHistoryCheckpointMissingRemediationHintOnly bool
+var gatewayPolicyIncidentHistoryCheckpointAlertPolicyLint bool
+var gatewayPolicyIncidentHistoryCheckpointAlertPolicyLintProfile string
+var gatewayPolicyIncidentHistoryCheckpointAlertPolicyLintMinSeverity string
+var gatewayPolicyIncidentHistoryCheckpointAlertPolicyLintLimit int
+var gatewayPolicyIncidentHistoryCheckpointAlertPolicyLintFields []string
+var gatewayPolicyIncidentHistoryCheckpointAlertPolicyLintReasons []string
+var gatewayPolicyIncidentHistoryCheckpointAlertPolicyFailOnLint bool
+var gatewayPolicyIncidentHistoryCheckpointAlertPolicyFailOnLintMinSeverity string
+var gatewayPolicyIncidentHistoryCheckpointAttentionReason string
+var gatewayPolicyIncidentHistoryCheckpointOnlyOnChange bool
+var gatewayPolicyIncidentHistoryCheckpointMinInterval string
+var gatewayPolicyIncidentHistoryCheckpointMaxCheckpoints int
+var gatewayPolicyIncidentHistoryCheckpointForce bool
+var gatewayPolicyIncidentHistoryCheckpointTop int
+var gatewayPolicyIncidentHistoryCheckpointOwner string
+var gatewayPolicyIncidentHistoryCheckpointPurpose string
+var gatewayPolicyIncidentHistoryCheckpointEscalationTeam string
+var gatewayPolicyIncidentHistoryCheckpointServiceTier string
+var gatewayPolicyIncidentHistoryCheckpointLeaseOwner string
+var gatewayPolicyIncidentHistoryCheckpointLeaseToken string
+var gatewayPolicyIncidentHistoryCheckpointLeaseTTL string
+var gatewayPolicyIncidentHistoryCheckpointLeaseRenewTTL string
+var gatewayPolicyIncidentHistorySince string
+var gatewayPolicyIncidentHistoryUntil string
+var gatewayPolicyIncidentHistoryLimit int
 var gatewayRoutePolicyPath string
 var gatewayRoutePolicyMethod string
 var gatewayRoutePolicyHeaders []string
 var gatewayRoutePolicyBucketKey string
+var gatewayRoutePolicyGraphQLOperation string
+var gatewayRoutePolicyRequireGraphQLOperationMatch bool
 var gatewayRoutePolicyDiffFromPath string
 var gatewayRoutePolicyDiffFromMethod string
 var gatewayRoutePolicyDiffFromHeaders []string
 var gatewayRoutePolicyDiffFromBucketKey string
+var gatewayRoutePolicyDiffFromGraphQLOperation string
 var gatewayRoutePolicyDiffToPath string
 var gatewayRoutePolicyDiffToMethod string
 var gatewayRoutePolicyDiffToHeaders []string
 var gatewayRoutePolicyDiffToBucketKey string
+var gatewayRoutePolicyDiffToGraphQLOperation string
+var gatewayRoutePolicyDiffFailOnChange bool
+var gatewayRoutePolicyDiffFailOnGuardrailChange bool
+var gatewayRoutePolicyDiffFailOnIdentityProjectionChange bool
+var gatewayRoutePolicyDiffFailOnGraphQLOperationChange bool
+var gatewayRoutePolicyDiffFailOnUnmatchedGraphQLOperation bool
+var gatewayRoutePolicyDiffFailOnGraphQLOperationCatalogChange bool
+var gatewayRoutePolicyDiffFailOnPresetCatalogChange bool
+var gatewayRoutePolicyDiffGateProfiles []string
 var gatewayLimitClassDigestProfileWebhook string
 var gatewayLimitClassDigestProfileName string
 var gatewayLimitClassDigestProfileDiffFromWebhook string
@@ -94,6 +195,73 @@ var gatewayLimitClassDigestAssertionPresetExplainDiffKind string
 var gatewayLimitClassDigestAssertionGroupPresetName string
 var gatewayLimitClassDigestAssertionGroupPresetDiffFromName string
 var gatewayLimitClassDigestAssertionGroupPresetDiffToName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileDiffFromName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileDiffToName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileDiffFromName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileDiffToName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileDiffFromName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileDiffToName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfileName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfileDiffFromName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfileDiffToName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainField string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffFromName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffToName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffField string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleBundles []string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleFields []string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleDiffFromName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleDiffToName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleDiffBundles []string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleDiffDiffProfiles []string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleDiffFields []string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainField string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleBundles []string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleFields []string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffFromName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffToName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffDiffProfiles []string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffBundles []string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffFields []string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffFromName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffToName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffField string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainField string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleBundles []string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleFields []string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffFromName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffToName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfiles []string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffBundles []string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffFields []string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffFromName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffToName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffField string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetDiffFromName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetDiffToName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainKind string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleBundles []string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleKinds []string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleDiffFromName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleDiffToName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleDiffBundles []string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleDiffKinds []string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleDiffProfiles []string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainDiffFromName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainDiffToName string
+var gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainDiffKind string
 var gatewayLimitClassDigestAssertionGroupPresetExplainName string
 var gatewayLimitClassDigestAssertionGroupPresetExplainBundleBundles []string
 var gatewayLimitClassDigestAssertionGroupPresetExplainBundlePresets []string
@@ -101,6 +269,7 @@ var gatewayLimitClassDigestAssertionGroupPresetExplainBundleDiffFromBundles []st
 var gatewayLimitClassDigestAssertionGroupPresetExplainBundleDiffFromPresets []string
 var gatewayLimitClassDigestAssertionGroupPresetExplainBundleDiffToBundles []string
 var gatewayLimitClassDigestAssertionGroupPresetExplainBundleDiffToPresets []string
+var gatewayLimitClassDigestAssertionGroupPresetExplainBundleDiffProfiles []string
 var gatewayLimitClassDigestAssertionGroupPresetExplainDiffFromName string
 var gatewayLimitClassDigestAssertionGroupPresetExplainDiffToName string
 
@@ -123,6 +292,327 @@ func adminSubcommand(parent *cobra.Command, use string) *cobra.Command {
 		}
 	}
 	panic("admin subcommand not found: " + use)
+}
+
+func gatewayPolicyIncidentHistoryQueryValues(includeIncidentID bool) url.Values {
+	values := url.Values{}
+	if includeIncidentID && strings.TrimSpace(gatewayPolicyIncidentID) != "" {
+		values.Set("incident_id", strings.TrimSpace(gatewayPolicyIncidentID))
+	}
+	if strings.TrimSpace(gatewayPolicyIncidentHistoryAction) != "" {
+		values.Set("action", strings.TrimSpace(gatewayPolicyIncidentHistoryAction))
+	}
+	if strings.TrimSpace(gatewayPolicyIncidentHistoryEvent) != "" {
+		values.Set("event", strings.TrimSpace(gatewayPolicyIncidentHistoryEvent))
+	}
+	if strings.TrimSpace(gatewayPolicyIncidentHistoryActor) != "" {
+		values.Set("actor", strings.TrimSpace(gatewayPolicyIncidentHistoryActor))
+	}
+	if strings.TrimSpace(gatewayPolicyIncidentHistoryServiceName) != "" {
+		values.Set("service_name", strings.TrimSpace(gatewayPolicyIncidentHistoryServiceName))
+	}
+	if strings.TrimSpace(gatewayPolicyIncidentHistoryRoutePath) != "" {
+		values.Set("route_path", strings.TrimSpace(gatewayPolicyIncidentHistoryRoutePath))
+	}
+	if strings.TrimSpace(gatewayPolicyIncidentHistoryReason) != "" {
+		values.Set("reason", strings.TrimSpace(gatewayPolicyIncidentHistoryReason))
+	}
+	if strings.TrimSpace(gatewayPolicyIncidentHistoryAssignee) != "" {
+		values.Set("assignee", strings.TrimSpace(gatewayPolicyIncidentHistoryAssignee))
+	}
+	if strings.TrimSpace(gatewayPolicyIncidentHistoryAfterEventID) != "" {
+		values.Set("after_event_id", strings.TrimSpace(gatewayPolicyIncidentHistoryAfterEventID))
+	}
+	if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpoint) != "" {
+		values.Set("checkpoint", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpoint))
+	}
+	if gatewayPolicyIncidentHistoryAdvanceCheckpoint {
+		values.Set("advance_checkpoint", "true")
+	}
+	if gatewayPolicyIncidentHistoryRequireCheckpointLease {
+		values.Set("require_checkpoint_lease", "true")
+	}
+	if gatewayPolicyIncidentHistoryRenewCheckpointLease {
+		values.Set("renew_checkpoint_lease", "true")
+	}
+	if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseToken) != "" {
+		values.Set("lease_token", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseToken))
+	}
+	if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseRenewTTL) != "" {
+		values.Set("renew_lease_ttl", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseRenewTTL))
+	}
+	if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseRenewWithin) != "" {
+		values.Set("renew_within", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseRenewWithin))
+	}
+	if strings.TrimSpace(gatewayPolicyIncidentHistorySince) != "" {
+		values.Set("since", strings.TrimSpace(gatewayPolicyIncidentHistorySince))
+	}
+	if strings.TrimSpace(gatewayPolicyIncidentHistoryUntil) != "" {
+		values.Set("until", strings.TrimSpace(gatewayPolicyIncidentHistoryUntil))
+	}
+	if gatewayPolicyIncidentHistoryLimit > 0 {
+		values.Set("limit", fmt.Sprintf("%d", gatewayPolicyIncidentHistoryLimit))
+	}
+	return values
+}
+
+func addGatewayPolicyIncidentHistoryQueryFlags(cmd *cobra.Command, limitHelp string) {
+	cmd.Flags().StringVar(&gatewayPolicyIncidentID, "incident-id", "", "Optional policy incident ID to inspect")
+	cmd.Flags().StringVar(&gatewayPolicyIncidentHistoryAction, "action", "", "Only show history records for this action, such as assigned or resolved")
+	cmd.Flags().StringVar(&gatewayPolicyIncidentHistoryEvent, "event", "", "Only show history records for this management event name")
+	cmd.Flags().StringVar(&gatewayPolicyIncidentHistoryActor, "actor", "", "Only show history records performed by this actor")
+	cmd.Flags().StringVar(&gatewayPolicyIncidentHistoryServiceName, "service", "", "Only show history records for this service name")
+	cmd.Flags().StringVar(&gatewayPolicyIncidentHistoryRoutePath, "route", "", "Only show history records for this matched route path")
+	cmd.Flags().StringVar(&gatewayPolicyIncidentHistoryReason, "reason", "", "Only show history records for this policy reason")
+	cmd.Flags().StringVar(&gatewayPolicyIncidentHistoryAssignee, "assignee", "", "Only show history records assigned to this owner or team")
+	cmd.Flags().StringVar(&gatewayPolicyIncidentHistoryAfterEventID, "after-event-id", "", "Only show history records after this durable history event ID")
+	cmd.Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpoint, "checkpoint", "", "Load and return a named durable checkpoint cursor for this consumer")
+	cmd.Flags().BoolVar(&gatewayPolicyIncidentHistoryAdvanceCheckpoint, "advance-checkpoint", false, "Persist the response next_cursor to the named checkpoint")
+	cmd.Flags().BoolVar(&gatewayPolicyIncidentHistoryRequireCheckpointLease, "require-checkpoint-lease", false, "Require an active matching checkpoint lease before checkpoint advancement")
+	cmd.Flags().BoolVar(&gatewayPolicyIncidentHistoryRenewCheckpointLease, "renew-checkpoint-lease", false, "Renew the matching active checkpoint lease while reading history")
+	cmd.Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointLeaseToken, "lease-token", "", "Lease token required to advance a checkpoint while an active checkpoint lease is held")
+	cmd.Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointLeaseRenewTTL, "renew-lease-ttl", "", "Lease duration to apply when --renew-checkpoint-lease is set, such as 10m")
+	cmd.Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointLeaseRenewWithin, "renew-within", "", "Recommend checkpoint lease renewal when the active matching lease expires within this duration, such as 1m")
+	cmd.Flags().StringVar(&gatewayPolicyIncidentHistorySince, "since", "", "Only show history at or after this RFC3339 timestamp")
+	cmd.Flags().StringVar(&gatewayPolicyIncidentHistoryUntil, "until", "", "Only show history at or before this RFC3339 timestamp")
+	cmd.Flags().IntVar(&gatewayPolicyIncidentHistoryLimit, "limit", 0, limitHelp)
+}
+
+const routePolicyGateExitCode = 2
+
+type routePolicyInspectionGateOptions struct {
+	RequireGraphQLOperationMatch bool
+}
+
+type routePolicyInspectionGatePayload struct {
+	Inspection *routePolicyGateInspection `json:"inspection"`
+}
+
+type routePolicyGateInspection struct {
+	GraphQLOperation        string `json:"graphql_operation"`
+	GraphQLOperationMatched *bool  `json:"graphql_operation_matched"`
+}
+
+func evaluateRoutePolicyInspectionGate(resp []byte, opts routePolicyInspectionGateOptions) (bool, string, error) {
+	if !opts.RequireGraphQLOperationMatch {
+		return false, "", nil
+	}
+
+	var payload routePolicyInspectionGatePayload
+	if err := json.Unmarshal(resp, &payload); err != nil {
+		return false, "", fmt.Errorf("failed to parse route-policy response for failure gates: %w", err)
+	}
+	if payload.Inspection == nil {
+		return false, "", fmt.Errorf("route-policy response is missing inspection")
+	}
+	if routePolicyInspectionGraphQLOperationMatched(*payload.Inspection) {
+		return false, "", nil
+	}
+
+	reason := fmt.Sprintf("route-policy gate failed: blocked=unmatched_graphql_operation operation=%q", strings.TrimSpace(payload.Inspection.GraphQLOperation))
+	return true, reason, nil
+}
+
+func routePolicyInspectionGraphQLOperationMatched(inspection routePolicyGateInspection) bool {
+	return inspection.GraphQLOperationMatched != nil && *inspection.GraphQLOperationMatched
+}
+
+type routePolicyDiffGateOptions struct {
+	FailOnChange                        bool
+	FailOnGuardrailChange               bool
+	FailOnIdentityProjectionChange      bool
+	FailOnGraphQLOperationChange        bool
+	FailOnUnmatchedGraphQLOperation     bool
+	FailOnGraphQLOperationCatalogChange bool
+	FailOnPresetCatalogChange           bool
+}
+
+type routePolicyDiffGatePayload struct {
+	Diff *routePolicyDiffGateDiff `json:"diff"`
+}
+
+type routePolicyDiffGateDiff struct {
+	From                                       routePolicyGateInspection `json:"from"`
+	To                                         routePolicyGateInspection `json:"to"`
+	ChangedGraphQLOperationFieldCount          int                       `json:"changed_graphql_operation_field_count"`
+	ChangedFieldCount                          int                       `json:"changed_field_count"`
+	ChangedIdentityProjectionFieldCount        int                       `json:"changed_identity_projection_field_count"`
+	AvailableOnlyOnFrom                        []string                  `json:"available_only_on_from"`
+	AvailableOnlyOnTo                          []string                  `json:"available_only_on_to"`
+	AvailableGraphQLOperationsOnlyOnFrom       []string                  `json:"available_graphql_operations_only_on_from"`
+	AvailableGraphQLOperationsOnlyOnTo         []string                  `json:"available_graphql_operations_only_on_to"`
+	AvailableGraphQLOperationPresetsOnlyOnFrom []string                  `json:"available_graphql_operation_presets_only_on_from"`
+	AvailableGraphQLOperationPresetsOnlyOnTo   []string                  `json:"available_graphql_operation_presets_only_on_to"`
+	AvailableIdentityProjectionOnlyOnFrom      []string                  `json:"available_identity_projection_only_on_from"`
+	AvailableIdentityProjectionOnlyOnTo        []string                  `json:"available_identity_projection_only_on_to"`
+}
+
+type routePolicyDiffGateConflictPayload struct {
+	Error struct {
+		Message string `json:"message"`
+		Details struct {
+			Gate *routePolicyDiffServerGate `json:"gate"`
+		} `json:"details"`
+	} `json:"error"`
+}
+
+type routePolicyDiffServerGate struct {
+	Blocked        bool                             `json:"blocked"`
+	BlockedReasons []string                         `json:"blocked_reasons"`
+	ChangeSummary  routePolicyDiffGateChangeSummary `json:"change_summary"`
+}
+
+type routePolicyDiffGateChangeSummary struct {
+	GraphQLOperation          int `json:"graphql_operation"`
+	UnmatchedGraphQLOperation int `json:"unmatched_graphql_operation"`
+	GraphQLOperationCatalog   int `json:"graphql_operation_catalog"`
+	Guardrail                 int `json:"guardrail"`
+	IdentityProjection        int `json:"identity_projection"`
+	PresetCatalog             int `json:"preset_catalog"`
+}
+
+func doRoutePolicyDiffRequest(path string) ([]byte, error) {
+	resp, err := apiClient.DoRaw(http.MethodGet, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= http.StatusBadRequest {
+		if resp.StatusCode == http.StatusConflict {
+			if reason, ok := routePolicyDiffGateConflictReason(respBody); ok {
+				printResponse(respBody)
+				fmt.Fprintln(os.Stderr, reason)
+				return nil, cliExitError{Code: routePolicyGateExitCode}
+			}
+		}
+		return nil, fmt.Errorf("API error (%d): %s", resp.StatusCode, string(respBody))
+	}
+	return respBody, nil
+}
+
+func routePolicyDiffGateConflictReason(resp []byte) (string, bool) {
+	var payload routePolicyDiffGateConflictPayload
+	if err := json.Unmarshal(resp, &payload); err != nil {
+		return "", false
+	}
+	if !strings.Contains(payload.Error.Message, "route-policy-diff gate failed") || payload.Error.Details.Gate == nil || !payload.Error.Details.Gate.Blocked {
+		return "", false
+	}
+	reasons := payload.Error.Details.Gate.BlockedReasons
+	if len(reasons) == 0 {
+		reasons = []string{"gate"}
+	}
+	reason := fmt.Sprintf("route-policy-diff gate failed: blocked=%s changes=%s", strings.Join(reasons, ","), payload.Error.Details.Gate.ChangeSummary.String())
+	return reason, true
+}
+
+func evaluateRoutePolicyDiffGate(resp []byte, opts routePolicyDiffGateOptions) (bool, string, error) {
+	if !opts.FailOnChange && !opts.FailOnGuardrailChange && !opts.FailOnIdentityProjectionChange && !opts.FailOnGraphQLOperationChange && !opts.FailOnUnmatchedGraphQLOperation && !opts.FailOnGraphQLOperationCatalogChange && !opts.FailOnPresetCatalogChange {
+		return false, "", nil
+	}
+
+	var payload routePolicyDiffGatePayload
+	if err := json.Unmarshal(resp, &payload); err != nil {
+		return false, "", fmt.Errorf("failed to parse route-policy-diff response for failure gates: %w", err)
+	}
+	if payload.Diff == nil {
+		return false, "", fmt.Errorf("route-policy-diff response is missing diff")
+	}
+
+	blocked := make([]string, 0, 4)
+	if opts.FailOnChange && payload.Diff.hasAnyChange() {
+		blocked = append(blocked, "any")
+	}
+	if opts.FailOnGraphQLOperationChange && payload.Diff.ChangedGraphQLOperationFieldCount > 0 {
+		blocked = append(blocked, "graphql_operation")
+	}
+	if opts.FailOnUnmatchedGraphQLOperation && payload.Diff.unmatchedGraphQLOperationCount() > 0 {
+		blocked = append(blocked, "unmatched_graphql_operation")
+	}
+	if opts.FailOnGraphQLOperationCatalogChange && payload.Diff.graphQLOperationCatalogChangeCount() > 0 {
+		blocked = append(blocked, "graphql_operation_catalog")
+	}
+	if opts.FailOnGuardrailChange && payload.Diff.ChangedFieldCount > 0 {
+		blocked = append(blocked, "guardrail")
+	}
+	if opts.FailOnIdentityProjectionChange && payload.Diff.ChangedIdentityProjectionFieldCount > 0 {
+		blocked = append(blocked, "identity_projection")
+	}
+	if opts.FailOnPresetCatalogChange && payload.Diff.presetCatalogChangeCount() > 0 {
+		blocked = append(blocked, "preset_catalog")
+	}
+	if len(blocked) == 0 {
+		return false, "", nil
+	}
+
+	reason := fmt.Sprintf("route-policy-diff gate failed: blocked=%s changes=%s", strings.Join(blocked, ","), payload.Diff.changeSummary())
+	return true, reason, nil
+}
+
+func (diff routePolicyDiffGateDiff) hasAnyChange() bool {
+	return diff.ChangedGraphQLOperationFieldCount > 0 ||
+		diff.unmatchedGraphQLOperationCount() > 0 ||
+		diff.graphQLOperationCatalogChangeCount() > 0 ||
+		diff.ChangedFieldCount > 0 ||
+		diff.ChangedIdentityProjectionFieldCount > 0 ||
+		diff.presetCatalogChangeCount() > 0
+}
+
+func (diff routePolicyDiffGateDiff) graphQLOperationCatalogChangeCount() int {
+	return len(diff.AvailableGraphQLOperationsOnlyOnFrom) +
+		len(diff.AvailableGraphQLOperationsOnlyOnTo) +
+		len(diff.AvailableGraphQLOperationPresetsOnlyOnFrom) +
+		len(diff.AvailableGraphQLOperationPresetsOnlyOnTo)
+}
+
+func (diff routePolicyDiffGateDiff) presetCatalogChangeCount() int {
+	return len(diff.AvailableOnlyOnFrom) +
+		len(diff.AvailableOnlyOnTo) +
+		len(diff.AvailableIdentityProjectionOnlyOnFrom) +
+		len(diff.AvailableIdentityProjectionOnlyOnTo)
+}
+
+func (diff routePolicyDiffGateDiff) unmatchedGraphQLOperationCount() int {
+	count := 0
+	if strings.TrimSpace(diff.From.GraphQLOperation) != "" && !routePolicyInspectionGraphQLOperationMatched(diff.From) {
+		count++
+	}
+	if strings.TrimSpace(diff.To.GraphQLOperation) != "" && !routePolicyInspectionGraphQLOperationMatched(diff.To) {
+		count++
+	}
+	return count
+}
+
+func (diff routePolicyDiffGateDiff) changeSummary() string {
+	return diff.summary().String()
+}
+
+func (diff routePolicyDiffGateDiff) summary() routePolicyDiffGateChangeSummary {
+	return routePolicyDiffGateChangeSummary{
+		GraphQLOperation:          diff.ChangedGraphQLOperationFieldCount,
+		UnmatchedGraphQLOperation: diff.unmatchedGraphQLOperationCount(),
+		GraphQLOperationCatalog:   diff.graphQLOperationCatalogChangeCount(),
+		Guardrail:                 diff.ChangedFieldCount,
+		IdentityProjection:        diff.ChangedIdentityProjectionFieldCount,
+		PresetCatalog:             diff.presetCatalogChangeCount(),
+	}
+}
+
+func (summary routePolicyDiffGateChangeSummary) String() string {
+	parts := []string{
+		fmt.Sprintf("graphql_operation=%d", summary.GraphQLOperation),
+		fmt.Sprintf("unmatched_graphql_operation=%d", summary.UnmatchedGraphQLOperation),
+		fmt.Sprintf("graphql_operation_catalog=%d", summary.GraphQLOperationCatalog),
+		fmt.Sprintf("guardrail=%d", summary.Guardrail),
+		fmt.Sprintf("identity_projection=%d", summary.IdentityProjection),
+		fmt.Sprintf("preset_catalog=%d", summary.PresetCatalog),
+	}
+	return strings.Join(parts, ",")
 }
 
 func initGatewayAdminCmds(rootCmd *cobra.Command) {
@@ -177,6 +667,9 @@ func initGatewayAdminCmds(rootCmd *cobra.Command) {
 			if strings.TrimSpace(gatewayRoutePolicyPath) == "" {
 				return fmt.Errorf("--path is required")
 			}
+			if gatewayRoutePolicyRequireGraphQLOperationMatch && strings.TrimSpace(gatewayRoutePolicyGraphQLOperation) == "" {
+				return fmt.Errorf("--require-graphql-operation-match requires --graphql-operation")
+			}
 			values := url.Values{}
 			values.Set("path", strings.TrimSpace(gatewayRoutePolicyPath))
 			if strings.TrimSpace(gatewayRoutePolicyMethod) != "" {
@@ -184,6 +677,9 @@ func initGatewayAdminCmds(rootCmd *cobra.Command) {
 			}
 			if strings.TrimSpace(gatewayRoutePolicyBucketKey) != "" {
 				values.Set("bucket_key", strings.TrimSpace(gatewayRoutePolicyBucketKey))
+			}
+			if strings.TrimSpace(gatewayRoutePolicyGraphQLOperation) != "" {
+				values.Set("operation_name", strings.TrimSpace(gatewayRoutePolicyGraphQLOperation))
 			}
 			for _, header := range gatewayRoutePolicyHeaders {
 				if strings.TrimSpace(header) != "" {
@@ -196,6 +692,14 @@ func initGatewayAdminCmds(rootCmd *cobra.Command) {
 				return err
 			}
 			printResponse(resp)
+			failed, reason, err := evaluateRoutePolicyInspectionGate(resp, routePolicyInspectionGateOptions{RequireGraphQLOperationMatch: gatewayRoutePolicyRequireGraphQLOperationMatch})
+			if err != nil {
+				return err
+			}
+			if failed {
+				fmt.Fprintln(os.Stderr, reason)
+				return cliExitError{Code: routePolicyGateExitCode}
+			}
 			return nil
 		},
 	}
@@ -203,11 +707,13 @@ func initGatewayAdminCmds(rootCmd *cobra.Command) {
 	routePolicyCmd.Flags().StringVar(&gatewayRoutePolicyMethod, "method", "GET", "HTTP method to match")
 	routePolicyCmd.Flags().StringSliceVar(&gatewayRoutePolicyHeaders, "header", nil, "Optional route-match header in Name:Value format; repeat as needed")
 	routePolicyCmd.Flags().StringVar(&gatewayRoutePolicyBucketKey, "bucket-key", "inspect", "Optional rollout bucket key for percent-gated routes")
+	routePolicyCmd.Flags().StringVar(&gatewayRoutePolicyGraphQLOperation, "graphql-operation", "", "Optional GraphQL operation name for operation-level policy resolution")
+	routePolicyCmd.Flags().BoolVar(&gatewayRoutePolicyRequireGraphQLOperationMatch, "require-graphql-operation-match", false, "Exit with code 2 when the supplied GraphQL operation does not match a configured operation policy")
 	gatewayCmd.AddCommand(routePolicyCmd)
 
 	routePolicyDiffCmd := &cobra.Command{
 		Use:   "route-policy-diff",
-		Short: "Compare the resolved AI guardrails for two matched routes",
+		Short: "Compare resolved AI guardrails and identity projection for two matched routes",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if strings.TrimSpace(gatewayRoutePolicyDiffFromPath) == "" || strings.TrimSpace(gatewayRoutePolicyDiffToPath) == "" {
 				return fmt.Errorf("--from-path and --to-path are required")
@@ -220,8 +726,14 @@ func initGatewayAdminCmds(rootCmd *cobra.Command) {
 			if strings.TrimSpace(gatewayRoutePolicyDiffFromBucketKey) != "" {
 				values.Set("from_bucket_key", strings.TrimSpace(gatewayRoutePolicyDiffFromBucketKey))
 			}
+			if strings.TrimSpace(gatewayRoutePolicyDiffFromGraphQLOperation) != "" {
+				values.Set("from_operation_name", strings.TrimSpace(gatewayRoutePolicyDiffFromGraphQLOperation))
+			}
 			if strings.TrimSpace(gatewayRoutePolicyDiffToBucketKey) != "" {
 				values.Set("to_bucket_key", strings.TrimSpace(gatewayRoutePolicyDiffToBucketKey))
+			}
+			if strings.TrimSpace(gatewayRoutePolicyDiffToGraphQLOperation) != "" {
+				values.Set("to_operation_name", strings.TrimSpace(gatewayRoutePolicyDiffToGraphQLOperation))
 			}
 			for _, header := range gatewayRoutePolicyDiffFromHeaders {
 				if strings.TrimSpace(header) != "" {
@@ -233,12 +745,33 @@ func initGatewayAdminCmds(rootCmd *cobra.Command) {
 					values.Add("to_header", strings.TrimSpace(header))
 				}
 			}
+			for _, profile := range gatewayRoutePolicyDiffGateProfiles {
+				if strings.TrimSpace(profile) != "" {
+					values.Add("gate_profile", strings.TrimSpace(profile))
+				}
+			}
 			path := "/api/v1/gateway/route-policy/diff?" + values.Encode()
-			resp, err := apiClient.Do("GET", path, nil)
+			resp, err := doRoutePolicyDiffRequest(path)
 			if err != nil {
 				return err
 			}
 			printResponse(resp)
+			failed, reason, err := evaluateRoutePolicyDiffGate(resp, routePolicyDiffGateOptions{
+				FailOnChange:                        gatewayRoutePolicyDiffFailOnChange,
+				FailOnGuardrailChange:               gatewayRoutePolicyDiffFailOnGuardrailChange,
+				FailOnIdentityProjectionChange:      gatewayRoutePolicyDiffFailOnIdentityProjectionChange,
+				FailOnGraphQLOperationChange:        gatewayRoutePolicyDiffFailOnGraphQLOperationChange,
+				FailOnUnmatchedGraphQLOperation:     gatewayRoutePolicyDiffFailOnUnmatchedGraphQLOperation,
+				FailOnGraphQLOperationCatalogChange: gatewayRoutePolicyDiffFailOnGraphQLOperationCatalogChange,
+				FailOnPresetCatalogChange:           gatewayRoutePolicyDiffFailOnPresetCatalogChange,
+			})
+			if err != nil {
+				return err
+			}
+			if failed {
+				fmt.Fprintln(os.Stderr, reason)
+				return cliExitError{Code: routePolicyGateExitCode}
+			}
 			return nil
 		},
 	}
@@ -246,11 +779,22 @@ func initGatewayAdminCmds(rootCmd *cobra.Command) {
 	routePolicyDiffCmd.Flags().StringVar(&gatewayRoutePolicyDiffFromMethod, "from-method", "GET", "First route HTTP method")
 	routePolicyDiffCmd.Flags().StringSliceVar(&gatewayRoutePolicyDiffFromHeaders, "from-header", nil, "Optional first route-match header in Name:Value format; repeat as needed")
 	routePolicyDiffCmd.Flags().StringVar(&gatewayRoutePolicyDiffFromBucketKey, "from-bucket-key", "inspect", "Optional first rollout bucket key for percent-gated routes")
+	routePolicyDiffCmd.Flags().StringVar(&gatewayRoutePolicyDiffFromGraphQLOperation, "from-graphql-operation", "", "Optional first GraphQL operation name for operation-level policy resolution")
 	routePolicyDiffCmd.Flags().StringVar(&gatewayRoutePolicyDiffToPath, "to-path", "", "Second route path to inspect")
 	routePolicyDiffCmd.Flags().StringVar(&gatewayRoutePolicyDiffToMethod, "to-method", "GET", "Second route HTTP method")
 	routePolicyDiffCmd.Flags().StringSliceVar(&gatewayRoutePolicyDiffToHeaders, "to-header", nil, "Optional second route-match header in Name:Value format; repeat as needed")
 	routePolicyDiffCmd.Flags().StringVar(&gatewayRoutePolicyDiffToBucketKey, "to-bucket-key", "inspect", "Optional second rollout bucket key for percent-gated routes")
+	routePolicyDiffCmd.Flags().StringVar(&gatewayRoutePolicyDiffToGraphQLOperation, "to-graphql-operation", "", "Optional second GraphQL operation name for operation-level policy resolution")
+	routePolicyDiffCmd.Flags().BoolVar(&gatewayRoutePolicyDiffFailOnChange, "fail-on-change", false, "Exit with code 2 when any policy, identity projection, GraphQL operation, unmatched operation, or preset catalog diff is present")
+	routePolicyDiffCmd.Flags().BoolVar(&gatewayRoutePolicyDiffFailOnGuardrailChange, "fail-on-guardrail-change", false, "Exit with code 2 when effective guardrail fields differ")
+	routePolicyDiffCmd.Flags().BoolVar(&gatewayRoutePolicyDiffFailOnIdentityProjectionChange, "fail-on-identity-projection-change", false, "Exit with code 2 when effective identity projection fields differ")
+	routePolicyDiffCmd.Flags().BoolVar(&gatewayRoutePolicyDiffFailOnGraphQLOperationChange, "fail-on-graphql-operation-change", false, "Exit with code 2 when compared GraphQL operation context differs")
+	routePolicyDiffCmd.Flags().BoolVar(&gatewayRoutePolicyDiffFailOnUnmatchedGraphQLOperation, "fail-on-unmatched-graphql-operation", false, "Exit with code 2 when either supplied GraphQL operation does not match a configured operation policy")
+	routePolicyDiffCmd.Flags().BoolVar(&gatewayRoutePolicyDiffFailOnGraphQLOperationCatalogChange, "fail-on-graphql-operation-catalog-change", false, "Exit with code 2 when available GraphQL operation policies or operation presets differ")
+	routePolicyDiffCmd.Flags().BoolVar(&gatewayRoutePolicyDiffFailOnPresetCatalogChange, "fail-on-preset-catalog-change", false, "Exit with code 2 when available AI or identity projection preset catalogs differ")
+	routePolicyDiffCmd.Flags().StringSliceVar(&gatewayRoutePolicyDiffGateProfiles, "gate-profile", nil, "Named server-side route-policy-diff gate profile to apply; repeat as needed")
 	gatewayCmd.AddCommand(routePolicyDiffCmd)
+	initRoutePolicyDiffSuiteCmd(gatewayCmd)
 
 	limitClassDigestProfileCmd := &cobra.Command{
 		Use:   "limit-class-digest-profile",
@@ -640,6 +1184,914 @@ func initGatewayAdminCmds(rootCmd *cobra.Command) {
 	limitClassDigestAssertionGroupPresetDiffCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetDiffToName, "to-preset", "", "Second assertion group preset name to compare")
 	gatewayCmd.AddCommand(limitClassDigestAssertionGroupPresetDiffCmd)
 
+	limitClassDigestAssertionGroupPresetExplainAssertionPresetCmd := &cobra.Command{
+		Use:   "limit-class-digest-assertion-group-preset-explain-assertion-preset",
+		Short: "Inspect one resolved limiter digest group-preset explain assertion preset chain",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			preset := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetName)
+			if preset == "" {
+				return fmt.Errorf("--preset is required")
+			}
+			values := url.Values{}
+			values.Set("preset", preset)
+			path := "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-preset?" + values.Encode()
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	}
+	limitClassDigestAssertionGroupPresetExplainAssertionPresetCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetName, "preset", "", "Assertion preset name to inspect")
+	gatewayCmd.AddCommand(limitClassDigestAssertionGroupPresetExplainAssertionPresetCmd)
+
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileCmd := &cobra.Command{
+		Use:   "limit-class-digest-assertion-group-preset-explain-assertion-diff-profile",
+		Short: "Inspect one resolved limiter digest assertion-preset explain diff profile",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			profile := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileName)
+			if profile == "" {
+				return fmt.Errorf("--profile is required")
+			}
+			values := url.Values{}
+			values.Set("profile", profile)
+			path := "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile?" + values.Encode()
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	}
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileName, "profile", "", "Assertion-preset explain diff profile name to inspect")
+	gatewayCmd.AddCommand(limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileCmd)
+
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileDiffCmd := &cobra.Command{
+		Use:   "limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-diff",
+		Short: "Compare two resolved limiter digest assertion-preset explain diff profiles",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			fromProfile := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileDiffFromName)
+			toProfile := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileDiffToName)
+			if fromProfile == "" || toProfile == "" {
+				return fmt.Errorf("--from-profile and --to-profile are required")
+			}
+			values := url.Values{}
+			values.Set("from_profile", fromProfile)
+			values.Set("to_profile", toProfile)
+			path := "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/diff?" + values.Encode()
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	}
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileDiffCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileDiffFromName, "from-profile", "", "First assertion-preset explain diff profile name to compare")
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileDiffCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileDiffToName, "to-profile", "", "Second assertion-preset explain diff profile name to compare")
+	gatewayCmd.AddCommand(limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileDiffCmd)
+
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileCmd := &cobra.Command{
+		Use:   "limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle-diff-profile",
+		Short: "Inspect one resolved assertion-preset explain-bundle diff profile",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			profile := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileName)
+			if profile == "" {
+				return fmt.Errorf("--profile is required")
+			}
+			values := url.Values{}
+			values.Set("profile", profile)
+			path := "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile?" + values.Encode()
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	}
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileName, "profile", "", "Assertion-preset explain-bundle diff profile name to inspect")
+	gatewayCmd.AddCommand(limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileCmd)
+
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileDiffCmd := &cobra.Command{
+		Use:   "limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle-diff-profile-diff",
+		Short: "Compare two resolved assertion-preset explain-bundle diff profiles",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			fromProfile := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileDiffFromName)
+			toProfile := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileDiffToName)
+			if fromProfile == "" || toProfile == "" {
+				return fmt.Errorf("--from-profile and --to-profile are required")
+			}
+			values := url.Values{}
+			values.Set("from_profile", fromProfile)
+			values.Set("to_profile", toProfile)
+			path := "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/diff?" + values.Encode()
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	}
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileDiffCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileDiffFromName, "from-profile", "", "First assertion-preset explain-bundle diff profile name to compare")
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileDiffCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileDiffToName, "to-profile", "", "Second assertion-preset explain-bundle diff profile name to compare")
+	gatewayCmd.AddCommand(limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileDiffCmd)
+
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileCmd := &cobra.Command{
+		Use:     "limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle-diff-profile-explain-bundle-diff-profile",
+		Aliases: []string{"limit-class-digest-assertion-bundle-diff-profile"},
+		Short:   "Inspect one resolved assertion-preset explain-bundle diff-profile bundle-diff profile",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			profile := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileName)
+			if profile == "" {
+				return fmt.Errorf("--profile is required")
+			}
+			values := url.Values{}
+			values.Set("profile", profile)
+			path := "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle/diff-profile?" + values.Encode()
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	}
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileName, "profile", "", "Assertion-preset explain-bundle diff-profile bundle-diff profile name to inspect")
+	gatewayCmd.AddCommand(limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileCmd)
+
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileDiffCmd := &cobra.Command{
+		Use:     "limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle-diff-profile-explain-bundle-diff-profile-diff",
+		Aliases: []string{"limit-class-digest-assertion-bundle-diff-profile-diff"},
+		Short:   "Compare two resolved assertion-preset explain-bundle diff-profile bundle-diff profiles",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			fromProfile := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileDiffFromName)
+			toProfile := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileDiffToName)
+			if fromProfile == "" || toProfile == "" {
+				return fmt.Errorf("--from-profile and --to-profile are required")
+			}
+			values := url.Values{}
+			values.Set("from_profile", fromProfile)
+			values.Set("to_profile", toProfile)
+			path := "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle/diff-profile/diff?" + values.Encode()
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	}
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileDiffCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileDiffFromName, "from-profile", "", "First assertion-preset explain-bundle diff-profile bundle-diff profile name to compare")
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileDiffCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileDiffToName, "to-profile", "", "Second assertion-preset explain-bundle diff-profile bundle-diff profile name to compare")
+	gatewayCmd.AddCommand(limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileDiffCmd)
+
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfileCmd := &cobra.Command{
+		Use:     "limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle-diff-profile-explain-bundle-diff-profile-explain-diff-profile",
+		Aliases: []string{"limit-class-digest-assertion-bundle-diff-comparison-profile"},
+		Short:   "Inspect one resolved assertion-preset explain-bundle diff-profile bundle-diff comparison profile",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			profile := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfileName)
+			if profile == "" {
+				return fmt.Errorf("--profile is required")
+			}
+			values := url.Values{}
+			values.Set("profile", profile)
+			path := "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle/diff-profile/explain/diff-profile?" + values.Encode()
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	}
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfileCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfileName, "profile", "", "Assertion-preset explain-bundle diff-profile bundle-diff comparison profile name to inspect")
+	gatewayCmd.AddCommand(limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfileCmd)
+
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfileDiffCmd := &cobra.Command{
+		Use:     "limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle-diff-profile-explain-bundle-diff-profile-explain-diff-profile-diff",
+		Aliases: []string{"limit-class-digest-assertion-bundle-diff-comparison-profile-diff"},
+		Short:   "Compare two resolved assertion-preset explain-bundle diff-profile bundle-diff comparison profiles",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			fromProfile := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfileDiffFromName)
+			toProfile := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfileDiffToName)
+			if fromProfile == "" || toProfile == "" {
+				return fmt.Errorf("--from-profile and --to-profile are required")
+			}
+			values := url.Values{}
+			values.Set("from_profile", fromProfile)
+			values.Set("to_profile", toProfile)
+			path := "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle/diff-profile/explain/diff-profile/diff?" + values.Encode()
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	}
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfileDiffCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfileDiffFromName, "from-profile", "", "First assertion-preset explain-bundle diff-profile bundle-diff comparison profile name to compare")
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfileDiffCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfileDiffToName, "to-profile", "", "Second assertion-preset explain-bundle diff-profile bundle-diff comparison profile name to compare")
+	gatewayCmd.AddCommand(limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfileDiffCmd)
+
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainCmd := &cobra.Command{
+		Use:     "limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle-diff-profile-explain-bundle-diff-profile-explain",
+		Aliases: []string{"limit-class-digest-assertion-bundle-diff-profile-explain"},
+		Short:   "Explain how one resolved assertion-preset explain-bundle diff-profile bundle-diff profile field got its final value",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			profile := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainName)
+			field := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainField)
+			if profile == "" {
+				return fmt.Errorf("--profile is required")
+			}
+			if field == "" {
+				return fmt.Errorf("--field is required")
+			}
+			values := url.Values{}
+			values.Set("profile", profile)
+			values.Set("field", field)
+			path := "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle/diff-profile/explain?" + values.Encode()
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	}
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainName, "profile", "", "Assertion-preset explain-bundle diff-profile bundle-diff profile name to explain")
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainField, "field", "", "Resolved assertion-preset explain-bundle diff-profile bundle-diff profile field to explain")
+	gatewayCmd.AddCommand(limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainCmd)
+
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffCmd := &cobra.Command{
+		Use:     "limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle-diff-profile-explain-bundle-diff-profile-explain-diff",
+		Aliases: []string{"limit-class-digest-assertion-bundle-diff-profile-explain-diff"},
+		Short:   "Compare the stage trace for one resolved assertion-preset explain-bundle diff-profile bundle-diff profile field",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			fromProfile := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffFromName)
+			toProfile := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffToName)
+			field := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffField)
+			if fromProfile == "" || toProfile == "" {
+				return fmt.Errorf("--from-profile and --to-profile are required")
+			}
+			if field == "" {
+				return fmt.Errorf("--field is required")
+			}
+			values := url.Values{}
+			values.Set("from_profile", fromProfile)
+			values.Set("to_profile", toProfile)
+			values.Set("field", field)
+			path := "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle/diff-profile/explain/diff?" + values.Encode()
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	}
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffFromName, "from-profile", "", "First assertion-preset explain-bundle diff-profile bundle-diff profile name to compare")
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffToName, "to-profile", "", "Second assertion-preset explain-bundle diff-profile bundle-diff profile name to compare")
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffField, "field", "", "Resolved assertion-preset explain-bundle diff-profile bundle-diff profile field to compare")
+	gatewayCmd.AddCommand(limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffCmd)
+
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleCmd := &cobra.Command{
+		Use:     "limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle-diff-profile-explain-bundle-diff-profile-explain-bundle",
+		Aliases: []string{"limit-class-digest-assertion-bundle-diff-profile-explain-bundle"},
+		Short:   "Explain multiple resolved assertion-preset explain-bundle diff-profile bundle-diff profile fields in one inspection call",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			profile := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleName)
+			bundles := make([]string, 0, len(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleBundles))
+			for _, bundle := range gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleBundles {
+				bundle = strings.TrimSpace(bundle)
+				if bundle != "" {
+					bundles = append(bundles, bundle)
+				}
+			}
+			fields := make([]string, 0, len(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleFields))
+			for _, field := range gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleFields {
+				field = strings.TrimSpace(field)
+				if field != "" {
+					fields = append(fields, field)
+				}
+			}
+			if profile == "" {
+				return fmt.Errorf("--profile is required")
+			}
+			if len(fields) == 0 && len(bundles) == 0 {
+				return fmt.Errorf("at least one --field or --bundle is required")
+			}
+			values := url.Values{}
+			values.Set("profile", profile)
+			for _, bundle := range bundles {
+				values.Add("bundle", bundle)
+			}
+			for _, field := range fields {
+				values.Add("field", field)
+			}
+			path := "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle/diff-profile/explain/bundle?" + values.Encode()
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	}
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleName, "profile", "", "Assertion-preset explain-bundle diff-profile bundle-diff profile name to explain")
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleCmd.Flags().StringSliceVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleBundles, "bundle", nil, "Named assertion-preset explain-bundle diff-profile bundle-diff profile explain bundle to apply; repeat as needed")
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleCmd.Flags().StringSliceVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleFields, "field", nil, "Resolved assertion-preset explain-bundle diff-profile bundle-diff profile field to explain; repeat as needed")
+	gatewayCmd.AddCommand(limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleCmd)
+
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleDiffCmd := &cobra.Command{
+		Use:     "limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle-diff-profile-explain-bundle-diff-profile-explain-bundle-diff",
+		Aliases: []string{"limit-class-digest-assertion-bundle-diff-profile-explain-bundle-diff"},
+		Short:   "Compare multiple resolved assertion-preset explain-bundle diff-profile bundle-diff profile fields in one call",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			fromProfile := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleDiffFromName)
+			toProfile := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleDiffToName)
+			bundles := make([]string, 0, len(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleDiffBundles))
+			for _, bundle := range gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleDiffBundles {
+				bundle = strings.TrimSpace(bundle)
+				if bundle != "" {
+					bundles = append(bundles, bundle)
+				}
+			}
+			fields := make([]string, 0, len(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleDiffFields))
+			for _, field := range gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleDiffFields {
+				field = strings.TrimSpace(field)
+				if field != "" {
+					fields = append(fields, field)
+				}
+			}
+			diffProfiles := make([]string, 0, len(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleDiffDiffProfiles))
+			for _, diffProfile := range gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleDiffDiffProfiles {
+				diffProfile = strings.TrimSpace(diffProfile)
+				if diffProfile != "" {
+					diffProfiles = append(diffProfiles, diffProfile)
+				}
+			}
+			if fromProfile == "" || toProfile == "" {
+				return fmt.Errorf("--from-profile and --to-profile are required")
+			}
+			if len(fields) == 0 && len(bundles) == 0 && len(diffProfiles) == 0 {
+				return fmt.Errorf("at least one --field, --bundle, or --diff-profile is required")
+			}
+			values := url.Values{}
+			values.Set("from_profile", fromProfile)
+			values.Set("to_profile", toProfile)
+			for _, diffProfile := range diffProfiles {
+				values.Add("diff_profile", diffProfile)
+			}
+			for _, bundle := range bundles {
+				values.Add("bundle", bundle)
+			}
+			for _, field := range fields {
+				values.Add("field", field)
+			}
+			path := "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle/diff-profile/explain/bundle/diff?" + values.Encode()
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	}
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleDiffCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleDiffFromName, "from-profile", "", "First assertion-preset explain-bundle diff-profile bundle-diff profile name to compare")
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleDiffCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleDiffToName, "to-profile", "", "Second assertion-preset explain-bundle diff-profile bundle-diff profile name to compare")
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleDiffCmd.Flags().StringSliceVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleDiffDiffProfiles, "diff-profile", nil, "Named assertion-preset explain-bundle diff-profile bundle-diff profile explain-bundle diff profile to apply; repeat as needed")
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleDiffCmd.Flags().StringSliceVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleDiffBundles, "bundle", nil, "Named assertion-preset explain-bundle diff-profile bundle-diff profile explain bundle to apply; repeat as needed")
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleDiffCmd.Flags().StringSliceVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleDiffFields, "field", nil, "Resolved assertion-preset explain-bundle diff-profile bundle-diff profile field to compare; repeat as needed")
+	gatewayCmd.AddCommand(limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleDiffCmd)
+	initLimitClassDigestAssertionBundleDiffSuiteCmd(gatewayCmd)
+
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainCmd := &cobra.Command{
+		Use:   "limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle-diff-profile-explain",
+		Short: "Explain how one resolved assertion-preset explain-bundle diff profile field got its final value",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			profile := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainName)
+			field := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainField)
+			if profile == "" {
+				return fmt.Errorf("--profile is required")
+			}
+			if field == "" {
+				return fmt.Errorf("--field is required")
+			}
+			values := url.Values{}
+			values.Set("profile", profile)
+			values.Set("field", field)
+			path := "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain?" + values.Encode()
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	}
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainName, "profile", "", "Assertion-preset explain-bundle diff profile name to explain")
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainField, "field", "", "Resolved assertion-preset explain-bundle diff profile field to explain")
+	gatewayCmd.AddCommand(limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainCmd)
+
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleCmd := &cobra.Command{
+		Use:   "limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle-diff-profile-explain-bundle",
+		Short: "Explain multiple resolved assertion-preset explain-bundle diff profile fields in one inspection call",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			profile := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleName)
+			bundles := make([]string, 0, len(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleBundles))
+			for _, bundle := range gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleBundles {
+				bundle = strings.TrimSpace(bundle)
+				if bundle != "" {
+					bundles = append(bundles, bundle)
+				}
+			}
+			fields := make([]string, 0, len(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleFields))
+			for _, field := range gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleFields {
+				field = strings.TrimSpace(field)
+				if field != "" {
+					fields = append(fields, field)
+				}
+			}
+			if profile == "" {
+				return fmt.Errorf("--profile is required")
+			}
+			if len(fields) == 0 && len(bundles) == 0 {
+				return fmt.Errorf("at least one --field or --bundle is required")
+			}
+			values := url.Values{}
+			values.Set("profile", profile)
+			for _, bundle := range bundles {
+				values.Add("bundle", bundle)
+			}
+			for _, field := range fields {
+				values.Add("field", field)
+			}
+			path := "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle?" + values.Encode()
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	}
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleName, "profile", "", "Assertion-preset explain-bundle diff profile name to explain")
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleCmd.Flags().StringSliceVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleBundles, "bundle", nil, "Named assertion-preset explain diff profile explain bundle to apply; repeat as needed")
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleCmd.Flags().StringSliceVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleFields, "field", nil, "Resolved assertion-preset explain-bundle diff profile field to explain; repeat as needed")
+	gatewayCmd.AddCommand(limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleCmd)
+
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffCmd := &cobra.Command{
+		Use:   "limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle-diff-profile-explain-bundle-diff",
+		Short: "Compare multiple resolved assertion-preset explain-bundle diff profile fields in one call",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			fromProfile := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffFromName)
+			toProfile := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffToName)
+			bundles := make([]string, 0, len(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffBundles))
+			for _, bundle := range gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffBundles {
+				bundle = strings.TrimSpace(bundle)
+				if bundle != "" {
+					bundles = append(bundles, bundle)
+				}
+			}
+			fields := make([]string, 0, len(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffFields))
+			for _, field := range gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffFields {
+				field = strings.TrimSpace(field)
+				if field != "" {
+					fields = append(fields, field)
+				}
+			}
+			diffProfiles := make([]string, 0, len(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffDiffProfiles))
+			for _, diffProfile := range gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffDiffProfiles {
+				diffProfile = strings.TrimSpace(diffProfile)
+				if diffProfile != "" {
+					diffProfiles = append(diffProfiles, diffProfile)
+				}
+			}
+			if fromProfile == "" || toProfile == "" {
+				return fmt.Errorf("--from-profile and --to-profile are required")
+			}
+			if len(fields) == 0 && len(bundles) == 0 && len(diffProfiles) == 0 {
+				return fmt.Errorf("at least one --field, --bundle, or --diff-profile is required")
+			}
+			values := url.Values{}
+			values.Set("from_profile", fromProfile)
+			values.Set("to_profile", toProfile)
+			for _, diffProfile := range diffProfiles {
+				values.Add("diff_profile", diffProfile)
+			}
+			for _, bundle := range bundles {
+				values.Add("bundle", bundle)
+			}
+			for _, field := range fields {
+				values.Add("field", field)
+			}
+			path := "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle/diff?" + values.Encode()
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	}
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffFromName, "from-profile", "", "First assertion-preset explain-bundle diff profile name to compare")
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffToName, "to-profile", "", "Second assertion-preset explain-bundle diff profile name to compare")
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffCmd.Flags().StringSliceVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffDiffProfiles, "diff-profile", nil, "Named assertion-preset explain-bundle diff profile explain-bundle diff profile to apply; repeat as needed")
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffCmd.Flags().StringSliceVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffBundles, "bundle", nil, "Named assertion-preset explain-bundle diff profile explain bundle to apply; repeat as needed")
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffCmd.Flags().StringSliceVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffFields, "field", nil, "Resolved assertion-preset explain-bundle diff profile field to compare; repeat as needed")
+	gatewayCmd.AddCommand(limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffCmd)
+
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffCmd := &cobra.Command{
+		Use:   "limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle-diff-profile-explain-diff",
+		Short: "Compare the stage trace for one resolved assertion-preset explain-bundle diff profile field",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			fromProfile := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffFromName)
+			toProfile := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffToName)
+			field := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffField)
+			if fromProfile == "" || toProfile == "" {
+				return fmt.Errorf("--from-profile and --to-profile are required")
+			}
+			if field == "" {
+				return fmt.Errorf("--field is required")
+			}
+			values := url.Values{}
+			values.Set("from_profile", fromProfile)
+			values.Set("to_profile", toProfile)
+			values.Set("field", field)
+			path := "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/diff?" + values.Encode()
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	}
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffFromName, "from-profile", "", "First assertion-preset explain-bundle diff profile name to explain")
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffToName, "to-profile", "", "Second assertion-preset explain-bundle diff profile name to explain")
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffField, "field", "", "Resolved assertion-preset explain-bundle diff profile field to compare")
+	gatewayCmd.AddCommand(limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffCmd)
+
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainCmd := &cobra.Command{
+		Use:   "limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain",
+		Short: "Explain how one resolved assertion-preset explain diff profile field got its final value",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			profile := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainName)
+			field := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainField)
+			if profile == "" {
+				return fmt.Errorf("--profile is required")
+			}
+			if field == "" {
+				return fmt.Errorf("--field is required")
+			}
+			values := url.Values{}
+			values.Set("profile", profile)
+			values.Set("field", field)
+			path := "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain?" + values.Encode()
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	}
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainName, "profile", "", "Assertion-preset explain diff profile name to explain")
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainField, "field", "", "Resolved assertion-preset explain diff profile field to explain")
+	gatewayCmd.AddCommand(limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainCmd)
+
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleCmd := &cobra.Command{
+		Use:   "limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle",
+		Short: "Explain multiple resolved assertion-preset explain diff profile fields in one inspection call",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			profile := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleName)
+			bundles := make([]string, 0, len(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleBundles))
+			for _, bundle := range gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleBundles {
+				bundle = strings.TrimSpace(bundle)
+				if bundle != "" {
+					bundles = append(bundles, bundle)
+				}
+			}
+			fields := make([]string, 0, len(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleFields))
+			for _, field := range gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleFields {
+				field = strings.TrimSpace(field)
+				if field != "" {
+					fields = append(fields, field)
+				}
+			}
+			if profile == "" {
+				return fmt.Errorf("--profile is required")
+			}
+			if len(fields) == 0 && len(bundles) == 0 {
+				return fmt.Errorf("at least one --field or --bundle is required")
+			}
+			values := url.Values{}
+			values.Set("profile", profile)
+			for _, bundle := range bundles {
+				values.Add("bundle", bundle)
+			}
+			for _, field := range fields {
+				values.Add("field", field)
+			}
+			path := "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain/bundle?" + values.Encode()
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	}
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleName, "profile", "", "Assertion-preset explain diff profile name to explain")
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleCmd.Flags().StringSliceVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleBundles, "bundle", nil, "Named assertion-preset explain diff profile explain bundle to apply; repeat as needed")
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleCmd.Flags().StringSliceVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleFields, "field", nil, "Resolved assertion-preset explain diff profile field to explain; repeat as needed")
+	gatewayCmd.AddCommand(limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleCmd)
+
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffCmd := &cobra.Command{
+		Use:   "limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-bundle-diff",
+		Short: "Compare a multi-field explain bundle across two assertion-preset explain diff profiles",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			fromProfile := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffFromName)
+			toProfile := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffToName)
+			diffProfiles := make([]string, 0, len(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfiles))
+			for _, diffProfile := range gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfiles {
+				diffProfile = strings.TrimSpace(diffProfile)
+				if diffProfile != "" {
+					diffProfiles = append(diffProfiles, diffProfile)
+				}
+			}
+			bundles := make([]string, 0, len(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffBundles))
+			for _, bundle := range gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffBundles {
+				bundle = strings.TrimSpace(bundle)
+				if bundle != "" {
+					bundles = append(bundles, bundle)
+				}
+			}
+			fields := make([]string, 0, len(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffFields))
+			for _, field := range gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffFields {
+				field = strings.TrimSpace(field)
+				if field != "" {
+					fields = append(fields, field)
+				}
+			}
+			if fromProfile == "" || toProfile == "" {
+				return fmt.Errorf("--from-profile and --to-profile are required")
+			}
+			if len(fields) == 0 && len(bundles) == 0 && len(diffProfiles) == 0 {
+				return fmt.Errorf("at least one --field, --bundle, or --diff-profile is required")
+			}
+			values := url.Values{}
+			values.Set("from_profile", fromProfile)
+			values.Set("to_profile", toProfile)
+			for _, diffProfile := range diffProfiles {
+				values.Add("diff_profile", diffProfile)
+			}
+			for _, bundle := range bundles {
+				values.Add("bundle", bundle)
+			}
+			for _, field := range fields {
+				values.Add("field", field)
+			}
+			path := "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain/bundle/diff?" + values.Encode()
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	}
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffFromName, "from-profile", "", "First assertion-preset explain diff profile name to compare")
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffToName, "to-profile", "", "Second assertion-preset explain diff profile name to compare")
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffCmd.Flags().StringSliceVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfiles, "diff-profile", nil, "Named assertion-preset explain diff profile explain-bundle diff profile to apply; repeat as needed")
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffCmd.Flags().StringSliceVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffBundles, "bundle", nil, "Named assertion-preset explain diff profile explain bundle to apply; repeat as needed")
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffCmd.Flags().StringSliceVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffFields, "field", nil, "Resolved assertion-preset explain diff profile field to compare; repeat as needed")
+	gatewayCmd.AddCommand(limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffCmd)
+
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffCmd := &cobra.Command{
+		Use:   "limit-class-digest-assertion-group-preset-explain-assertion-diff-profile-explain-diff",
+		Short: "Compare the stage trace for one resolved assertion-preset explain diff profile field",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			fromProfile := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffFromName)
+			toProfile := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffToName)
+			field := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffField)
+			if fromProfile == "" || toProfile == "" {
+				return fmt.Errorf("--from-profile and --to-profile are required")
+			}
+			if field == "" {
+				return fmt.Errorf("--field is required")
+			}
+			values := url.Values{}
+			values.Set("from_profile", fromProfile)
+			values.Set("to_profile", toProfile)
+			values.Set("field", field)
+			path := "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain/diff?" + values.Encode()
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	}
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffFromName, "from-profile", "", "First assertion-preset explain diff profile name to explain")
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffToName, "to-profile", "", "Second assertion-preset explain diff profile name to explain")
+	limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffField, "field", "", "Resolved assertion-preset explain diff profile field to compare")
+	gatewayCmd.AddCommand(limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffCmd)
+
+	limitClassDigestAssertionGroupPresetExplainAssertionPresetDiffCmd := &cobra.Command{
+		Use:   "limit-class-digest-assertion-group-preset-explain-assertion-preset-diff",
+		Short: "Compare two resolved limiter digest group-preset explain assertion preset chains",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			fromPreset := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetDiffFromName)
+			toPreset := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetDiffToName)
+			if fromPreset == "" || toPreset == "" {
+				return fmt.Errorf("--from-preset and --to-preset are required")
+			}
+			values := url.Values{}
+			values.Set("from_preset", fromPreset)
+			values.Set("to_preset", toPreset)
+			path := "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-preset/diff?" + values.Encode()
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	}
+	limitClassDigestAssertionGroupPresetExplainAssertionPresetDiffCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetDiffFromName, "from-preset", "", "First assertion preset name to compare")
+	limitClassDigestAssertionGroupPresetExplainAssertionPresetDiffCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetDiffToName, "to-preset", "", "Second assertion preset name to compare")
+	gatewayCmd.AddCommand(limitClassDigestAssertionGroupPresetExplainAssertionPresetDiffCmd)
+
+	limitClassDigestAssertionGroupPresetExplainAssertionPresetExplainCmd := &cobra.Command{
+		Use:   "limit-class-digest-assertion-group-preset-explain-assertion-preset-explain",
+		Short: "Explain one resolved limiter digest group-preset explain assertion preset section",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			preset := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainName)
+			kind := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainKind)
+			if preset == "" {
+				return fmt.Errorf("--preset is required")
+			}
+			if kind == "" {
+				return fmt.Errorf("--kind is required")
+			}
+			values := url.Values{}
+			values.Set("preset", preset)
+			values.Set("kind", kind)
+			path := "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-preset/explain?" + values.Encode()
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	}
+	limitClassDigestAssertionGroupPresetExplainAssertionPresetExplainCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainName, "preset", "", "Assertion preset name to explain")
+	limitClassDigestAssertionGroupPresetExplainAssertionPresetExplainCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainKind, "kind", "", "Preset section to explain: expected_value, rules, or groups")
+	gatewayCmd.AddCommand(limitClassDigestAssertionGroupPresetExplainAssertionPresetExplainCmd)
+
+	limitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleCmd := &cobra.Command{
+		Use:   "limit-class-digest-assertion-group-preset-explain-assertion-preset-explain-bundle",
+		Short: "Explain multiple resolved sections of one limiter digest group-preset explain assertion preset",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			preset := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleName)
+			if preset == "" {
+				return fmt.Errorf("--preset is required")
+			}
+			bundles := make([]string, 0, len(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleBundles))
+			for _, bundle := range gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleBundles {
+				bundle = strings.TrimSpace(bundle)
+				if bundle != "" {
+					bundles = append(bundles, bundle)
+				}
+			}
+			kinds := make([]string, 0, len(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleKinds))
+			for _, kind := range gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleKinds {
+				kind = strings.TrimSpace(kind)
+				if kind != "" {
+					kinds = append(kinds, kind)
+				}
+			}
+			if len(kinds) == 0 && len(bundles) == 0 {
+				return fmt.Errorf("at least one --kind or --bundle is required")
+			}
+			values := url.Values{}
+			values.Set("preset", preset)
+			for _, bundle := range bundles {
+				values.Add("bundle", bundle)
+			}
+			for _, kind := range kinds {
+				values.Add("kind", kind)
+			}
+			path := "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-preset/explain/bundle?" + values.Encode()
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	}
+	limitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleName, "preset", "", "Assertion preset name to explain")
+	limitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleCmd.Flags().StringSliceVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleBundles, "bundle", nil, "Named assertion preset explain bundle to apply; repeat as needed")
+	limitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleCmd.Flags().StringSliceVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleKinds, "kind", nil, "Preset sections to explain; repeat as needed with expected_value, rules, or groups")
+	gatewayCmd.AddCommand(limitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleCmd)
+
+	limitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleDiffCmd := &cobra.Command{
+		Use:   "limit-class-digest-assertion-group-preset-explain-assertion-preset-explain-bundle-diff",
+		Short: "Compare multiple resolved sections across two limiter digest group-preset explain assertion presets",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			fromPreset := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleDiffFromName)
+			toPreset := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleDiffToName)
+			if fromPreset == "" || toPreset == "" {
+				return fmt.Errorf("--from-preset and --to-preset are required")
+			}
+			bundles := make([]string, 0, len(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleDiffBundles))
+			for _, bundle := range gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleDiffBundles {
+				bundle = strings.TrimSpace(bundle)
+				if bundle != "" {
+					bundles = append(bundles, bundle)
+				}
+			}
+			kinds := make([]string, 0, len(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleDiffKinds))
+			for _, kind := range gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleDiffKinds {
+				kind = strings.TrimSpace(kind)
+				if kind != "" {
+					kinds = append(kinds, kind)
+				}
+			}
+			if len(kinds) == 0 && len(bundles) == 0 && len(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleDiffProfiles) == 0 {
+				return fmt.Errorf("at least one --kind, --bundle, or --diff-profile is required")
+			}
+			values := url.Values{}
+			values.Set("from_preset", fromPreset)
+			values.Set("to_preset", toPreset)
+			for _, profile := range gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleDiffProfiles {
+				profile = strings.TrimSpace(profile)
+				if profile != "" {
+					values.Add("diff_profile", profile)
+				}
+			}
+			for _, bundle := range bundles {
+				values.Add("bundle", bundle)
+			}
+			for _, kind := range kinds {
+				values.Add("kind", kind)
+			}
+			path := "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-preset/explain/bundle/diff?" + values.Encode()
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	}
+	limitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleDiffCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleDiffFromName, "from-preset", "", "First assertion preset name to compare")
+	limitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleDiffCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleDiffToName, "to-preset", "", "Second assertion preset name to compare")
+	limitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleDiffCmd.Flags().StringSliceVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleDiffProfiles, "diff-profile", nil, "Named assertion preset explain diff profile to apply; repeat as needed")
+	limitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleDiffCmd.Flags().StringSliceVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleDiffBundles, "bundle", nil, "Named assertion preset explain bundle to apply; repeat as needed")
+	limitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleDiffCmd.Flags().StringSliceVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleDiffKinds, "kind", nil, "Preset sections to compare; repeat as needed with expected_value, rules, or groups")
+	gatewayCmd.AddCommand(limitClassDigestAssertionGroupPresetExplainAssertionPresetExplainBundleDiffCmd)
+
+	limitClassDigestAssertionGroupPresetExplainAssertionPresetExplainDiffCmd := &cobra.Command{
+		Use:   "limit-class-digest-assertion-group-preset-explain-assertion-preset-explain-diff",
+		Short: "Compare one resolved limiter digest group-preset explain assertion preset section stage by stage",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			fromPreset := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainDiffFromName)
+			toPreset := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainDiffToName)
+			kind := strings.TrimSpace(gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainDiffKind)
+			if fromPreset == "" || toPreset == "" {
+				return fmt.Errorf("--from-preset and --to-preset are required")
+			}
+			if kind == "" {
+				return fmt.Errorf("--kind is required")
+			}
+			values := url.Values{}
+			values.Set("from_preset", fromPreset)
+			values.Set("to_preset", toPreset)
+			values.Set("kind", kind)
+			path := "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-preset/explain/diff?" + values.Encode()
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	}
+	limitClassDigestAssertionGroupPresetExplainAssertionPresetExplainDiffCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainDiffFromName, "from-preset", "", "First assertion preset name to explain")
+	limitClassDigestAssertionGroupPresetExplainAssertionPresetExplainDiffCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainDiffToName, "to-preset", "", "Second assertion preset name to explain")
+	limitClassDigestAssertionGroupPresetExplainAssertionPresetExplainDiffCmd.Flags().StringVar(&gatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplainDiffKind, "kind", "", "Preset section to compare: expected_value, rules, or groups")
+	gatewayCmd.AddCommand(limitClassDigestAssertionGroupPresetExplainAssertionPresetExplainDiffCmd)
+
 	limitClassDigestAssertionGroupPresetExplainCmd := &cobra.Command{
 		Use:   "limit-class-digest-assertion-group-preset-explain",
 		Short: "Explain the resolved groups for one limiter digest assertion group preset",
@@ -735,13 +2187,19 @@ func initGatewayAdminCmds(rootCmd *cobra.Command) {
 					toPresets = append(toPresets, preset)
 				}
 			}
-			if len(fromBundles) == 0 && len(fromPresets) == 0 {
+			if len(fromBundles) == 0 && len(fromPresets) == 0 && len(gatewayLimitClassDigestAssertionGroupPresetExplainBundleDiffProfiles) == 0 {
 				return fmt.Errorf("at least one --from-bundle or --from-preset is required")
 			}
-			if len(toBundles) == 0 && len(toPresets) == 0 {
+			if len(toBundles) == 0 && len(toPresets) == 0 && len(gatewayLimitClassDigestAssertionGroupPresetExplainBundleDiffProfiles) == 0 {
 				return fmt.Errorf("at least one --to-bundle or --to-preset is required")
 			}
 			values := url.Values{}
+			for _, profile := range gatewayLimitClassDigestAssertionGroupPresetExplainBundleDiffProfiles {
+				profile = strings.TrimSpace(profile)
+				if profile != "" {
+					values.Add("diff_profile", profile)
+				}
+			}
 			for _, bundle := range fromBundles {
 				values.Add("from_bundle", bundle)
 			}
@@ -767,6 +2225,7 @@ func initGatewayAdminCmds(rootCmd *cobra.Command) {
 	limitClassDigestAssertionGroupPresetExplainBundleDiffCmd.Flags().StringSliceVar(&gatewayLimitClassDigestAssertionGroupPresetExplainBundleDiffFromPresets, "from-preset", nil, "Assertion group preset name for the first side; repeat as needed")
 	limitClassDigestAssertionGroupPresetExplainBundleDiffCmd.Flags().StringSliceVar(&gatewayLimitClassDigestAssertionGroupPresetExplainBundleDiffToBundles, "to-bundle", nil, "Named assertion group preset explain bundle for the second side; repeat as needed")
 	limitClassDigestAssertionGroupPresetExplainBundleDiffCmd.Flags().StringSliceVar(&gatewayLimitClassDigestAssertionGroupPresetExplainBundleDiffToPresets, "to-preset", nil, "Assertion group preset name for the second side; repeat as needed")
+	limitClassDigestAssertionGroupPresetExplainBundleDiffCmd.Flags().StringSliceVar(&gatewayLimitClassDigestAssertionGroupPresetExplainBundleDiffProfiles, "diff-profile", nil, "Named assertion group preset explain diff profile to apply; repeat as needed")
 	gatewayCmd.AddCommand(limitClassDigestAssertionGroupPresetExplainBundleDiffCmd)
 
 	limitClassDigestAssertionGroupPresetExplainDiffCmd := &cobra.Command{
@@ -1322,9 +2781,28 @@ func initGatewayAdminCmds(rootCmd *cobra.Command) {
 		Use:   "policy-hits",
 		Short: "Get gateway policy-hit counters by reason and route",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			path := "/api/v1/gateway/policy-hits"
+			values := url.Values{}
 			if strings.TrimSpace(gatewayPolicyHitsWindow) != "" {
-				path += "?window=" + url.QueryEscape(strings.TrimSpace(gatewayPolicyHitsWindow))
+				values.Set("window", strings.TrimSpace(gatewayPolicyHitsWindow))
+			}
+			if strings.TrimSpace(gatewayPolicyHitsMode) != "" {
+				values.Set("mode", strings.TrimSpace(gatewayPolicyHitsMode))
+			}
+			if strings.TrimSpace(gatewayPolicyHitsServiceName) != "" {
+				values.Set("service_name", strings.TrimSpace(gatewayPolicyHitsServiceName))
+			}
+			if strings.TrimSpace(gatewayPolicyHitsRoutePath) != "" {
+				values.Set("route_path", strings.TrimSpace(gatewayPolicyHitsRoutePath))
+			}
+			if strings.TrimSpace(gatewayPolicyHitsReason) != "" {
+				values.Set("reason", strings.TrimSpace(gatewayPolicyHitsReason))
+			}
+			if gatewayPolicyHitsMinCount > 1 {
+				values.Set("min_count", fmt.Sprintf("%d", gatewayPolicyHitsMinCount))
+			}
+			path := "/api/v1/gateway/policy-hits"
+			if encoded := values.Encode(); encoded != "" {
+				path += "?" + encoded
 			}
 			resp, err := apiClient.Do("GET", path, nil)
 			if err != nil {
@@ -1335,6 +2813,11 @@ func initGatewayAdminCmds(rootCmd *cobra.Command) {
 		},
 	})
 	adminSubcommand(gatewayCmd, "policy-hits").Flags().StringVar(&gatewayPolicyHitsWindow, "window", "5m", "Recent window to summarize, such as 5m or 1h")
+	adminSubcommand(gatewayCmd, "policy-hits").Flags().StringVar(&gatewayPolicyHitsMode, "mode", "all", "Policy hit mode to summarize: all, enforced, or audit")
+	adminSubcommand(gatewayCmd, "policy-hits").Flags().StringVar(&gatewayPolicyHitsServiceName, "service-name", "", "Filter policy hits by service name")
+	adminSubcommand(gatewayCmd, "policy-hits").Flags().StringVar(&gatewayPolicyHitsRoutePath, "route-path", "", "Filter policy hits by route path")
+	adminSubcommand(gatewayCmd, "policy-hits").Flags().StringVar(&gatewayPolicyHitsReason, "reason", "", "Filter policy hits by reason")
+	adminSubcommand(gatewayCmd, "policy-hits").Flags().IntVar(&gatewayPolicyHitsMinCount, "min-count", 1, "Minimum count before a reason or route is included in the summary")
 
 	gatewayCmd.AddCommand(&cobra.Command{
 		Use:   "policy-alerts",
@@ -1346,6 +2829,9 @@ func initGatewayAdminCmds(rootCmd *cobra.Command) {
 			}
 			if gatewayPolicyAlertsMinCount > 0 {
 				values.Set("min_count", fmt.Sprintf("%d", gatewayPolicyAlertsMinCount))
+			}
+			if gatewayPolicyAlertsIncludeAudit {
+				values.Set("include_audit", "true")
 			}
 			path := "/api/v1/gateway/policy-alerts"
 			if encoded := values.Encode(); encoded != "" {
@@ -1361,6 +2847,941 @@ func initGatewayAdminCmds(rootCmd *cobra.Command) {
 	})
 	adminSubcommand(gatewayCmd, "policy-alerts").Flags().StringVar(&gatewayPolicyAlertsWindow, "window", "5m", "Recent window to evaluate, such as 5m or 1h")
 	adminSubcommand(gatewayCmd, "policy-alerts").Flags().IntVar(&gatewayPolicyAlertsMinCount, "min-count", 3, "Minimum hits in the window before a route/reason becomes an alert")
+	adminSubcommand(gatewayCmd, "policy-alerts").Flags().BoolVar(&gatewayPolicyAlertsIncludeAudit, "include-audit", false, "Include audit-mode policy hits in alert evaluation")
+
+	gatewayCmd.AddCommand(&cobra.Command{
+		Use:   "policy-incidents",
+		Short: "Show currently open policy-hit incidents",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			values := url.Values{}
+			if strings.TrimSpace(gatewayPolicyIncidentsSeverity) != "" {
+				values.Set("severity", strings.TrimSpace(gatewayPolicyIncidentsSeverity))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentsServiceName) != "" {
+				values.Set("service_name", strings.TrimSpace(gatewayPolicyIncidentsServiceName))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentsRoutePath) != "" {
+				values.Set("route_path", strings.TrimSpace(gatewayPolicyIncidentsRoutePath))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentsReason) != "" {
+				values.Set("reason", strings.TrimSpace(gatewayPolicyIncidentsReason))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentsAudit) != "" {
+				values.Set("audit", strings.TrimSpace(gatewayPolicyIncidentsAudit))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentsAssignedTo) != "" {
+				values.Set("assigned_to", strings.TrimSpace(gatewayPolicyIncidentsAssignedTo))
+			}
+			if gatewayPolicyIncidentsUnassigned {
+				values.Set("unassigned", "true")
+			}
+			if gatewayPolicyIncidentsAttentionOnly {
+				values.Set("attention_only", "true")
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentsAttentionAfter) != "" {
+				values.Set("attention_after", strings.TrimSpace(gatewayPolicyIncidentsAttentionAfter))
+			}
+			if gatewayPolicyIncidentsOnlyOnChange {
+				values.Set("only_on_change", "true")
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentsMinInterval) != "" {
+				values.Set("min_interval", strings.TrimSpace(gatewayPolicyIncidentsMinInterval))
+			}
+			if gatewayPolicyIncidentsMaxIncidents > 0 {
+				values.Set("max_incidents", fmt.Sprintf("%d", gatewayPolicyIncidentsMaxIncidents))
+			}
+			if gatewayPolicyIncidentsForce {
+				values.Set("force", "true")
+			}
+			if gatewayPolicyIncidentsRefresh {
+				if dryRun {
+					values.Set("dry_run", "true")
+				}
+				if strings.TrimSpace(gatewayPolicyIncidentsWindow) != "" {
+					values.Set("window", strings.TrimSpace(gatewayPolicyIncidentsWindow))
+				}
+				if gatewayPolicyIncidentsMinCount > 0 {
+					values.Set("min_count", fmt.Sprintf("%d", gatewayPolicyIncidentsMinCount))
+				}
+				if gatewayPolicyIncidentsIncludeAudit {
+					values.Set("include_audit", "true")
+				}
+				if strings.TrimSpace(gatewayPolicyIncidentsMinSeverity) != "" {
+					values.Set("min_severity", strings.TrimSpace(gatewayPolicyIncidentsMinSeverity))
+				}
+				if gatewayPolicyIncidentsEmitEvents {
+					values.Set("emit_events", "true")
+				}
+			}
+			path := "/api/v1/gateway/policy-incidents"
+			method := "GET"
+			if gatewayPolicyIncidentsRefresh {
+				path = "/api/v1/gateway/policy-incidents/refresh"
+				method = "POST"
+			}
+			if encoded := values.Encode(); encoded != "" {
+				path += "?" + encoded
+			}
+			resp, err := apiClient.Do(method, path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	})
+	adminSubcommand(gatewayCmd, "policy-incidents").Flags().StringVar(&gatewayPolicyIncidentsSeverity, "severity", "", "Only show incidents at the exact severity: warning, elevated, or critical")
+	adminSubcommand(gatewayCmd, "policy-incidents").Flags().StringVar(&gatewayPolicyIncidentsServiceName, "service", "", "Only show incidents for the service name")
+	adminSubcommand(gatewayCmd, "policy-incidents").Flags().StringVar(&gatewayPolicyIncidentsRoutePath, "route", "", "Only show incidents for the matched route path")
+	adminSubcommand(gatewayCmd, "policy-incidents").Flags().StringVar(&gatewayPolicyIncidentsReason, "reason", "", "Only show incidents for the policy reason")
+	adminSubcommand(gatewayCmd, "policy-incidents").Flags().StringVar(&gatewayPolicyIncidentsAudit, "audit", "", "Filter audit-mode incidents with true or false")
+	adminSubcommand(gatewayCmd, "policy-incidents").Flags().StringVar(&gatewayPolicyIncidentsAssignedTo, "assigned-to", "", "Only show incidents assigned to this owner or team")
+	adminSubcommand(gatewayCmd, "policy-incidents").Flags().BoolVar(&gatewayPolicyIncidentsUnassigned, "unassigned", false, "Only show unassigned incidents")
+	adminSubcommand(gatewayCmd, "policy-incidents").Flags().BoolVar(&gatewayPolicyIncidentsAttentionOnly, "attention-only", false, "Only show incidents that need operator attention")
+	adminSubcommand(gatewayCmd, "policy-incidents").Flags().StringVar(&gatewayPolicyIncidentsAttentionAfter, "attention-after", "15m", "Age threshold for stale unassigned or unacknowledged incidents")
+	adminSubcommand(gatewayCmd, "policy-incidents").Flags().BoolVar(&gatewayPolicyIncidentsRefresh, "refresh", false, "Refresh incident state from current policy alerts before listing")
+	adminSubcommand(gatewayCmd, "policy-incidents").Flags().StringVar(&gatewayPolicyIncidentsWindow, "window", "5m", "Refresh window to evaluate when --refresh is set")
+	adminSubcommand(gatewayCmd, "policy-incidents").Flags().IntVar(&gatewayPolicyIncidentsMinCount, "min-count", 3, "Minimum hits before refresh opens or keeps a policy incident")
+	adminSubcommand(gatewayCmd, "policy-incidents").Flags().BoolVar(&gatewayPolicyIncidentsIncludeAudit, "include-audit", false, "Include audit-mode policy hits during refresh evaluation")
+	adminSubcommand(gatewayCmd, "policy-incidents").Flags().StringVar(&gatewayPolicyIncidentsMinSeverity, "min-severity", "", "Minimum severity to refresh into incidents: warning, elevated, or critical")
+	adminSubcommand(gatewayCmd, "policy-incidents").Flags().BoolVar(&gatewayPolicyIncidentsEmitEvents, "emit-events", false, "Emit lifecycle events for opened, changed, or resolved incidents during refresh")
+
+	gatewayCmd.AddCommand(&cobra.Command{
+		Use:   "notify-policy-incident-attention",
+		Short: "Emit attention notifications for stale or critical policy incidents",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			values := url.Values{}
+			if strings.TrimSpace(gatewayPolicyIncidentsSeverity) != "" {
+				values.Set("severity", strings.TrimSpace(gatewayPolicyIncidentsSeverity))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentsServiceName) != "" {
+				values.Set("service_name", strings.TrimSpace(gatewayPolicyIncidentsServiceName))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentsRoutePath) != "" {
+				values.Set("route_path", strings.TrimSpace(gatewayPolicyIncidentsRoutePath))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentsReason) != "" {
+				values.Set("reason", strings.TrimSpace(gatewayPolicyIncidentsReason))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentsAudit) != "" {
+				values.Set("audit", strings.TrimSpace(gatewayPolicyIncidentsAudit))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentsAssignedTo) != "" {
+				values.Set("assigned_to", strings.TrimSpace(gatewayPolicyIncidentsAssignedTo))
+			}
+			if gatewayPolicyIncidentsUnassigned {
+				values.Set("unassigned", "true")
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentsAttentionAfter) != "" {
+				values.Set("attention_after", strings.TrimSpace(gatewayPolicyIncidentsAttentionAfter))
+			}
+			if gatewayPolicyIncidentsOnlyOnChange {
+				values.Set("only_on_change", "true")
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentsMinInterval) != "" {
+				values.Set("min_interval", strings.TrimSpace(gatewayPolicyIncidentsMinInterval))
+			}
+			if gatewayPolicyIncidentsMaxIncidents > 0 {
+				values.Set("max_incidents", fmt.Sprintf("%d", gatewayPolicyIncidentsMaxIncidents))
+			}
+			if gatewayPolicyIncidentsForce {
+				values.Set("force", "true")
+			}
+			if dryRun {
+				values.Set("dry_run", "true")
+			}
+			if gatewayPolicyIncidentsRefresh {
+				values.Set("refresh", "true")
+				if strings.TrimSpace(gatewayPolicyIncidentsWindow) != "" {
+					values.Set("window", strings.TrimSpace(gatewayPolicyIncidentsWindow))
+				}
+				if gatewayPolicyIncidentsMinCount > 0 {
+					values.Set("min_count", fmt.Sprintf("%d", gatewayPolicyIncidentsMinCount))
+				}
+				if gatewayPolicyIncidentsIncludeAudit {
+					values.Set("include_audit", "true")
+				}
+				if strings.TrimSpace(gatewayPolicyIncidentsMinSeverity) != "" {
+					values.Set("min_severity", strings.TrimSpace(gatewayPolicyIncidentsMinSeverity))
+				}
+				if gatewayPolicyIncidentsEmitEvents {
+					values.Set("emit_events", "true")
+				}
+			}
+			path := "/api/v1/gateway/policy-incidents/attention/notify"
+			if encoded := values.Encode(); encoded != "" {
+				path += "?" + encoded
+			}
+			resp, err := apiClient.Do("POST", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	})
+	adminSubcommand(gatewayCmd, "notify-policy-incident-attention").Flags().StringVar(&gatewayPolicyIncidentsSeverity, "severity", "", "Only notify incidents at the exact severity: warning, elevated, or critical")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-attention").Flags().StringVar(&gatewayPolicyIncidentsServiceName, "service", "", "Only notify incidents for the service name")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-attention").Flags().StringVar(&gatewayPolicyIncidentsRoutePath, "route", "", "Only notify incidents for the matched route path")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-attention").Flags().StringVar(&gatewayPolicyIncidentsReason, "reason", "", "Only notify incidents for the policy reason")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-attention").Flags().StringVar(&gatewayPolicyIncidentsAudit, "audit", "", "Filter audit-mode incidents with true or false")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-attention").Flags().StringVar(&gatewayPolicyIncidentsAssignedTo, "assigned-to", "", "Only notify incidents assigned to this owner or team")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-attention").Flags().BoolVar(&gatewayPolicyIncidentsUnassigned, "unassigned", false, "Only notify unassigned incidents")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-attention").Flags().StringVar(&gatewayPolicyIncidentsAttentionAfter, "attention-after", "15m", "Age threshold for stale unassigned or unacknowledged incidents")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-attention").Flags().BoolVar(&gatewayPolicyIncidentsOnlyOnChange, "only-on-change", false, "Suppress attention notifications when the attention set has not changed")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-attention").Flags().StringVar(&gatewayPolicyIncidentsMinInterval, "min-interval", "", "Minimum interval between attention notification sends for the same filtered queue")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-attention").Flags().IntVar(&gatewayPolicyIncidentsMaxIncidents, "max-incidents", 0, "Maximum detailed incident events to emit; zero means no cap")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-attention").Flags().BoolVar(&gatewayPolicyIncidentsForce, "force", false, "Bypass only-on-change and min-interval suppression for this send")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-attention").Flags().BoolVar(&gatewayPolicyIncidentsRefresh, "refresh", false, "Refresh incident state from current policy alerts before notifying")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-attention").Flags().StringVar(&gatewayPolicyIncidentsWindow, "window", "5m", "Refresh window to evaluate when --refresh is set")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-attention").Flags().IntVar(&gatewayPolicyIncidentsMinCount, "min-count", 3, "Minimum hits before refresh opens or keeps a policy incident")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-attention").Flags().BoolVar(&gatewayPolicyIncidentsIncludeAudit, "include-audit", false, "Include audit-mode policy hits during refresh evaluation")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-attention").Flags().StringVar(&gatewayPolicyIncidentsMinSeverity, "min-severity", "", "Minimum severity to refresh into incidents: warning, elevated, or critical")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-attention").Flags().BoolVar(&gatewayPolicyIncidentsEmitEvents, "emit-events", false, "Emit lifecycle events for opened, changed, or resolved incidents during refresh")
+
+	gatewayCmd.AddCommand(&cobra.Command{
+		Use:   "policy-incident-history",
+		Short: "Show durable history for policy-hit incidents",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			values := gatewayPolicyIncidentHistoryQueryValues(false)
+			path := "/api/v1/gateway/policy-incidents/history"
+			if strings.TrimSpace(gatewayPolicyIncidentID) != "" {
+				path = "/api/v1/gateway/policy-incidents/" + url.PathEscape(strings.TrimSpace(gatewayPolicyIncidentID)) + "/history"
+			}
+			if encoded := values.Encode(); encoded != "" {
+				path += "?" + encoded
+			}
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	})
+	addGatewayPolicyIncidentHistoryQueryFlags(adminSubcommand(gatewayCmd, "policy-incident-history"), "Maximum number of most recent history events to return")
+
+	gatewayCmd.AddCommand(&cobra.Command{
+		Use:   "policy-incident-history-summary",
+		Short: "Summarize durable history for policy-hit incidents",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			values := gatewayPolicyIncidentHistoryQueryValues(true)
+			path := "/api/v1/gateway/policy-incidents/history/summary"
+			if encoded := values.Encode(); encoded != "" {
+				path += "?" + encoded
+			}
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	})
+	addGatewayPolicyIncidentHistoryQueryFlags(adminSubcommand(gatewayCmd, "policy-incident-history-summary"), "Maximum number of recent incident summaries to return")
+
+	gatewayCmd.AddCommand(&cobra.Command{
+		Use:   "policy-incident-history-checkpoint-alert-policies",
+		Short: "List configured checkpoint alert policies for policy incident history consumers",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			path := "/api/v1/gateway/policy-incidents/history/checkpoints/alert-policies"
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointOwner) != "" {
+				path = appendQueryParam(path, "owner", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointOwner))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointPurpose) != "" {
+				path = appendQueryParam(path, "purpose", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointPurpose))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointEscalationTeam) != "" {
+				path = appendQueryParam(path, "escalation_team", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointEscalationTeam))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointServiceTier) != "" {
+				path = appendQueryParam(path, "service_tier", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointServiceTier))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointAlertPolicy) != "" {
+				path = appendQueryParam(path, "alert_policy", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointAlertPolicy))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointMinAlertSeverity) != "" {
+				path = appendQueryParam(path, "min_alert_severity", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointMinAlertSeverity))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointAlertPolicyReason) != "" {
+				path = appendQueryParam(path, "alert_policy_reason", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointAlertPolicyReason))
+			}
+			if gatewayPolicyIncidentHistoryCheckpointActionableOnly {
+				path = appendQueryParam(path, "actionable_only", "true")
+			}
+			if gatewayPolicyIncidentHistoryCheckpointMissingActionabilityOnly {
+				path = appendQueryParam(path, "missing_actionability_only", "true")
+			}
+			if gatewayPolicyIncidentHistoryCheckpointMissingRunbookOnly {
+				path = appendQueryParam(path, "missing_runbook_only", "true")
+			}
+			if gatewayPolicyIncidentHistoryCheckpointMissingBusinessImpactOnly {
+				path = appendQueryParam(path, "missing_business_impact_only", "true")
+			}
+			if gatewayPolicyIncidentHistoryCheckpointMissingRemediationHintOnly {
+				path = appendQueryParam(path, "missing_remediation_hint_only", "true")
+			}
+			if gatewayPolicyIncidentHistoryCheckpointAlertPolicyLint {
+				path = appendQueryParam(path, "lint", "true")
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointAlertPolicyLintProfile) != "" {
+				path = appendQueryParam(path, "lint_profile", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointAlertPolicyLintProfile))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointAlertPolicyLintMinSeverity) != "" {
+				path = appendQueryParam(path, "lint_min_severity", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointAlertPolicyLintMinSeverity))
+			}
+			if gatewayPolicyIncidentHistoryCheckpointAlertPolicyLintLimit > 0 {
+				path = appendQueryParam(path, "lint_limit", fmt.Sprintf("%d", gatewayPolicyIncidentHistoryCheckpointAlertPolicyLintLimit))
+			}
+			for _, field := range gatewayPolicyIncidentHistoryCheckpointAlertPolicyLintFields {
+				if strings.TrimSpace(field) != "" {
+					path = appendQueryParam(path, "lint_field", strings.TrimSpace(field))
+				}
+			}
+			for _, reason := range gatewayPolicyIncidentHistoryCheckpointAlertPolicyLintReasons {
+				if strings.TrimSpace(reason) != "" {
+					path = appendQueryParam(path, "lint_reason", strings.TrimSpace(reason))
+				}
+			}
+			if gatewayPolicyIncidentHistoryCheckpointAlertPolicyFailOnLint {
+				path = appendQueryParam(path, "fail_on_lint", "true")
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointAlertPolicyFailOnLintMinSeverity) != "" {
+				path = appendQueryParam(path, "fail_on_lint_min_severity", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointAlertPolicyFailOnLintMinSeverity))
+			}
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	})
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoint-alert-policies").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointOwner, "owner", "", "Only show checkpoint alert policies scoped to this owner")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoint-alert-policies").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointPurpose, "purpose", "", "Only show checkpoint alert policies scoped to this purpose")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoint-alert-policies").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointEscalationTeam, "escalation-team", "", "Only show checkpoint alert policies for this escalation team")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoint-alert-policies").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointServiceTier, "service-tier", "", "Only show checkpoint alert policies for this service tier")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoint-alert-policies").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointAlertPolicy, "alert-policy", "", "Only show this configured checkpoint alert policy name")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoint-alert-policies").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointMinAlertSeverity, "min-alert-severity", "", "Only show checkpoint alert policies at or above info, warning, elevated, or critical")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoint-alert-policies").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointAlertPolicyReason, "alert-policy-reason", "", "Only show checkpoint alert policies with this configured match reason, such as min_pending or heartbeat_after")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoint-alert-policies").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointActionableOnly, "actionable-only", false, "Only show checkpoint alert policies with runbook, business impact, and remediation hint metadata")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoint-alert-policies").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointMissingActionabilityOnly, "missing-actionability-only", false, "Only show checkpoint alert policies missing runbook, business impact, or remediation hint metadata")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoint-alert-policies").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointMissingRunbookOnly, "missing-runbook-only", false, "Only show checkpoint alert policies missing runbook metadata")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoint-alert-policies").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointMissingBusinessImpactOnly, "missing-business-impact-only", false, "Only show checkpoint alert policies missing business impact metadata")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoint-alert-policies").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointMissingRemediationHintOnly, "missing-remediation-hint-only", false, "Only show checkpoint alert policies missing remediation hint metadata")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoint-alert-policies").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointAlertPolicyLint, "lint", false, "Include checkpoint alert policy catalog lint findings")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoint-alert-policies").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointAlertPolicyLintProfile, "lint-profile", "", "Checkpoint alert policy lint profile: all, ownership, routing, actionability, or trigger")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoint-alert-policies").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointAlertPolicyLintMinSeverity, "lint-min-severity", "", "Only include checkpoint alert policy lint findings at or above warning or error")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoint-alert-policies").Flags().IntVar(&gatewayPolicyIncidentHistoryCheckpointAlertPolicyLintLimit, "lint-limit", 0, "Maximum checkpoint alert policy lint findings to return; zero returns all findings")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoint-alert-policies").Flags().StringSliceVar(&gatewayPolicyIncidentHistoryCheckpointAlertPolicyLintFields, "lint-field", nil, "Only include checkpoint alert policy lint findings for this field; repeat or comma-separate values")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoint-alert-policies").Flags().StringSliceVar(&gatewayPolicyIncidentHistoryCheckpointAlertPolicyLintReasons, "lint-reason", nil, "Only include checkpoint alert policy lint findings for this reason; repeat or comma-separate values")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoint-alert-policies").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointAlertPolicyFailOnLint, "fail-on-lint", false, "Return a failed response when checkpoint alert policy catalog lint findings exist")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoint-alert-policies").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointAlertPolicyFailOnLintMinSeverity, "fail-on-lint-min-severity", "", "Only fail checkpoint alert policy lint at or above warning or error")
+
+	gatewayCmd.AddCommand(&cobra.Command{
+		Use:   "notify-policy-incident-history-checkpoints",
+		Short: "Emit attention notifications for lagging policy incident history checkpoints",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			path := "/api/v1/gateway/policy-incidents/history/checkpoints/notify"
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpoint) != "" {
+				path = appendQueryParam(path, "checkpoint", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpoint))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointOwner) != "" {
+				path = appendQueryParam(path, "owner", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointOwner))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointPurpose) != "" {
+				path = appendQueryParam(path, "purpose", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointPurpose))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointEscalationTeam) != "" {
+				path = appendQueryParam(path, "escalation_team", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointEscalationTeam))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointServiceTier) != "" {
+				path = appendQueryParam(path, "service_tier", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointServiceTier))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseOwner) != "" {
+				path = appendQueryParam(path, "lease_owner", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseOwner))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointStatus) != "" {
+				path = appendQueryParam(path, "status", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointStatus))
+			}
+			if gatewayPolicyIncidentHistoryCheckpointPendingOnly {
+				path = appendQueryParam(path, "pending_only", "true")
+			}
+			if gatewayPolicyIncidentHistoryCheckpointLeasedOnly {
+				path = appendQueryParam(path, "leased_only", "true")
+			}
+			if gatewayPolicyIncidentHistoryCheckpointActiveLeaseOnly {
+				path = appendQueryParam(path, "active_lease_only", "true")
+			}
+			if gatewayPolicyIncidentHistoryCheckpointMissingLeaseOnly {
+				path = appendQueryParam(path, "missing_lease_only", "true")
+			}
+			if gatewayPolicyIncidentHistoryCheckpointExpiredLeaseOnly {
+				path = appendQueryParam(path, "expired_lease_only", "true")
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseRenewWithin) != "" {
+				path = appendQueryParam(path, "lease_renew_within", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseRenewWithin))
+			}
+			if gatewayPolicyIncidentHistoryCheckpointLeaseRenewalRecommendedOnly {
+				path = appendQueryParam(path, "lease_renewal_recommended_only", "true")
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointMinAlertSeverity) != "" {
+				path = appendQueryParam(path, "min_alert_severity", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointMinAlertSeverity))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointAlertPolicy) != "" {
+				path = appendQueryParam(path, "alert_policy", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointAlertPolicy))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointAlertPolicyReason) != "" {
+				path = appendQueryParam(path, "alert_policy_reason", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointAlertPolicyReason))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointAttentionReason) != "" {
+				path = appendQueryParam(path, "attention_reason", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointAttentionReason))
+			}
+			if gatewayPolicyIncidentHistoryCheckpointMinPending > 0 {
+				path = appendQueryParam(path, "min_pending", fmt.Sprintf("%d", gatewayPolicyIncidentHistoryCheckpointMinPending))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLagAfter) != "" {
+				path = appendQueryParam(path, "lag_after", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLagAfter))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointHeartbeatAfter) != "" {
+				path = appendQueryParam(path, "heartbeat_after", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointHeartbeatAfter))
+			}
+			if gatewayPolicyIncidentHistoryCheckpointTop > 0 {
+				path = appendQueryParam(path, "top", fmt.Sprintf("%d", gatewayPolicyIncidentHistoryCheckpointTop))
+			}
+			if gatewayPolicyIncidentHistoryCheckpointOnlyOnChange {
+				path = appendQueryParam(path, "only_on_change", "true")
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointMinInterval) != "" {
+				path = appendQueryParam(path, "min_interval", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointMinInterval))
+			}
+			if gatewayPolicyIncidentHistoryCheckpointMaxCheckpoints > 0 {
+				path = appendQueryParam(path, "max_checkpoints", fmt.Sprintf("%d", gatewayPolicyIncidentHistoryCheckpointMaxCheckpoints))
+			}
+			if gatewayPolicyIncidentHistoryCheckpointForce {
+				path = appendQueryParam(path, "force", "true")
+			}
+			if dryRun {
+				path = appendQueryParam(path, "dry_run", "true")
+			}
+			resp, err := apiClient.Do("POST", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	})
+	adminSubcommand(gatewayCmd, "notify-policy-incident-history-checkpoints").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpoint, "checkpoint", "", "Optional checkpoint consumer to notify")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-history-checkpoints").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointOwner, "owner", "", "Only notify checkpoints owned by this team or owner")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-history-checkpoints").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointPurpose, "purpose", "", "Only notify checkpoints for this purpose or workload")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-history-checkpoints").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointEscalationTeam, "escalation-team", "", "Only notify checkpoints whose configured alert policy targets this escalation team")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-history-checkpoints").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointServiceTier, "service-tier", "", "Only notify checkpoints whose configured alert policy targets this service tier")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-history-checkpoints").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointLeaseOwner, "lease-owner", "", "Only notify checkpoints leased by this worker or lease owner")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-history-checkpoints").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointStatus, "status", "", "Only notify checkpoints with status: caught_up, pending, stale, or cursor_missing")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-history-checkpoints").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointPendingOnly, "pending-only", false, "Only notify checkpoints with pending history events")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-history-checkpoints").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointLeasedOnly, "leased-only", false, "Only notify checkpoints that currently have lease metadata")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-history-checkpoints").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointActiveLeaseOnly, "active-lease-only", false, "Only notify checkpoints with an active lease")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-history-checkpoints").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointMissingLeaseOnly, "missing-lease-only", false, "Only notify checkpoints without active or expired lease metadata")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-history-checkpoints").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointExpiredLeaseOnly, "expired-lease-only", false, "Only notify checkpoints with an expired lease")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-history-checkpoints").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointLeaseRenewWithin, "lease-renew-within", "", "Mark active checkpoint leases expiring within this duration as needing renewal, such as 2m")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-history-checkpoints").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointLeaseRenewalRecommendedOnly, "lease-renewal-recommended-only", false, "Only notify checkpoints whose active lease should be renewed within --lease-renew-within")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-history-checkpoints").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointMinAlertSeverity, "min-alert-severity", "", "Only notify checkpoints with configured alert severity at or above info, warning, elevated, or critical")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-history-checkpoints").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointAlertPolicy, "alert-policy", "", "Only notify checkpoints matching this configured checkpoint alert policy name")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-history-checkpoints").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointAlertPolicyReason, "alert-policy-reason", "", "Only notify checkpoints whose configured alert policy matched for this reason, such as min_pending or heartbeat_after")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-history-checkpoints").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointAttentionReason, "attention-reason", "", "Only notify checkpoints with this attention reason, such as heartbeat_stale or lease_expired")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-history-checkpoints").Flags().IntVar(&gatewayPolicyIncidentHistoryCheckpointMinPending, "min-pending", 0, "Only notify checkpoints with at least this many pending events")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-history-checkpoints").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointLagAfter, "lag-after", "", "Classify pending checkpoints older than this duration as stale, such as 15m")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-history-checkpoints").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointHeartbeatAfter, "heartbeat-after", "", "Notify checkpoints whose last heartbeat is older than this duration, such as 15m")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-history-checkpoints").Flags().IntVar(&gatewayPolicyIncidentHistoryCheckpointTop, "top", 5, "Maximum top offender rows per digest section")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-history-checkpoints").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointOnlyOnChange, "only-on-change", false, "Suppress notifications when the checkpoint attention set has not changed")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-history-checkpoints").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointMinInterval, "min-interval", "", "Minimum interval between checkpoint attention notification sends for the same filtered queue")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-history-checkpoints").Flags().IntVar(&gatewayPolicyIncidentHistoryCheckpointMaxCheckpoints, "max-checkpoints", 0, "Maximum detailed checkpoint events to emit; zero means no cap")
+	adminSubcommand(gatewayCmd, "notify-policy-incident-history-checkpoints").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointForce, "force", false, "Bypass only-on-change and min-interval suppression for this send")
+
+	gatewayCmd.AddCommand(&cobra.Command{
+		Use:   "heartbeat-policy-incident-history-checkpoint",
+		Short: "Refresh ownership metadata for a durable policy incident history checkpoint",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpoint) == "" {
+				return fmt.Errorf("--checkpoint is required")
+			}
+			path := "/api/v1/gateway/policy-incidents/history/checkpoints/heartbeat"
+			path = appendQueryParam(path, "checkpoint", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpoint))
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointOwner) != "" {
+				path = appendQueryParam(path, "owner", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointOwner))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointPurpose) != "" {
+				path = appendQueryParam(path, "purpose", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointPurpose))
+			}
+			if gatewayPolicyIncidentHistoryRequireCheckpointLease {
+				path = appendQueryParam(path, "require_checkpoint_lease", "true")
+			}
+			if gatewayPolicyIncidentHistoryRenewCheckpointLease {
+				path = appendQueryParam(path, "renew_checkpoint_lease", "true")
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseToken) != "" {
+				path = appendQueryParam(path, "lease_token", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseToken))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseRenewTTL) != "" {
+				path = appendQueryParam(path, "renew_lease_ttl", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseRenewTTL))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseRenewWithin) != "" {
+				path = appendQueryParam(path, "renew_within", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseRenewWithin))
+			}
+			resp, err := apiClient.Do("POST", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	})
+	adminSubcommand(gatewayCmd, "heartbeat-policy-incident-history-checkpoint").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpoint, "checkpoint", "", "Checkpoint consumer to mark alive")
+	adminSubcommand(gatewayCmd, "heartbeat-policy-incident-history-checkpoint").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointOwner, "owner", "", "Optional checkpoint owner or team")
+	adminSubcommand(gatewayCmd, "heartbeat-policy-incident-history-checkpoint").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointPurpose, "purpose", "", "Optional checkpoint purpose or workload")
+	adminSubcommand(gatewayCmd, "heartbeat-policy-incident-history-checkpoint").Flags().BoolVar(&gatewayPolicyIncidentHistoryRequireCheckpointLease, "require-checkpoint-lease", false, "Require an active matching checkpoint lease before heartbeating")
+	adminSubcommand(gatewayCmd, "heartbeat-policy-incident-history-checkpoint").Flags().BoolVar(&gatewayPolicyIncidentHistoryRenewCheckpointLease, "renew-checkpoint-lease", false, "Renew the matching active checkpoint lease while heartbeating")
+	adminSubcommand(gatewayCmd, "heartbeat-policy-incident-history-checkpoint").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointLeaseToken, "lease-token", "", "Lease token required to renew a checkpoint lease while heartbeating")
+	adminSubcommand(gatewayCmd, "heartbeat-policy-incident-history-checkpoint").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointLeaseRenewTTL, "renew-lease-ttl", "", "Lease duration to apply when --renew-checkpoint-lease is set, such as 10m")
+	adminSubcommand(gatewayCmd, "heartbeat-policy-incident-history-checkpoint").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointLeaseRenewWithin, "renew-within", "", "Recommend checkpoint lease renewal when the active matching lease expires within this duration, such as 1m")
+
+	gatewayCmd.AddCommand(&cobra.Command{
+		Use:   "policy-incident-history-checkpoint-lease",
+		Short: "Check a durable policy incident history checkpoint lease",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpoint) == "" {
+				return fmt.Errorf("--checkpoint is required")
+			}
+			path := "/api/v1/gateway/policy-incidents/history/checkpoints/lease"
+			path = appendQueryParam(path, "checkpoint", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpoint))
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseToken) != "" {
+				path = appendQueryParam(path, "lease_token", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseToken))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseRenewWithin) != "" {
+				path = appendQueryParam(path, "renew_within", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseRenewWithin))
+			}
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	})
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoint-lease").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpoint, "checkpoint", "", "Checkpoint consumer whose lease should be checked")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoint-lease").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointLeaseToken, "lease-token", "", "Lease token to validate before advancing the checkpoint")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoint-lease").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointLeaseRenewWithin, "renew-within", "", "Recommend renewal when the active matching lease expires within this duration, such as 1m")
+
+	gatewayCmd.AddCommand(&cobra.Command{
+		Use:   "lease-policy-incident-history-checkpoint",
+		Short: "Claim or renew a durable policy incident history checkpoint lease",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpoint) == "" {
+				return fmt.Errorf("--checkpoint is required")
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseOwner) == "" {
+				return fmt.Errorf("--lease-owner is required")
+			}
+			path := "/api/v1/gateway/policy-incidents/history/checkpoints/lease"
+			path = appendQueryParam(path, "checkpoint", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpoint))
+			path = appendQueryParam(path, "lease_owner", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseOwner))
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseToken) != "" {
+				path = appendQueryParam(path, "lease_token", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseToken))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseTTL) != "" {
+				path = appendQueryParam(path, "lease_ttl", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseTTL))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointOwner) != "" {
+				path = appendQueryParam(path, "owner", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointOwner))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointPurpose) != "" {
+				path = appendQueryParam(path, "purpose", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointPurpose))
+			}
+			if gatewayPolicyIncidentHistoryCheckpointForce {
+				path = appendQueryParam(path, "force", "true")
+			}
+			resp, err := apiClient.Do("POST", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	})
+	adminSubcommand(gatewayCmd, "lease-policy-incident-history-checkpoint").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpoint, "checkpoint", "", "Checkpoint consumer to lease")
+	adminSubcommand(gatewayCmd, "lease-policy-incident-history-checkpoint").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointLeaseOwner, "lease-owner", "", "Worker, replica, or agent claiming the checkpoint lease")
+	adminSubcommand(gatewayCmd, "lease-policy-incident-history-checkpoint").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointLeaseToken, "lease-token", "", "Existing lease token for renewal; omitted to generate a new token")
+	adminSubcommand(gatewayCmd, "lease-policy-incident-history-checkpoint").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointLeaseTTL, "lease-ttl", "", "Lease duration, such as 5m; defaults to 5m and cannot exceed 24h")
+	adminSubcommand(gatewayCmd, "lease-policy-incident-history-checkpoint").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointOwner, "owner", "", "Optional checkpoint owner or team metadata")
+	adminSubcommand(gatewayCmd, "lease-policy-incident-history-checkpoint").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointPurpose, "purpose", "", "Optional checkpoint purpose or workload metadata")
+	adminSubcommand(gatewayCmd, "lease-policy-incident-history-checkpoint").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointForce, "force", false, "Steal an active checkpoint lease from another worker")
+
+	gatewayCmd.AddCommand(&cobra.Command{
+		Use:   "release-policy-incident-history-checkpoint-lease",
+		Short: "Release a durable policy incident history checkpoint lease",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpoint) == "" {
+				return fmt.Errorf("--checkpoint is required")
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseToken) == "" && !gatewayPolicyIncidentHistoryCheckpointForce {
+				return fmt.Errorf("--lease-token is required unless --force is set")
+			}
+			path := "/api/v1/gateway/policy-incidents/history/checkpoints/lease"
+			path = appendQueryParam(path, "checkpoint", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpoint))
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseToken) != "" {
+				path = appendQueryParam(path, "lease_token", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseToken))
+			}
+			if gatewayPolicyIncidentHistoryCheckpointForce {
+				path = appendQueryParam(path, "force", "true")
+			}
+			resp, err := apiClient.Do("DELETE", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	})
+	adminSubcommand(gatewayCmd, "release-policy-incident-history-checkpoint-lease").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpoint, "checkpoint", "", "Checkpoint consumer whose lease should be released")
+	adminSubcommand(gatewayCmd, "release-policy-incident-history-checkpoint-lease").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointLeaseToken, "lease-token", "", "Lease token returned by the claim command")
+	adminSubcommand(gatewayCmd, "release-policy-incident-history-checkpoint-lease").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointForce, "force", false, "Release the lease without a matching token")
+
+	gatewayCmd.AddCommand(&cobra.Command{
+		Use:   "policy-incident-history-checkpoints-summary",
+		Short: "Summarize durable policy incident history checkpoint fleet health",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			path := "/api/v1/gateway/policy-incidents/history/checkpoints/summary"
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpoint) != "" {
+				path = appendQueryParam(path, "checkpoint", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpoint))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointOwner) != "" {
+				path = appendQueryParam(path, "owner", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointOwner))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointPurpose) != "" {
+				path = appendQueryParam(path, "purpose", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointPurpose))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointEscalationTeam) != "" {
+				path = appendQueryParam(path, "escalation_team", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointEscalationTeam))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointServiceTier) != "" {
+				path = appendQueryParam(path, "service_tier", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointServiceTier))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseOwner) != "" {
+				path = appendQueryParam(path, "lease_owner", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseOwner))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointStatus) != "" {
+				path = appendQueryParam(path, "status", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointStatus))
+			}
+			if gatewayPolicyIncidentHistoryCheckpointPendingOnly {
+				path = appendQueryParam(path, "pending_only", "true")
+			}
+			if gatewayPolicyIncidentHistoryCheckpointAttentionOnly {
+				path = appendQueryParam(path, "attention_only", "true")
+			}
+			if gatewayPolicyIncidentHistoryCheckpointLeasedOnly {
+				path = appendQueryParam(path, "leased_only", "true")
+			}
+			if gatewayPolicyIncidentHistoryCheckpointActiveLeaseOnly {
+				path = appendQueryParam(path, "active_lease_only", "true")
+			}
+			if gatewayPolicyIncidentHistoryCheckpointMissingLeaseOnly {
+				path = appendQueryParam(path, "missing_lease_only", "true")
+			}
+			if gatewayPolicyIncidentHistoryCheckpointExpiredLeaseOnly {
+				path = appendQueryParam(path, "expired_lease_only", "true")
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseRenewWithin) != "" {
+				path = appendQueryParam(path, "lease_renew_within", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseRenewWithin))
+			}
+			if gatewayPolicyIncidentHistoryCheckpointLeaseRenewalRecommendedOnly {
+				path = appendQueryParam(path, "lease_renewal_recommended_only", "true")
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointMinAlertSeverity) != "" {
+				path = appendQueryParam(path, "min_alert_severity", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointMinAlertSeverity))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointAlertPolicy) != "" {
+				path = appendQueryParam(path, "alert_policy", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointAlertPolicy))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointAlertPolicyReason) != "" {
+				path = appendQueryParam(path, "alert_policy_reason", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointAlertPolicyReason))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointAttentionReason) != "" {
+				path = appendQueryParam(path, "attention_reason", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointAttentionReason))
+			}
+			if gatewayPolicyIncidentHistoryCheckpointMinPending > 0 {
+				path = appendQueryParam(path, "min_pending", fmt.Sprintf("%d", gatewayPolicyIncidentHistoryCheckpointMinPending))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLagAfter) != "" {
+				path = appendQueryParam(path, "lag_after", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLagAfter))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointHeartbeatAfter) != "" {
+				path = appendQueryParam(path, "heartbeat_after", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointHeartbeatAfter))
+			}
+			if gatewayPolicyIncidentHistoryCheckpointTop > 0 {
+				path = appendQueryParam(path, "top", fmt.Sprintf("%d", gatewayPolicyIncidentHistoryCheckpointTop))
+			}
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	})
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints-summary").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpoint, "checkpoint", "", "Optional checkpoint consumer to inspect")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints-summary").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointOwner, "owner", "", "Only summarize checkpoints owned by this team or owner")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints-summary").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointPurpose, "purpose", "", "Only summarize checkpoints for this purpose or workload")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints-summary").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointEscalationTeam, "escalation-team", "", "Only summarize checkpoints whose configured alert policy targets this escalation team")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints-summary").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointServiceTier, "service-tier", "", "Only summarize checkpoints whose configured alert policy targets this service tier")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints-summary").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointLeaseOwner, "lease-owner", "", "Only summarize checkpoints leased by this worker or lease owner")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints-summary").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointStatus, "status", "", "Only summarize checkpoints with status: caught_up, pending, stale, or cursor_missing")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints-summary").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointPendingOnly, "pending-only", false, "Only summarize checkpoints with pending history events")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints-summary").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointAttentionOnly, "attention-only", false, "Only summarize checkpoints that need attention")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints-summary").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointLeasedOnly, "leased-only", false, "Only summarize checkpoints that currently have lease metadata")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints-summary").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointActiveLeaseOnly, "active-lease-only", false, "Only summarize checkpoints with an active lease")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints-summary").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointMissingLeaseOnly, "missing-lease-only", false, "Only summarize checkpoints without active or expired lease metadata")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints-summary").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointExpiredLeaseOnly, "expired-lease-only", false, "Only summarize checkpoints with an expired lease")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints-summary").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointLeaseRenewWithin, "lease-renew-within", "", "Mark active checkpoint leases expiring within this duration as needing renewal, such as 2m")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints-summary").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointLeaseRenewalRecommendedOnly, "lease-renewal-recommended-only", false, "Only summarize checkpoints whose active lease should be renewed within --lease-renew-within")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints-summary").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointMinAlertSeverity, "min-alert-severity", "", "Only summarize checkpoints with configured alert severity at or above info, warning, elevated, or critical")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints-summary").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointAlertPolicy, "alert-policy", "", "Only summarize checkpoints matching this configured checkpoint alert policy name")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints-summary").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointAlertPolicyReason, "alert-policy-reason", "", "Only summarize checkpoints whose configured alert policy matched for this reason, such as min_pending or heartbeat_after")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints-summary").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointAttentionReason, "attention-reason", "", "Only summarize checkpoints with this attention reason, such as heartbeat_stale or lease_expired")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints-summary").Flags().IntVar(&gatewayPolicyIncidentHistoryCheckpointMinPending, "min-pending", 0, "Only summarize checkpoints with at least this many pending events")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints-summary").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointLagAfter, "lag-after", "", "Classify pending checkpoints older than this duration as stale, such as 15m")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints-summary").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointHeartbeatAfter, "heartbeat-after", "", "Summarize checkpoints whose last heartbeat is older than this duration as needing attention")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints-summary").Flags().IntVar(&gatewayPolicyIncidentHistoryCheckpointTop, "top", 5, "Maximum top offender rows per summary section")
+
+	gatewayCmd.AddCommand(&cobra.Command{
+		Use:   "policy-incident-history-checkpoints",
+		Short: "List durable policy incident history checkpoints",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			path := "/api/v1/gateway/policy-incidents/history/checkpoints"
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpoint) != "" {
+				path = appendQueryParam(path, "checkpoint", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpoint))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointOwner) != "" {
+				path = appendQueryParam(path, "owner", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointOwner))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointPurpose) != "" {
+				path = appendQueryParam(path, "purpose", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointPurpose))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointEscalationTeam) != "" {
+				path = appendQueryParam(path, "escalation_team", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointEscalationTeam))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointServiceTier) != "" {
+				path = appendQueryParam(path, "service_tier", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointServiceTier))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseOwner) != "" {
+				path = appendQueryParam(path, "lease_owner", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseOwner))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointStatus) != "" {
+				path = appendQueryParam(path, "status", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointStatus))
+			}
+			if gatewayPolicyIncidentHistoryCheckpointPendingOnly {
+				path = appendQueryParam(path, "pending_only", "true")
+			}
+			if gatewayPolicyIncidentHistoryCheckpointAttentionOnly {
+				path = appendQueryParam(path, "attention_only", "true")
+			}
+			if gatewayPolicyIncidentHistoryCheckpointLeasedOnly {
+				path = appendQueryParam(path, "leased_only", "true")
+			}
+			if gatewayPolicyIncidentHistoryCheckpointActiveLeaseOnly {
+				path = appendQueryParam(path, "active_lease_only", "true")
+			}
+			if gatewayPolicyIncidentHistoryCheckpointMissingLeaseOnly {
+				path = appendQueryParam(path, "missing_lease_only", "true")
+			}
+			if gatewayPolicyIncidentHistoryCheckpointExpiredLeaseOnly {
+				path = appendQueryParam(path, "expired_lease_only", "true")
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseRenewWithin) != "" {
+				path = appendQueryParam(path, "lease_renew_within", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseRenewWithin))
+			}
+			if gatewayPolicyIncidentHistoryCheckpointLeaseRenewalRecommendedOnly {
+				path = appendQueryParam(path, "lease_renewal_recommended_only", "true")
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointMinAlertSeverity) != "" {
+				path = appendQueryParam(path, "min_alert_severity", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointMinAlertSeverity))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointAlertPolicy) != "" {
+				path = appendQueryParam(path, "alert_policy", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointAlertPolicy))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointAlertPolicyReason) != "" {
+				path = appendQueryParam(path, "alert_policy_reason", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointAlertPolicyReason))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointAttentionReason) != "" {
+				path = appendQueryParam(path, "attention_reason", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointAttentionReason))
+			}
+			if gatewayPolicyIncidentHistoryCheckpointMinPending > 0 {
+				path = appendQueryParam(path, "min_pending", fmt.Sprintf("%d", gatewayPolicyIncidentHistoryCheckpointMinPending))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLagAfter) != "" {
+				path = appendQueryParam(path, "lag_after", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLagAfter))
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointHeartbeatAfter) != "" {
+				path = appendQueryParam(path, "heartbeat_after", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointHeartbeatAfter))
+			}
+			resp, err := apiClient.Do("GET", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	})
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpoint, "checkpoint", "", "Optional checkpoint consumer to inspect")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointOwner, "owner", "", "Only show checkpoints owned by this team or owner")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointPurpose, "purpose", "", "Only show checkpoints for this purpose or workload")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointEscalationTeam, "escalation-team", "", "Only show checkpoints whose configured alert policy targets this escalation team")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointServiceTier, "service-tier", "", "Only show checkpoints whose configured alert policy targets this service tier")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointLeaseOwner, "lease-owner", "", "Only show checkpoints leased by this worker or lease owner")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointStatus, "status", "", "Only show checkpoints with status: caught_up, pending, stale, or cursor_missing")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointPendingOnly, "pending-only", false, "Only show checkpoints with pending history events")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointAttentionOnly, "attention-only", false, "Only show checkpoints that need attention")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointLeasedOnly, "leased-only", false, "Only show checkpoints that currently have lease metadata")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointActiveLeaseOnly, "active-lease-only", false, "Only show checkpoints with an active lease")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointMissingLeaseOnly, "missing-lease-only", false, "Only show checkpoints without active or expired lease metadata")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointExpiredLeaseOnly, "expired-lease-only", false, "Only show checkpoints with an expired lease")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointLeaseRenewWithin, "lease-renew-within", "", "Mark active checkpoint leases expiring within this duration as needing renewal, such as 2m")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointLeaseRenewalRecommendedOnly, "lease-renewal-recommended-only", false, "Only show checkpoints whose active lease should be renewed within --lease-renew-within")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointMinAlertSeverity, "min-alert-severity", "", "Only show checkpoints with configured alert severity at or above info, warning, elevated, or critical")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointAlertPolicy, "alert-policy", "", "Only show checkpoints matching this configured checkpoint alert policy name")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointAlertPolicyReason, "alert-policy-reason", "", "Only show checkpoints whose configured alert policy matched for this reason, such as min_pending or heartbeat_after")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointAttentionReason, "attention-reason", "", "Only show checkpoints with this attention reason, such as heartbeat_stale or lease_expired")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints").Flags().IntVar(&gatewayPolicyIncidentHistoryCheckpointMinPending, "min-pending", 0, "Only show checkpoints with at least this many pending events")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointLagAfter, "lag-after", "", "Classify pending checkpoints older than this duration as stale, such as 15m")
+	adminSubcommand(gatewayCmd, "policy-incident-history-checkpoints").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointHeartbeatAfter, "heartbeat-after", "", "Show checkpoints whose last heartbeat is older than this duration as needing attention")
+
+	gatewayCmd.AddCommand(&cobra.Command{
+		Use:   "reset-policy-incident-history-checkpoint",
+		Short: "Reset a durable policy incident history checkpoint",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpoint) == "" {
+				return fmt.Errorf("--checkpoint is required")
+			}
+			path := "/api/v1/gateway/policy-incidents/history/checkpoints"
+			path = appendQueryParam(path, "checkpoint", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpoint))
+			if gatewayPolicyIncidentHistoryRequireCheckpointLease {
+				path = appendQueryParam(path, "require_checkpoint_lease", "true")
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseToken) != "" {
+				path = appendQueryParam(path, "lease_token", strings.TrimSpace(gatewayPolicyIncidentHistoryCheckpointLeaseToken))
+			}
+			if gatewayPolicyIncidentHistoryCheckpointForce {
+				path = appendQueryParam(path, "force", "true")
+			}
+			resp, err := apiClient.Do("DELETE", path, nil)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	})
+	adminSubcommand(gatewayCmd, "reset-policy-incident-history-checkpoint").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpoint, "checkpoint", "", "Checkpoint consumer to reset")
+	adminSubcommand(gatewayCmd, "reset-policy-incident-history-checkpoint").Flags().BoolVar(&gatewayPolicyIncidentHistoryRequireCheckpointLease, "require-checkpoint-lease", false, "Require an active matching checkpoint lease before reset")
+	adminSubcommand(gatewayCmd, "reset-policy-incident-history-checkpoint").Flags().StringVar(&gatewayPolicyIncidentHistoryCheckpointLeaseToken, "lease-token", "", "Lease token required when --require-checkpoint-lease is set")
+	adminSubcommand(gatewayCmd, "reset-policy-incident-history-checkpoint").Flags().BoolVar(&gatewayPolicyIncidentHistoryCheckpointForce, "force", false, "Bypass checkpoint lease ownership checks for operator cleanup")
+
+	gatewayCmd.AddCommand(&cobra.Command{
+		Use:   "acknowledge-policy-incident",
+		Short: "Acknowledge an open policy-hit incident",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(gatewayPolicyIncidentID) == "" {
+				return fmt.Errorf("--incident-id is required")
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentReviewer) == "" {
+				return fmt.Errorf("--reviewer is required")
+			}
+			payload := map[string]string{
+				"reviewer": strings.TrimSpace(gatewayPolicyIncidentReviewer),
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentNote) != "" {
+				payload["note"] = strings.TrimSpace(gatewayPolicyIncidentNote)
+			}
+			path := "/api/v1/gateway/policy-incidents/" + url.PathEscape(strings.TrimSpace(gatewayPolicyIncidentID)) + "/acknowledge"
+			resp, err := apiClient.Do("POST", path, payload)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	})
+	adminSubcommand(gatewayCmd, "acknowledge-policy-incident").Flags().StringVar(&gatewayPolicyIncidentID, "incident-id", "", "Policy incident ID to acknowledge")
+	adminSubcommand(gatewayCmd, "acknowledge-policy-incident").Flags().StringVar(&gatewayPolicyIncidentReviewer, "reviewer", "", "Reviewer acknowledging the incident")
+	adminSubcommand(gatewayCmd, "acknowledge-policy-incident").Flags().StringVar(&gatewayPolicyIncidentNote, "note", "", "Optional acknowledgement note")
+
+	gatewayCmd.AddCommand(&cobra.Command{
+		Use:   "assign-policy-incident",
+		Short: "Assign an open policy-hit incident to an owner",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(gatewayPolicyIncidentID) == "" {
+				return fmt.Errorf("--incident-id is required")
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentAssignee) == "" {
+				return fmt.Errorf("--assignee is required")
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentReviewer) == "" {
+				return fmt.Errorf("--reviewer is required")
+			}
+			payload := map[string]string{
+				"assignee": strings.TrimSpace(gatewayPolicyIncidentAssignee),
+				"reviewer": strings.TrimSpace(gatewayPolicyIncidentReviewer),
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentNote) != "" {
+				payload["note"] = strings.TrimSpace(gatewayPolicyIncidentNote)
+			}
+			path := "/api/v1/gateway/policy-incidents/" + url.PathEscape(strings.TrimSpace(gatewayPolicyIncidentID)) + "/assign"
+			resp, err := apiClient.Do("POST", path, payload)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	})
+	adminSubcommand(gatewayCmd, "assign-policy-incident").Flags().StringVar(&gatewayPolicyIncidentID, "incident-id", "", "Policy incident ID to assign")
+	adminSubcommand(gatewayCmd, "assign-policy-incident").Flags().StringVar(&gatewayPolicyIncidentAssignee, "assignee", "", "Owner or team assigned to the incident")
+	adminSubcommand(gatewayCmd, "assign-policy-incident").Flags().StringVar(&gatewayPolicyIncidentReviewer, "reviewer", "", "Reviewer assigning the incident")
+	adminSubcommand(gatewayCmd, "assign-policy-incident").Flags().StringVar(&gatewayPolicyIncidentNote, "note", "", "Optional assignment note")
+
+	gatewayCmd.AddCommand(&cobra.Command{
+		Use:   "snooze-policy-incident",
+		Short: "Snooze an open policy-hit incident for a bounded duration",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(gatewayPolicyIncidentID) == "" {
+				return fmt.Errorf("--incident-id is required")
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentReviewer) == "" {
+				return fmt.Errorf("--reviewer is required")
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentSnoozeDuration) == "" {
+				return fmt.Errorf("--duration is required")
+			}
+			payload := map[string]string{
+				"reviewer": strings.TrimSpace(gatewayPolicyIncidentReviewer),
+				"duration": strings.TrimSpace(gatewayPolicyIncidentSnoozeDuration),
+			}
+			if strings.TrimSpace(gatewayPolicyIncidentNote) != "" {
+				payload["note"] = strings.TrimSpace(gatewayPolicyIncidentNote)
+			}
+			path := "/api/v1/gateway/policy-incidents/" + url.PathEscape(strings.TrimSpace(gatewayPolicyIncidentID)) + "/snooze"
+			resp, err := apiClient.Do("POST", path, payload)
+			if err != nil {
+				return err
+			}
+			printResponse(resp)
+			return nil
+		},
+	})
+	adminSubcommand(gatewayCmd, "snooze-policy-incident").Flags().StringVar(&gatewayPolicyIncidentID, "incident-id", "", "Policy incident ID to snooze")
+	adminSubcommand(gatewayCmd, "snooze-policy-incident").Flags().StringVar(&gatewayPolicyIncidentReviewer, "reviewer", "", "Reviewer snoozing the incident")
+	adminSubcommand(gatewayCmd, "snooze-policy-incident").Flags().StringVar(&gatewayPolicyIncidentSnoozeDuration, "duration", "", "How long to snooze the incident, such as 15m or 1h")
+	adminSubcommand(gatewayCmd, "snooze-policy-incident").Flags().StringVar(&gatewayPolicyIncidentNote, "note", "", "Optional snooze note")
 
 	gatewayCmd.AddCommand(&cobra.Command{
 		Use:   "notify-policy-alerts",
@@ -1372,6 +3793,9 @@ func initGatewayAdminCmds(rootCmd *cobra.Command) {
 			}
 			if gatewayPolicyAlertsMinCount > 0 {
 				values.Set("min_count", fmt.Sprintf("%d", gatewayPolicyAlertsMinCount))
+			}
+			if gatewayPolicyAlertsIncludeAudit {
+				values.Set("include_audit", "true")
 			}
 			path := "/api/v1/gateway/policy-alerts/notify"
 			if encoded := values.Encode(); encoded != "" {
@@ -1387,6 +3811,7 @@ func initGatewayAdminCmds(rootCmd *cobra.Command) {
 	})
 	adminSubcommand(gatewayCmd, "notify-policy-alerts").Flags().StringVar(&gatewayPolicyAlertsWindow, "window", "5m", "Recent window to evaluate, such as 5m or 1h")
 	adminSubcommand(gatewayCmd, "notify-policy-alerts").Flags().IntVar(&gatewayPolicyAlertsMinCount, "min-count", 3, "Minimum hits in the window before a route/reason becomes an alert")
+	adminSubcommand(gatewayCmd, "notify-policy-alerts").Flags().BoolVar(&gatewayPolicyAlertsIncludeAudit, "include-audit", false, "Include audit-mode policy hits in alert notifications")
 
 	gatewayCmd.AddCommand(&cobra.Command{
 		Use:   "shadow-report",

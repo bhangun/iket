@@ -111,7 +111,7 @@ func initSetupCmd(rootCmd *cobra.Command) {
 			}
 
 			fmt.Printf("\nVerifying connection to %s...\n", serverURL)
-			if err := verifyCLIContext(ctx); err != nil {
+			if err := verifyCLIContextNamed(name, ctx); err != nil {
 				fmt.Printf("⚠️  Warning: Could not connect to gateway: %v\n", err)
 				fmt.Print("Save configuration anyway? (y/n) [y]: ")
 				save, _ := reader.ReadString('\n')
@@ -187,7 +187,7 @@ func initSetupCmd(rootCmd *cobra.Command) {
 			}
 
 			if !dockerNoVerify {
-				if err := verifyCLIContext(ctx); err != nil {
+				if err := verifyCLIContextNamed(dockerContextName, ctx); err != nil {
 					return fmt.Errorf("bootstrap material from %s prepared, but gateway verification failed: %w", sourceHint, err)
 				}
 			}

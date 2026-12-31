@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -17,31 +18,37 @@ import (
 )
 
 type runCommandOptions struct {
-	ConfigPath    string
-	ServicesPath  string
-	UseDatabase   bool
-	DatabaseUser  string
-	DatabasePass  string
-	DatabaseName  string
-	DatabaseHost  string
-	DatabasePort  string
-	ServerPort    int
-	PrintConfig   bool
-	ServerBinary  string
-	ResetDefaults bool
-	InitOnly      bool
-	Daemon        bool
-	LogFile       string
-	PIDFile       string
-	LogDir        string
-	PIDDir        string
-	TailLines     int
-	FollowLogs    bool
-	BackupPath    string
-	LatestBackup  bool
-	BackupKind    string
-	Preview       bool
-	RestoreAll    bool
+	ConfigPath      string
+	ServicesPath    string
+	StorageMode     string
+	SQLitePath      string
+	PostgresURL     string
+	UseDatabase     bool
+	DatabaseUser    string
+	DatabasePass    string
+	DatabaseName    string
+	DatabaseHost    string
+	DatabasePort    string
+	ServerPort      int
+	PrintConfig     bool
+	ServerBinary    string
+	ResetDefaults   bool
+	InitOnly        bool
+	Daemon          bool
+	LogFile         string
+	PIDFile         string
+	LogDir          string
+	PIDDir          string
+	TailLines       int
+	FollowLogs      bool
+	BackupPath      string
+	LatestBackup    bool
+	BackupKind      string
+	Preview         bool
+	RestoreAll      bool
+	MigrateOnly     bool
+	MigrationStatus bool
+	JSONOutput      bool
 }
 
 func initServerRunCmd(serverCmd *cobra.Command) {
@@ -100,6 +107,7 @@ func initServerStatusCmd(serverCmd *cobra.Command) {
 	statusCmd.Flags().StringVar(&options.PIDFile, "pid-file", "", "PID file used by daemon mode")
 	statusCmd.Flags().StringVar(&options.LogDir, "log-dir", "", "Directory used for the daemon log when --log-file is not set")
 	statusCmd.Flags().StringVar(&options.PIDDir, "pid-dir", "", "Directory used for the daemon pid file when --pid-file is not set")
+	statusCmd.Flags().BoolVar(&options.JSONOutput, "json", false, "Print the server status as JSON")
 
 	serverCmd.AddCommand(statusCmd)
 }
@@ -120,6 +128,7 @@ func initServerStopCmd(serverCmd *cobra.Command) {
 	stopCmd.Flags().StringVar(&options.PIDFile, "pid-file", "", "PID file used by daemon mode")
 	stopCmd.Flags().StringVar(&options.LogDir, "log-dir", "", "Directory used for the daemon log when --log-file is not set")
 	stopCmd.Flags().StringVar(&options.PIDDir, "pid-dir", "", "Directory used for the daemon pid file when --pid-file is not set")
+	stopCmd.Flags().BoolVar(&options.JSONOutput, "json", false, "Print the stop result as JSON")
 
 	serverCmd.AddCommand(stopCmd)
 }
@@ -141,6 +150,7 @@ func initServerLogsCmd(serverCmd *cobra.Command) {
 	logsCmd.Flags().StringVar(&options.PIDDir, "pid-dir", "", "Directory used for the daemon pid file when --pid-file is not set")
 	logsCmd.Flags().IntVar(&options.TailLines, "tail", 50, "How many recent log lines to print")
 	logsCmd.Flags().BoolVar(&options.FollowLogs, "follow", false, "Follow the log file for new lines")
+	logsCmd.Flags().BoolVar(&options.JSONOutput, "json", false, "Print the current log tail snapshot as JSON")
 
 	serverCmd.AddCommand(logsCmd)
 }
@@ -158,6 +168,7 @@ func initServerBackupsCmd(serverCmd *cobra.Command) {
 
 	backupsCmd.Flags().StringVar(&options.ConfigPath, "config", "config/config.yaml", "Path to config.yaml")
 	backupsCmd.Flags().StringVar(&options.ServicesPath, "services", "config/service.yaml", "Path to service-based config (service.yaml)")
+	backupsCmd.Flags().BoolVar(&options.JSONOutput, "json", false, "Print the scaffold backup list as JSON")
 
 	serverCmd.AddCommand(backupsCmd)
 }
@@ -180,6 +191,7 @@ func initServerRestoreCmd(serverCmd *cobra.Command) {
 	restoreCmd.Flags().StringVar(&options.BackupKind, "kind", "", "Scaffold kind to restore with --latest: config, service, or compose")
 	restoreCmd.Flags().BoolVar(&options.Preview, "preview", false, "Show which scaffold file and backup would be used without restoring")
 	restoreCmd.Flags().BoolVar(&options.RestoreAll, "all", false, "Restore the full scaffold set together (config, service, and compose) from one backup timestamp")
+	restoreCmd.Flags().BoolVar(&options.JSONOutput, "json", false, "Print restore preview or restore results as JSON")
 
 	serverCmd.AddCommand(restoreCmd)
 }
@@ -188,6 +200,15 @@ func buildServerRunArgs(options runCommandOptions) []string {
 	args := []string{
 		"--config", strings.TrimSpace(options.ConfigPath),
 		"--services", strings.TrimSpace(options.ServicesPath),
+	}
+	if strings.TrimSpace(options.StorageMode) != "" {
+		args = append(args, "--storage", strings.TrimSpace(options.StorageMode))
+	}
+	if strings.TrimSpace(options.SQLitePath) != "" {
+		args = append(args, "--sqlite-path", strings.TrimSpace(options.SQLitePath))
+	}
+	if strings.TrimSpace(options.PostgresURL) != "" {
+		args = append(args, "--postgres-url", strings.TrimSpace(options.PostgresURL))
 	}
 	if options.UseDatabase {
 		args = append(args, "--database")
@@ -218,6 +239,15 @@ func buildServerRunArgs(options runCommandOptions) []string {
 	}
 	if options.InitOnly {
 		args = append(args, "--init-only")
+	}
+	if options.MigrateOnly {
+		args = append(args, "--migrate-only")
+	}
+	if options.MigrationStatus {
+		args = append(args, "--migration-status")
+	}
+	if options.MigrationStatus && options.JSONOutput {
+		args = append(args, "--json")
 	}
 	return args
 }
@@ -310,23 +340,23 @@ func inferServerComposePath(configPath string) string {
 	return filepath.Join(configDir, "docker-compose.yaml")
 }
 
-func startDetachedServer(serverBinary string, args []string, logFile string, pidFile string) error {
+func startDetachedServer(serverBinary string, args []string, logFile string, pidFile string) (int, error) {
 	if err := os.MkdirAll(filepath.Dir(logFile), 0755); err != nil {
-		return err
+		return 0, err
 	}
 	if err := os.MkdirAll(filepath.Dir(pidFile), 0755); err != nil {
-		return err
+		return 0, err
 	}
 
 	logHandle, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer logHandle.Close()
 
 	devNull, err := os.Open(os.DevNull)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer devNull.Close()
 
@@ -337,21 +367,16 @@ func startDetachedServer(serverBinary string, args []string, logFile string, pid
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 
 	if err := cmd.Start(); err != nil {
-		return err
+		return 0, err
 	}
 	pid := cmd.Process.Pid
 	if err := os.WriteFile(pidFile, []byte(fmt.Sprintf("%d\n", pid)), 0644); err != nil {
-		return err
+		return 0, err
 	}
 	if err := cmd.Process.Release(); err != nil {
-		return err
+		return 0, err
 	}
-
-	fmt.Printf("Started iket-server in background\n")
-	fmt.Printf("  pid: %d\n", pid)
-	fmt.Printf("  pid file: %s\n", pidFile)
-	fmt.Printf("  log file: %s\n", logFile)
-	return nil
+	return pid, nil
 }
 
 func readServerPID(pidFile string) (int, error) {
@@ -374,30 +399,97 @@ func serverProcessRunning(pid int) bool {
 	return process.Signal(syscall.Signal(0)) == nil
 }
 
-func printServerStatus(options runCommandOptions) error {
+type serverStatusReport struct {
+	ConfigPath string `json:"config_path"`
+	PIDFile    string `json:"pid_file"`
+	LogFile    string `json:"log_file"`
+	State      string `json:"state"`
+	PID        int    `json:"pid,omitempty"`
+	StalePID   bool   `json:"stale_pid,omitempty"`
+}
+
+type serverStopReport struct {
+	PIDFile string `json:"pid_file"`
+	State   string `json:"state"`
+	PID     int    `json:"pid,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+type serverLogsReport struct {
+	LogFile   string   `json:"log_file"`
+	TailLines int      `json:"tail_lines"`
+	Lines     []string `json:"lines"`
+	Following bool     `json:"following"`
+}
+
+type serverRunReport struct {
+	Action         string   `json:"action"`
+	ServerBinary   string   `json:"server_binary"`
+	Command        []string `json:"command"`
+	ConfigPath     string   `json:"config_path,omitempty"`
+	ServicesPath   string   `json:"services_path,omitempty"`
+	GeneratedPaths []string `json:"generated_paths,omitempty"`
+	LogFile        string   `json:"log_file,omitempty"`
+	PIDFile        string   `json:"pid_file,omitempty"`
+	PID            int      `json:"pid,omitempty"`
+	State          string   `json:"state,omitempty"`
+	Output         string   `json:"output,omitempty"`
+	Message        string   `json:"message,omitempty"`
+}
+
+func collectServerStatus(options runCommandOptions) (serverStatusReport, error) {
 	logFile, pidFile, err := buildServerRunArtifactPaths(options.ConfigPath, options.LogFile, options.PIDFile, options.LogDir, options.PIDDir)
 	if err != nil {
-		return err
+		return serverStatusReport{}, err
 	}
-	fmt.Printf("Iket server status\n")
-	fmt.Printf("  config: %s\n", strings.TrimSpace(options.ConfigPath))
-	fmt.Printf("  pid file: %s\n", pidFile)
-	fmt.Printf("  log file: %s\n", logFile)
+	report := serverStatusReport{
+		ConfigPath: strings.TrimSpace(options.ConfigPath),
+		PIDFile:    pidFile,
+		LogFile:    logFile,
+	}
+	if report.ConfigPath == "" {
+		report.ConfigPath = "config/config.yaml"
+	}
 
 	pid, err := readServerPID(pidFile)
 	if err != nil {
 		if os.IsNotExist(err) {
-			fmt.Printf("  state: not running (pid file missing)\n")
-			return nil
+			report.State = "not_running"
+			return report, nil
 		}
+		return serverStatusReport{}, err
+	}
+	report.PID = pid
+	if serverProcessRunning(pid) {
+		report.State = "running"
+		return report, nil
+	}
+	report.State = "stopped"
+	report.StalePID = true
+	return report, nil
+}
+
+func printServerStatus(options runCommandOptions) error {
+	report, err := collectServerStatus(options)
+	if err != nil {
 		return err
 	}
-	if serverProcessRunning(pid) {
+	if options.JSONOutput {
+		return printJSON(report)
+	}
+	fmt.Printf("Iket server status\n")
+	fmt.Printf("  config: %s\n", report.ConfigPath)
+	fmt.Printf("  pid file: %s\n", report.PIDFile)
+	fmt.Printf("  log file: %s\n", report.LogFile)
+	switch report.State {
+	case "not_running":
+		fmt.Printf("  state: not running (pid file missing)\n")
+	case "running":
 		fmt.Printf("  state: running\n")
-		fmt.Printf("  pid: %d\n", pid)
-	} else {
+		fmt.Printf("  pid: %d\n", report.PID)
+	case "stopped":
 		fmt.Printf("  state: stopped\n")
-		fmt.Printf("  pid: %d (stale pid file)\n", pid)
+		fmt.Printf("  pid: %d (stale pid file)\n", report.PID)
 	}
 	return nil
 }
@@ -411,6 +503,13 @@ func stopServerProcess(options runCommandOptions) error {
 	pid, err := readServerPID(pidFile)
 	if err != nil {
 		if os.IsNotExist(err) {
+			if options.JSONOutput {
+				return printJSON(serverStopReport{
+					PIDFile: pidFile,
+					State:   "not_running",
+					Message: "pid file missing",
+				})
+			}
 			fmt.Printf("Iket server is not running (pid file missing)\n")
 			return nil
 		}
@@ -423,6 +522,14 @@ func stopServerProcess(options runCommandOptions) error {
 	}
 	if err := process.Signal(syscall.SIGTERM); err != nil {
 		if err := os.Remove(pidFile); err == nil {
+			if options.JSONOutput {
+				return printJSON(serverStopReport{
+					PIDFile: pidFile,
+					State:   "stale_pid_removed",
+					PID:     pid,
+					Message: "removed stale pid file",
+				})
+			}
 			fmt.Printf("Removed stale pid file %s\n", pidFile)
 			return nil
 		}
@@ -436,6 +543,14 @@ func stopServerProcess(options runCommandOptions) error {
 		time.Sleep(100 * time.Millisecond)
 	}
 	_ = os.Remove(pidFile)
+	if options.JSONOutput {
+		return printJSON(serverStopReport{
+			PIDFile: pidFile,
+			State:   "stopped",
+			PID:     pid,
+			Message: "stopped iket-server",
+		})
+	}
 
 	fmt.Printf("Stopped iket-server\n")
 	fmt.Printf("  pid: %d\n", pid)
@@ -499,10 +614,21 @@ func printServerLogs(options runCommandOptions) error {
 	if err != nil {
 		return err
 	}
+	if options.JSONOutput && options.FollowLogs {
+		return fmt.Errorf("--json cannot be combined with --follow")
+	}
 
 	lines, err := readLastLogLines(logFile, options.TailLines)
 	if err != nil {
 		return err
+	}
+	if options.JSONOutput {
+		return printJSON(serverLogsReport{
+			LogFile:   logFile,
+			TailLines: len(lines),
+			Lines:     lines,
+			Following: false,
+		})
 	}
 	fmt.Printf("Iket server logs\n")
 	fmt.Printf("  log file: %s\n", logFile)
@@ -518,10 +644,21 @@ func printServerLogs(options runCommandOptions) error {
 }
 
 type scaffoldBackup struct {
-	Kind       string
-	ActivePath string
-	BackupPath string
-	Timestamp  string
+	Kind       string `json:"kind"`
+	ActivePath string `json:"active_path"`
+	BackupPath string `json:"backup_path"`
+	Timestamp  string `json:"timestamp"`
+}
+
+type serverBackupsReport struct {
+	Backups []scaffoldBackup `json:"backups"`
+}
+
+type serverRestoreReport struct {
+	Mode     string           `json:"mode"`
+	Action   string           `json:"action"`
+	Selected []scaffoldBackup `json:"selected"`
+	Message  string           `json:"message,omitempty"`
 }
 
 func scaffoldTargetPaths(configPath string, servicesPath string) (map[string]string, error) {
@@ -615,6 +752,9 @@ func printServerBackups(options runCommandOptions) error {
 	if err != nil {
 		return err
 	}
+	if options.JSONOutput {
+		return printJSON(serverBackupsReport{Backups: backups})
+	}
 	fmt.Printf("Iket server scaffold backups\n")
 	if len(backups) == 0 {
 		fmt.Printf("  none found\n")
@@ -638,6 +778,14 @@ func restoreServerBackup(options runCommandOptions) error {
 		return err
 	}
 	if options.Preview {
+		if options.JSONOutput {
+			return printJSON(serverRestoreReport{
+				Mode:     "preview",
+				Action:   "restore",
+				Selected: selected,
+				Message:  "would restore backup into active file and preserve the current active file as a new timestamped backup",
+			})
+		}
 		return printRestorePreview(selected)
 	}
 	if !force {
@@ -662,6 +810,20 @@ func restoreServerBackup(options runCommandOptions) error {
 		if err := os.WriteFile(item.ActivePath, data, 0644); err != nil {
 			return err
 		}
+	}
+	if options.JSONOutput {
+		mode := "single"
+		message := "restored scaffold backup"
+		if len(selected) > 1 {
+			mode = "set"
+			message = "restored scaffold backup set"
+		}
+		return printJSON(serverRestoreReport{
+			Mode:     mode,
+			Action:   "restore",
+			Selected: selected,
+			Message:  message,
+		})
 	}
 	if len(selected) == 1 {
 		fmt.Printf("Restored scaffold backup\n")
@@ -904,7 +1066,58 @@ func runServerCommand(options runCommandOptions) error {
 		if err != nil {
 			return err
 		}
-		return startDetachedServer(serverBinary, args, logFile, pidFile)
+		pid, err := startDetachedServer(serverBinary, args, logFile, pidFile)
+		if err != nil {
+			return err
+		}
+		if options.JSONOutput {
+			return printJSON(serverRunReport{
+				Action:       "daemon_start",
+				ServerBinary: serverBinary,
+				Command:      append([]string{serverBinary}, args...),
+				ConfigPath:   strings.TrimSpace(options.ConfigPath),
+				ServicesPath: strings.TrimSpace(options.ServicesPath),
+				LogFile:      logFile,
+				PIDFile:      pidFile,
+				PID:          pid,
+				State:        "started",
+				Message:      "started iket-server in background",
+			})
+		}
+		fmt.Printf("Started iket-server in background\n")
+		fmt.Printf("  pid: %d\n", pid)
+		fmt.Printf("  pid file: %s\n", pidFile)
+		fmt.Printf("  log file: %s\n", logFile)
+		return nil
+	}
+	if options.InitOnly && options.JSONOutput {
+		cmd := exec.Command(serverBinary, args...)
+		cmd.Stdin = os.Stdin
+		var stdout bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stdout
+		err := cmd.Run()
+		report := serverRunReport{
+			Action:       "init_only",
+			ServerBinary: serverBinary,
+			Command:      append([]string{serverBinary}, args...),
+			ConfigPath:   strings.TrimSpace(options.ConfigPath),
+			ServicesPath: strings.TrimSpace(options.ServicesPath),
+			GeneratedPaths: []string{
+				strings.TrimSpace(options.ConfigPath),
+				strings.TrimSpace(options.ServicesPath),
+				inferServerComposePath(strings.TrimSpace(options.ConfigPath)),
+			},
+			Output:  strings.TrimSpace(stdout.String()),
+			Message: "generated or refreshed scaffold files without starting the server",
+		}
+		if err := printJSON(report); err != nil {
+			return err
+		}
+		if err != nil {
+			return cliExitError{Code: exitCodeFromError(err)}
+		}
+		return nil
 	}
 	cmd := exec.Command(serverBinary, args...)
 	cmd.Stdin = os.Stdin

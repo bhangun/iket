@@ -106,13 +106,13 @@ func (api *ManagementAPI) performProposalCanaryAdvance(record *configProposalRec
 	record.ReviewedBy = reviewer
 	record.ReviewNote = reviewNote
 	scheduleNextProposalCanaryReconcile(record, now)
-	revisions, err := listConfigRevisions()
+	revisions, err := api.listConfigRevisions()
 	if err == nil && len(revisions) > 0 {
 		if latest, ok := revisions[0]["id"].(string); ok {
 			record.RevisionID = latest
 		}
 	}
-	if err := saveConfigProposalRecord(record); err != nil {
+	if err := api.saveConfigProposalRecord(record); err != nil {
 		api.logger.Warn("Canary advance applied but failed to update proposal record", logging.Error(err))
 	}
 	result := map[string]interface{}{
@@ -144,13 +144,13 @@ func (api *ManagementAPI) performProposalCanaryCompletion(record *configProposal
 	record.ReviewedBy = reviewer
 	record.ReviewNote = reviewNote
 	scheduleNextProposalCanaryReconcile(record, now)
-	revisions, err := listConfigRevisions()
+	revisions, err := api.listConfigRevisions()
 	if err == nil && len(revisions) > 0 {
 		if latest, ok := revisions[0]["id"].(string); ok {
 			record.RevisionID = latest
 		}
 	}
-	if err := saveConfigProposalRecord(record); err != nil {
+	if err := api.saveConfigProposalRecord(record); err != nil {
 		api.logger.Warn("Canary completion applied but failed to update proposal record", logging.Error(err))
 	}
 	result := map[string]interface{}{
@@ -247,13 +247,13 @@ func (api *ManagementAPI) rollbackProposalCanary(record *configProposalRecord, r
 	record.ReviewedBy = reviewer
 	record.ReviewNote = reviewNote
 	record.CanaryNextReconcile = time.Time{}
-	revisions, err := listConfigRevisions()
+	revisions, err := api.listConfigRevisions()
 	if err == nil && len(revisions) > 0 {
 		if latest, ok := revisions[0]["id"].(string); ok {
 			record.RevisionID = latest
 		}
 	}
-	if err := saveConfigProposalRecord(record); err != nil {
+	if err := api.saveConfigProposalRecord(record); err != nil {
 		api.logger.Warn("Canary rollback applied but failed to update proposal record", logging.Error(err))
 	}
 	api.emitProposalEvent("proposal.canary_aborted", record, map[string]interface{}{

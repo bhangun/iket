@@ -10,7 +10,7 @@ import (
 
 func (api *ManagementAPI) buildProposalQueueSnapshot(r *http.Request) (map[string]interface{}, int, error) {
 	cfg := api.gateway.GetConfig()
-	proposals, err := listConfigProposals()
+	proposals, err := api.listConfigProposals()
 	if err != nil {
 		return nil, http.StatusInternalServerError, err
 	}
@@ -70,7 +70,7 @@ func (api *ManagementAPI) buildProposalQueueSnapshot(r *http.Request) (map[strin
 		if strings.TrimSpace(id) == "" {
 			continue
 		}
-		record, err := loadConfigProposal(id)
+		record, err := api.loadConfigProposal(id)
 		if err != nil {
 			continue
 		}

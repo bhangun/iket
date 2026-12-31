@@ -207,6 +207,10 @@ func (r *Registry) Get(name string) (Plugin, error) {
 }
 
 func loadPluginFromFactory(name string, factory Factory) (plugin Plugin, err error) {
+	return loadPluginFromFactoryConfig(name, factory, nil)
+}
+
+func loadPluginFromFactoryConfig(name string, factory Factory, config map[string]interface{}) (plugin Plugin, err error) {
 	if factory == nil {
 		return nil, coreerrors.NewPluginError(name, "factory is nil", nil)
 	}
@@ -230,7 +234,7 @@ func loadPluginFromFactory(name string, factory Factory) (plugin Plugin, err err
 			return
 		}
 	}()
-	return factory(nil)
+	return factory(config)
 }
 
 func pluginRegistrationName(p Plugin) (string, error) {
@@ -280,6 +284,27 @@ func (r *Registry) GetMiddlewarePlugin(name string) (MiddlewarePlugin, error) {
 	}
 
 	return nil, coreerrors.NewCodeError(coreerrors.CodePluginUnsupported, fmt.Sprintf("plugin %s does not implement MiddlewarePlugin interface", name), nil)
+}
+
+// NewPlugin creates a fresh plugin from a registered factory without adding it
+// to the registry. The boolean return is false when no factory exists.
+func (r *Registry) NewPlugin(name string, config map[string]interface{}) (Plugin, bool, error) {
+	if r == nil {
+		return nil, false, coreerrors.NewPluginError(name, "registry is nil", nil)
+	}
+
+	r.mu.RLock()
+	factory, ok := r.factories[name]
+	r.mu.RUnlock()
+	if !ok {
+		return nil, false, nil
+	}
+
+	p, err := loadPluginFromFactoryConfig(name, factory, config)
+	if err != nil {
+		return nil, true, err
+	}
+	return p, true, nil
 }
 
 // IsMiddlewarePlugin checks if a plugin implements the MiddlewarePlugin interface

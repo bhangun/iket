@@ -1,6 +1,10 @@
 package config
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"strings"
 	"testing"
 )
@@ -58,6 +62,116 @@ func TestSecurityConfigRuleAllowsHTTP3WithTLS(t *testing.T) {
 
 	if err := NewConfigValidator().Validate(cfg); err != nil {
 		t.Fatalf("expected http3 tls config to validate, got %v", err)
+	}
+}
+
+func TestSecurityConfigRuleRejectsInvalidGeoIPProvider(t *testing.T) {
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080},
+		Security: SecurityConfig{
+			GeoIP: GeoIPConfig{
+				Enabled:  true,
+				Provider: "remote_api",
+			},
+		},
+	}
+
+	err := NewConfigValidator().Validate(cfg)
+	if err == nil || !strings.Contains(err.Error(), "security.geoip.provider") {
+		t.Fatalf("expected geoip provider validation error, got %v", err)
+	}
+}
+
+func TestSecurityConfigRuleRejectsMaxMindGeoIPWithoutDatabase(t *testing.T) {
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080},
+		Security: SecurityConfig{
+			GeoIP: GeoIPConfig{
+				Enabled:  true,
+				Provider: "maxmind",
+			},
+		},
+	}
+
+	err := NewConfigValidator().Validate(cfg)
+	if err == nil || !strings.Contains(err.Error(), "security.geoip.databasePath") {
+		t.Fatalf("expected geoip database path validation error, got %v", err)
+	}
+}
+
+func TestSecurityConfigRuleRejectsGeoIPPluginWithoutPluginName(t *testing.T) {
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080},
+		Security: SecurityConfig{
+			GeoIP: GeoIPConfig{
+				Enabled:  true,
+				Provider: "plugin",
+			},
+		},
+	}
+
+	err := NewConfigValidator().Validate(cfg)
+	if err == nil || !strings.Contains(err.Error(), "security.geoip.plugin") {
+		t.Fatalf("expected geoip plugin validation error, got %v", err)
+	}
+}
+
+func TestSecurityConfigRuleAllowsMaxMindGeoIPWithProviderPlugin(t *testing.T) {
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080},
+		Security: SecurityConfig{
+			GeoIP: GeoIPConfig{
+				Enabled:  true,
+				Provider: "maxmind",
+				Plugin:   "geoip_mmdb",
+			},
+		},
+	}
+
+	if err := NewConfigValidator().Validate(cfg); err != nil {
+		t.Fatalf("expected geoip maxmind plugin config to validate, got %v", err)
+	}
+}
+
+func TestSecurityConfigRuleRejectsInvalidGeoIPTrustedHeader(t *testing.T) {
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080},
+		Security: SecurityConfig{
+			GeoIP: GeoIPConfig{
+				Enabled:  true,
+				Provider: "trusted_headers",
+				TrustedHeaders: GeoIPTrustedHeadersConfig{
+					Country: []string{"X Bad Country"},
+				},
+			},
+		},
+	}
+
+	err := NewConfigValidator().Validate(cfg)
+	if err == nil || !strings.Contains(err.Error(), "trustedHeaders.country") {
+		t.Fatalf("expected geoip trusted header validation error, got %v", err)
+	}
+}
+
+func TestSecurityConfigRuleAllowsGeoIPBothProvider(t *testing.T) {
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080},
+		Security: SecurityConfig{
+			GeoIP: GeoIPConfig{
+				Enabled:         true,
+				Provider:        "both",
+				DatabasePath:    "/opt/iket/geoip/GeoLite2-City.mmdb",
+				ASNDatabasePath: "/opt/iket/geoip/GeoLite2-ASN.mmdb",
+				TrustedHeaders: GeoIPTrustedHeadersConfig{
+					Country: []string{"CF-IPCountry"},
+					ASN:     []string{"CF-ASN"},
+				},
+			},
+		},
+	}
+
+	if err := NewConfigValidator().Validate(cfg); err != nil {
+		t.Fatalf("expected geoip both provider config to validate, got %v", err)
 	}
 }
 
@@ -173,6 +287,101 @@ func TestSecurityConfigRuleRejectsInvalidPolicyAlertNotificationSeverity(t *test
 	}
 }
 
+func TestSecurityConfigRuleRejectsInvalidPolicyIncidentHistoryCheckpointAlertPolicySeverity(t *testing.T) {
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080},
+		Security: SecurityConfig{
+			MutationPolicy: MutationPolicy{
+				PolicyIncidentHistoryCheckpointAlertPolicies: []PolicyIncidentHistoryCheckpointAlertPolicy{{
+					Name:     "platform-incident-sync",
+					Severity: "urgent",
+				}},
+			},
+		},
+	}
+
+	err := NewConfigValidator().Validate(cfg)
+	if err == nil || !strings.Contains(err.Error(), "policyIncidentHistoryCheckpointAlertPolicies[0].severity") {
+		t.Fatalf("expected checkpoint alert policy severity validation error, got %v", err)
+	}
+}
+
+func TestSecurityConfigRuleRejectsInvalidPolicyIncidentHistoryCheckpointAlertPolicyDuration(t *testing.T) {
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080},
+		Security: SecurityConfig{
+			MutationPolicy: MutationPolicy{
+				PolicyIncidentHistoryCheckpointAlertPolicies: []PolicyIncidentHistoryCheckpointAlertPolicy{{
+					Name:           "platform-incident-sync",
+					HeartbeatAfter: "soon",
+				}},
+			},
+		},
+	}
+
+	err := NewConfigValidator().Validate(cfg)
+	if err == nil || !strings.Contains(err.Error(), "policyIncidentHistoryCheckpointAlertPolicies[0].heartbeatAfter") {
+		t.Fatalf("expected checkpoint alert policy duration validation error, got %v", err)
+	}
+}
+
+func TestSecurityConfigRuleRejectsInvalidPolicyIncidentHistoryCheckpointAlertPolicyLeaseRenewWithin(t *testing.T) {
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080},
+		Security: SecurityConfig{
+			MutationPolicy: MutationPolicy{
+				PolicyIncidentHistoryCheckpointAlertPolicies: []PolicyIncidentHistoryCheckpointAlertPolicy{{
+					Name:             "platform-incident-sync",
+					LeaseRenewWithin: "eventually",
+				}},
+			},
+		},
+	}
+
+	err := NewConfigValidator().Validate(cfg)
+	if err == nil || !strings.Contains(err.Error(), "policyIncidentHistoryCheckpointAlertPolicies[0].leaseRenewWithin") {
+		t.Fatalf("expected checkpoint alert policy lease renew-within validation error, got %v", err)
+	}
+}
+
+func TestSecurityConfigRuleRejectsInvalidPolicyIncidentHistoryCheckpointAlertPolicyStatus(t *testing.T) {
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080},
+		Security: SecurityConfig{
+			MutationPolicy: MutationPolicy{
+				PolicyIncidentHistoryCheckpointAlertPolicies: []PolicyIncidentHistoryCheckpointAlertPolicy{{
+					Name:     "platform-incident-sync",
+					Statuses: []string{"unknown"},
+				}},
+			},
+		},
+	}
+
+	err := NewConfigValidator().Validate(cfg)
+	if err == nil || !strings.Contains(err.Error(), "policyIncidentHistoryCheckpointAlertPolicies[0].statuses[0]") {
+		t.Fatalf("expected checkpoint alert policy status validation error, got %v", err)
+	}
+}
+
+func TestSecurityConfigRuleRejectsInvalidPolicyIncidentHistoryCheckpointAlertPolicyRunbookURL(t *testing.T) {
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080},
+		Security: SecurityConfig{
+			MutationPolicy: MutationPolicy{
+				PolicyIncidentHistoryCheckpointAlertPolicies: []PolicyIncidentHistoryCheckpointAlertPolicy{{
+					Name:       "platform-incident-sync",
+					RunbookURL: "not-a-url",
+				}},
+			},
+		},
+	}
+
+	err := NewConfigValidator().Validate(cfg)
+	if err == nil || !strings.Contains(err.Error(), "policyIncidentHistoryCheckpointAlertPolicies[0].runbookUrl") {
+		t.Fatalf("expected checkpoint alert policy runbook URL validation error, got %v", err)
+	}
+}
+
 func TestSecurityConfigRuleRejectsInvalidLimitAlertNotificationSeverity(t *testing.T) {
 	cfg := &Config{
 		Server: ServerConfig{Port: 8080},
@@ -227,6 +436,116 @@ func TestSecurityConfigRuleRejectsInvalidLimitClassSnoozeNotificationWindow(t *t
 	err := NewConfigValidator().Validate(cfg)
 	if err == nil || !strings.Contains(err.Error(), "limitClassSnoozeNotifications.window") {
 		t.Fatalf("expected limit class snooze notification window validation error, got %v", err)
+	}
+}
+
+func TestSecurityConfigRuleRejectsInvalidJWTSecretRef(t *testing.T) {
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080},
+		Security: SecurityConfig{
+			Jwt: JWTConfig{
+				Enabled:   true,
+				SecretRef: "env:IKET_TEST_MISSING_JWT_SECRET",
+			},
+		},
+	}
+
+	err := NewConfigValidator().Validate(cfg)
+	if err == nil || !strings.Contains(err.Error(), "security.jwt.secretRef") {
+		t.Fatalf("expected jwt secretRef validation error, got %v", err)
+	}
+}
+
+func TestSecurityConfigRuleAllowsEnvJWTSecretRef(t *testing.T) {
+	t.Setenv("IKET_TEST_JWT_SECRET", "from-env")
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080},
+		Security: SecurityConfig{
+			Jwt: JWTConfig{
+				Enabled:   true,
+				SecretRef: "env:IKET_TEST_JWT_SECRET",
+			},
+		},
+	}
+
+	if err := NewConfigValidator().Validate(cfg); err != nil {
+		t.Fatalf("expected env jwt secretRef to validate, got %v", err)
+	}
+}
+
+func TestSecurityConfigRuleAllowsJWTPublicKeyRef(t *testing.T) {
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("failed to generate rsa key: %v", err)
+	}
+	publicDER, err := x509.MarshalPKIXPublicKey(&privateKey.PublicKey)
+	if err != nil {
+		t.Fatalf("failed to marshal public key: %v", err)
+	}
+	publicPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: publicDER})
+	t.Setenv("IKET_TEST_JWT_PUBLIC_KEY", string(publicPEM))
+
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080},
+		Security: SecurityConfig{
+			Jwt: JWTConfig{
+				Enabled:      true,
+				PublicKeyRef: "env:IKET_TEST_JWT_PUBLIC_KEY",
+			},
+		},
+	}
+
+	if err := NewConfigValidator().Validate(cfg); err != nil {
+		t.Fatalf("expected jwt publicKeyRef to validate, got %v", err)
+	}
+}
+
+func TestSecurityConfigRuleAllowsTLSRefs(t *testing.T) {
+	certPEM, keyPEM := testTLSCertificatePair(t)
+	caPEM := testCAPEM(t)
+	t.Setenv("IKET_TEST_TLS_CERT", string(certPEM))
+	t.Setenv("IKET_TEST_TLS_KEY", string(keyPEM))
+	t.Setenv("IKET_TEST_TLS_CA", string(caPEM))
+
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080},
+		Security: SecurityConfig{
+			TLS: TLSConfig{
+				Enabled:        true,
+				CertRef:        "env:IKET_TEST_TLS_CERT",
+				KeyRef:         "env:IKET_TEST_TLS_KEY",
+				ClientCARef:    "env:IKET_TEST_TLS_CA",
+				ClientAuthType: "RequireAndVerifyClientCert",
+			},
+		},
+	}
+
+	if err := NewConfigValidator().Validate(cfg); err != nil {
+		t.Fatalf("expected tls refs to validate, got %v", err)
+	}
+}
+
+func TestSecurityConfigRuleRejectsTLSAutoGenerateWithRefs(t *testing.T) {
+	certPEM, keyPEM := testTLSCertificatePair(t)
+	t.Setenv("IKET_TEST_TLS_CERT", string(certPEM))
+	t.Setenv("IKET_TEST_TLS_KEY", string(keyPEM))
+	autoGenerate := true
+
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080},
+		Security: SecurityConfig{
+			TLS: TLSConfig{
+				Enabled:      true,
+				CertRef:      "env:IKET_TEST_TLS_CERT",
+				KeyRef:       "env:IKET_TEST_TLS_KEY",
+				AutoGenerate: &autoGenerate,
+			},
+		},
+	}
+
+	err := NewConfigValidator().Validate(cfg)
+	if err == nil || !strings.Contains(err.Error(), "security.tls.autoGenerate") {
+		t.Fatalf("expected tls autoGenerate ref validation error, got %v", err)
 	}
 }
 
@@ -1422,6 +1741,287 @@ func TestSecurityConfigRuleRejectsUnknownLimitClassDigestAssertionGroupPresetExp
 	err := NewConfigValidator().Validate(cfg)
 	if err == nil || !strings.Contains(err.Error(), "security.limitClassDigestAssertionGroupPresetExplainBundles.core.presets") {
 		t.Fatalf("expected limit class digest assertion group preset explain bundle validation error, got %v", err)
+	}
+}
+
+func TestSecurityConfigRuleRejectsUnknownLimitClassDigestAssertionGroupPresetExplainDiffProfileBundle(t *testing.T) {
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080},
+		Security: SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainDiffProfiles: map[string]LimitClassDigestAssertionGroupPresetExplainDiffProfile{
+				"group-audit": {FromBundles: []string{"missing"}},
+			},
+		},
+	}
+
+	err := NewConfigValidator().Validate(cfg)
+	if err == nil || !strings.Contains(err.Error(), "security.limitClassDigestAssertionGroupPresetExplainDiffProfiles.group-audit.fromBundles") {
+		t.Fatalf("expected limit class digest assertion group preset explain diff profile validation error, got %v", err)
+	}
+}
+
+func TestSecurityConfigRuleRejectsUnknownLimitClassDigestAssertionGroupPresetExplainDiffProfileAssertionPresetKey(t *testing.T) {
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080},
+		Security: SecurityConfig{
+			LimitClassDigestAssertionGroupPresets: map[string]LimitClassDigestAssertionGroupPreset{
+				"known": {
+					Groups: []LimitClassDigestAssertionGroup{{
+						Operator: "allOf",
+						Rules:    []string{"exists"},
+					}},
+				},
+			},
+			LimitClassDigestAssertionGroupPresetExplainDiffProfiles: map[string]LimitClassDigestAssertionGroupPresetExplainDiffProfile{
+				"group-audit": {
+					AssertFromRules: map[string][]string{
+						"missing": {"exists"},
+					},
+				},
+			},
+		},
+	}
+
+	err := NewConfigValidator().Validate(cfg)
+	if err == nil || !strings.Contains(err.Error(), "security.limitClassDigestAssertionGroupPresetExplainDiffProfiles.group-audit.assertFromRules") {
+		t.Fatalf("expected limit class digest assertion group preset explain diff profile assertion preset key validation error, got %v", err)
+	}
+}
+
+func TestSecurityConfigRuleRejectsUnknownLimitClassDigestAssertionGroupPresetExplainDiffProfileAssertionPresetRef(t *testing.T) {
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080},
+		Security: SecurityConfig{
+			LimitClassDigestAssertionGroupPresets: map[string]LimitClassDigestAssertionGroupPreset{
+				"known": {
+					Groups: []LimitClassDigestAssertionGroup{{
+						Operator: "allOf",
+						Rules:    []string{"exists"},
+					}},
+				},
+			},
+			LimitClassDigestAssertionGroupPresetExplainDiffProfiles: map[string]LimitClassDigestAssertionGroupPresetExplainDiffProfile{
+				"group-audit": {
+					AssertFromPresets: map[string][]string{
+						"known": {"missing"},
+					},
+				},
+			},
+		},
+	}
+
+	err := NewConfigValidator().Validate(cfg)
+	if err == nil || !strings.Contains(err.Error(), "security.limitClassDigestAssertionGroupPresetExplainDiffProfiles.group-audit.assertFromPresets.known") {
+		t.Fatalf("expected limit class digest assertion group preset explain diff profile assertion preset ref validation error, got %v", err)
+	}
+}
+
+func TestSecurityConfigRuleRejectsInvalidLimitClassDigestAssertionGroupPresetExplainAssertionBundleKind(t *testing.T) {
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080},
+		Security: SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionBundles: map[string]LimitClassDigestAssertionGroupPresetExplainAssertionBundle{
+				"core": {Kinds: []string{"invalid"}},
+			},
+		},
+	}
+
+	err := NewConfigValidator().Validate(cfg)
+	if err == nil || !strings.Contains(err.Error(), "security.limitClassDigestAssertionGroupPresetExplainAssertionBundles.core.kinds") {
+		t.Fatalf("expected limit class digest assertion group preset explain assertion bundle validation error, got %v", err)
+	}
+}
+
+func TestSecurityConfigRuleRejectsUnknownLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileBundle(t *testing.T) {
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080},
+		Security: SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles: map[string]LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfile{
+				"audit": {Bundles: []string{"missing"}},
+			},
+		},
+	}
+
+	err := NewConfigValidator().Validate(cfg)
+	if err == nil || !strings.Contains(err.Error(), "security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles.audit.bundles") {
+		t.Fatalf("expected limit class digest assertion group preset explain assertion diff profile validation error, got %v", err)
+	}
+}
+
+func TestSecurityConfigRuleRejectsInvalidLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileRuleKey(t *testing.T) {
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080},
+		Security: SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles: map[string]LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfile{
+				"audit": {
+					AssertFromRules: map[string][]string{
+						"invalid": {"exists"},
+					},
+				},
+			},
+		},
+	}
+
+	err := NewConfigValidator().Validate(cfg)
+	if err == nil || !strings.Contains(err.Error(), "security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles.audit.assertFromRules") {
+		t.Fatalf("expected limit class digest assertion group preset explain assertion diff profile rule key validation error, got %v", err)
+	}
+}
+
+func TestSecurityConfigRuleRejectsEmptyLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleField(t *testing.T) {
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080},
+		Security: SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundles: map[string]LimitClassDigestExplainBundle{
+				"core": {Fields: []string{""}},
+			},
+		},
+	}
+
+	err := NewConfigValidator().Validate(cfg)
+	if err == nil || !strings.Contains(err.Error(), "security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundles.core.fields") {
+		t.Fatalf("expected assertion diff profile explain bundle validation error, got %v", err)
+	}
+}
+
+func TestSecurityConfigRuleRejectsUnknownLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfileBundleRef(t *testing.T) {
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080},
+		Security: SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfiles: map[string]LimitClassDigestExplainBundleDiffProfile{
+				"audit": {Bundles: []string{"missing"}},
+			},
+		},
+	}
+
+	err := NewConfigValidator().Validate(cfg)
+	if err == nil || !strings.Contains(err.Error(), "security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfiles.audit.bundles") {
+		t.Fatalf("expected assertion diff profile explain diff profile bundle validation error, got %v", err)
+	}
+}
+
+func TestSecurityConfigRuleRejectsUnknownLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfilePresetRef(t *testing.T) {
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080},
+		Security: SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfiles: map[string]LimitClassDigestExplainBundleDiffProfile{
+				"audit": {
+					AssertFromPresets: map[string][]string{
+						"expectedFromValues": {"missing"},
+					},
+				},
+			},
+		},
+	}
+
+	err := NewConfigValidator().Validate(cfg)
+	if err == nil || !strings.Contains(err.Error(), "security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfiles.audit.assertFromPresets.expectedFromValues") {
+		t.Fatalf("expected assertion diff profile explain diff profile preset ref validation error, got %v", err)
+	}
+}
+
+func TestSecurityConfigRuleRejectsEmptyLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleField(t *testing.T) {
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080},
+		Security: SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundles: map[string]LimitClassDigestExplainBundle{
+				"core": {Fields: []string{""}},
+			},
+		},
+	}
+
+	err := NewConfigValidator().Validate(cfg)
+	if err == nil || !strings.Contains(err.Error(), "security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundles.core.fields") {
+		t.Fatalf("expected explain-bundle diff profile explain bundle validation error, got %v", err)
+	}
+}
+
+func TestSecurityConfigRuleRejectsUnknownLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfileBundle(t *testing.T) {
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080},
+		Security: SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfiles: map[string]LimitClassDigestExplainBundleDiffProfile{
+				"audit": {
+					Bundles: []string{"missing"},
+				},
+			},
+		},
+	}
+
+	err := NewConfigValidator().Validate(cfg)
+	if err == nil || !strings.Contains(err.Error(), "security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfiles.audit.bundles") {
+		t.Fatalf("expected explain-bundle diff profile explain diff profile bundle ref validation error, got %v", err)
+	}
+}
+
+func TestSecurityConfigRuleRejectsEmptyLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleField(t *testing.T) {
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080},
+		Security: SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundles: map[string]LimitClassDigestExplainBundle{
+				"core": {Fields: []string{""}},
+			},
+		},
+	}
+
+	err := NewConfigValidator().Validate(cfg)
+	if err == nil || !strings.Contains(err.Error(), "security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundles.core.fields") {
+		t.Fatalf("expected newest explain-bundle diff profile explain-bundle validation error, got %v", err)
+	}
+}
+
+func TestSecurityConfigRuleRejectsUnknownLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfileBundle(t *testing.T) {
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080},
+		Security: SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfiles: map[string]LimitClassDigestExplainBundleDiffProfile{
+				"audit": {
+					Bundles: []string{"missing"},
+				},
+			},
+		},
+	}
+
+	err := NewConfigValidator().Validate(cfg)
+	if err == nil || !strings.Contains(err.Error(), "security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfiles.audit.bundles") {
+		t.Fatalf("expected newest explain-bundle diff profile explain diff profile bundle ref validation error, got %v", err)
+	}
+}
+
+func TestSecurityConfigRuleRejectsCyclicLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfileChain(t *testing.T) {
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080},
+		Security: SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfiles: map[string]LimitClassDigestExplainBundleDiffProfile{
+				"base":  {ProfileChain: []string{"audit"}},
+				"audit": {ProfileChain: []string{"base"}},
+			},
+		},
+	}
+
+	err := NewConfigValidator().Validate(cfg)
+	if err == nil || !strings.Contains(err.Error(), "security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfiles.") || !strings.Contains(err.Error(), ".profileChain") {
+		t.Fatalf("expected newest explain-bundle diff profile explain diff profile chain validation error, got %v", err)
+	}
+}
+
+func TestSecurityConfigRuleRejectsUnknownLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfilePresetRef(t *testing.T) {
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080},
+		Security: SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles: map[string]LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfile{
+				"audit": {
+					AssertFromPresets: map[string][]string{
+						"groups": {"missing"},
+					},
+				},
+			},
+		},
+	}
+
+	err := NewConfigValidator().Validate(cfg)
+	if err == nil || !strings.Contains(err.Error(), "security.limitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles.audit.assertFromPresets.groups") {
+		t.Fatalf("expected limit class digest assertion group preset explain assertion diff profile preset ref validation error, got %v", err)
 	}
 }
 

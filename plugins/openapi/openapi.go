@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bhangun/iket/pkg/app"
+	"github.com/bhangun/iket/pkg/config"
 	"github.com/bhangun/iket/pkg/plugin"
 
 	"gopkg.in/yaml.v3"
@@ -20,12 +22,14 @@ import (
 var swaggerUIFS embed.FS
 
 type OpenAPIPlugin struct {
-	specPath  string
-	specData  []byte
-	enabled   bool
-	servePath string
-	format    string // "yaml" or "json"
-	swaggerUI bool
+	specPath      string
+	specData      []byte
+	enabled       bool
+	servePath     string
+	format        string // "yaml" or "json"
+	swaggerUI     bool
+	mode          string // "static" or "generated"
+	gatewayConfig *config.Config
 	// Tag for reflection-based discovery
 	PluginName string `plugin:"type,openapi"`
 	// Health tracking
@@ -67,6 +71,19 @@ func (p *OpenAPIPlugin) Health() error {
 		return nil // Disabled plugins are considered healthy
 	}
 
+	if p.mode == "generated" {
+		if p.gatewayConfig == nil {
+			p.isHealthy = false
+			return fmt.Errorf("openapi generated mode not ready: missing active gateway config")
+		}
+		if len(p.specData) == 0 {
+			p.isHealthy = false
+			return fmt.Errorf("openapi generated spec data is empty")
+		}
+		p.isHealthy = true
+		return nil
+	}
+
 	if p.specPath == "" {
 		p.isHealthy = false
 		return fmt.Errorf("openapi plugin not properly configured: missing spec_path")
@@ -99,6 +116,12 @@ func (p *OpenAPIPlugin) Status() string {
 	return "unhealthy"
 }
 
+// SetGatewayConfig allows the gateway runtime to provide the active config for
+// generated mode without changing the shared plugin.Plugin interface.
+func (p *OpenAPIPlugin) SetGatewayConfig(cfg *config.Config) {
+	p.gatewayConfig = cfg
+}
+
 // Config options:
 //
 //	spec_path: string (required)
@@ -106,6 +129,12 @@ func (p *OpenAPIPlugin) Status() string {
 //	path: string (optional, default "/openapi")
 //	format: string ("yaml" or "json", default "yaml")
 //	swagger_ui: bool (optional, default false)
+//	mode: string ("static" or "generated", default "static")
+//	enabled_only: bool (generated mode only, default true)
+//	title: string (generated mode only)
+//	version: string (generated mode only)
+//	description: string (generated mode only)
+//	server_url: string (generated mode only)
 func (p *OpenAPIPlugin) Initialize(config map[string]interface{}) error {
 	enabled := true
 	if v, ok := config["enabled"].(bool); ok {
@@ -116,18 +145,6 @@ func (p *OpenAPIPlugin) Initialize(config map[string]interface{}) error {
 		p.isHealthy = true // Disabled plugins are healthy
 		return nil         // plugin is disabled
 	}
-	pathVal, ok := config["spec_path"].(string)
-	if !ok || pathVal == "" {
-		p.isHealthy = false
-		return nil // no spec path, plugin is a no-op
-	}
-	p.specPath = pathVal
-	data, err := os.ReadFile(pathVal)
-	if err != nil {
-		p.isHealthy = false
-		return err
-	}
-	p.specData = data
 	p.servePath = "/openapi"
 	if v, ok := config["path"].(string); ok && v != "" {
 		p.servePath = v
@@ -140,6 +157,55 @@ func (p *OpenAPIPlugin) Initialize(config map[string]interface{}) error {
 	if v, ok := config["swagger_ui"].(bool); ok {
 		p.swaggerUI = v
 	}
+	p.mode = "static"
+	if v, ok := config["mode"].(string); ok && strings.TrimSpace(v) != "" {
+		p.mode = strings.ToLower(strings.TrimSpace(v))
+	}
+
+	if p.mode == "generated" {
+		if p.gatewayConfig == nil {
+			p.isHealthy = false
+			return fmt.Errorf("openapi generated mode requires active gateway config")
+		}
+		enabledOnly := true
+		if v, ok := config["enabled_only"].(bool); ok {
+			enabledOnly = v
+		}
+		specData, err := GenerateOpenAPISpec(p.gatewayConfig, GeneratorOptions{
+			Title:       stringConfig(config, "title", "Iket Generated API"),
+			Version:     stringConfig(config, "version", app.Version),
+			Description: stringConfig(config, "description", "Generated from active Iket service routes."),
+			ServerURL:   stringConfig(config, "server_url", "/"),
+			EnabledOnly: enabledOnly,
+		})
+		if err != nil {
+			p.isHealthy = false
+			return err
+		}
+		p.specPath = ""
+		p.specData = specData
+		p.isHealthy = true
+		p.loadTime = time.Now()
+		return nil
+	}
+
+	if p.mode != "static" {
+		p.isHealthy = false
+		return fmt.Errorf("unsupported openapi mode %q", p.mode)
+	}
+
+	pathVal, ok := config["spec_path"].(string)
+	if !ok || pathVal == "" {
+		p.isHealthy = false
+		return nil // no spec path, plugin is a no-op
+	}
+	p.specPath = pathVal
+	data, err := os.ReadFile(pathVal)
+	if err != nil {
+		p.isHealthy = false
+		return err
+	}
+	p.specData = data
 	p.isHealthy = true
 	p.loadTime = time.Now()
 	return nil
@@ -230,4 +296,11 @@ func swaggerUIHTML(specPath, format string) string {
   </script>
 </body>
 </html>`
+}
+
+func stringConfig(config map[string]interface{}, key string, fallback string) string {
+	if value, ok := config[key].(string); ok && strings.TrimSpace(value) != "" {
+		return strings.TrimSpace(value)
+	}
+	return fallback
 }

@@ -13,9 +13,9 @@ type StorageConfig struct {
 
 func (s StorageConfig) EffectiveMode() string {
 	if strings.TrimSpace(s.Mode) == "" {
-		return "sqlite"
+		return StorageModeSQLite
 	}
-	return strings.ToLower(strings.TrimSpace(s.Mode))
+	return normalizeStorageMode(s.Mode)
 }
 
 func (s StorageConfig) EffectiveMirrorFiles() bool {

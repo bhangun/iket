@@ -101,6 +101,584 @@ func TestBFFRouteComposesParallelUpstreamResponses(t *testing.T) {
 	}
 }
 
+func TestBFFRouteRejectsMissingAgentContext(t *testing.T) {
+	upstreamCalled := false
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalled = true
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	cfg := bffTestConfig(config.RouterConfig{
+		Path:                "/dashboard",
+		Method:              http.MethodGet,
+		Protocol:            "bff",
+		RequireAgentContext: true,
+		AgentActionRisk:     "writes_data",
+		BFF: &config.BFFConfig{
+			Steps: []config.BFFStepConfig{
+				{
+					Name: "summary",
+					URL:  upstream.URL + "/summary",
+				},
+			},
+			ResponseFields: map[string]string{
+				"ok": "{{step.summary.json.ok}}",
+			},
+		},
+	})
+	gw := newBFFTestGateway(t, cfg)
+
+	req := httptest.NewRequest(http.MethodGet, "http://gateway.local/dashboard", nil)
+	rec := httptest.NewRecorder()
+	gw.GetRouter().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get(policyHitHeader) != "agent_context" {
+		t.Fatalf("expected agent context policy hit, got %q", rec.Header().Get(policyHitHeader))
+	}
+	if upstreamCalled {
+		t.Fatalf("expected BFF upstream not to be called for missing agent context")
+	}
+}
+
+func TestBFFRouteRejectsMissingAgentActionID(t *testing.T) {
+	upstreamCalled := false
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalled = true
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	cfg := bffTestConfig(config.RouterConfig{
+		Path:                 "/dashboard",
+		Method:               http.MethodGet,
+		Protocol:             "bff",
+		RequireAgentActionID: true,
+		AgentActionRisk:      "writes_data",
+		BFF: &config.BFFConfig{
+			Steps: []config.BFFStepConfig{
+				{
+					Name: "summary",
+					URL:  upstream.URL + "/summary",
+				},
+			},
+			ResponseFields: map[string]string{
+				"ok": "{{step.summary.json.ok}}",
+			},
+		},
+	})
+	gw := newBFFTestGateway(t, cfg)
+
+	req := httptest.NewRequest(http.MethodGet, "http://gateway.local/dashboard", nil)
+	rec := httptest.NewRecorder()
+	gw.GetRouter().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get(policyHitHeader) != "agent_action_id" {
+		t.Fatalf("expected agent action id policy hit, got %q", rec.Header().Get(policyHitHeader))
+	}
+	if upstreamCalled {
+		t.Fatalf("expected BFF upstream not to be called for missing agent action id")
+	}
+}
+
+func TestBFFRouteIncludesAgentActionIDHeader(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	cfg := bffTestConfig(config.RouterConfig{
+		Path:                 "/dashboard",
+		Method:               http.MethodGet,
+		Protocol:             "bff",
+		RequireAgentActionID: true,
+		AgentActionIDHeaders: []string{"X-Action-Key"},
+		AgentActionRisk:      "read_only",
+		BFF: &config.BFFConfig{
+			Steps: []config.BFFStepConfig{
+				{
+					Name: "summary",
+					URL:  upstream.URL + "/summary",
+				},
+			},
+			ResponseFields: map[string]string{
+				"ok":              "{{step.summary.json.ok}}",
+				"agent_action_id": "{{agent_action_id}}",
+			},
+		},
+	})
+	gw := newBFFTestGateway(t, cfg)
+
+	req := httptest.NewRequest(http.MethodGet, "http://gateway.local/dashboard", nil)
+	req.Header.Set("X-Action-Key", "act-bff")
+	rec := httptest.NewRecorder()
+	gw.GetRouter().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get(agentActionIDHeader); got != "act-bff" {
+		t.Fatalf("expected normalized agent action id response header, got %q", got)
+	}
+	var payload map[string]interface{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("invalid json response: %v", err)
+	}
+	if got := payload["agent_action_id"]; got != "act-bff" {
+		t.Fatalf("expected agent action id in BFF payload, got %#v", got)
+	}
+}
+
+func TestBFFRouteRejectsDuplicateAgentActionID(t *testing.T) {
+	upstreamCalls := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalls++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	cfg := bffTestConfig(config.RouterConfig{
+		Path:                         "/dashboard",
+		Method:                       http.MethodGet,
+		Protocol:                     "bff",
+		RequireAgentActionID:         true,
+		RejectDuplicateAgentActionID: true,
+		AgentActionIDReplayWindow:    "5m",
+		AgentActionRisk:              "read_only",
+		BFF: &config.BFFConfig{
+			Steps: []config.BFFStepConfig{
+				{
+					Name: "summary",
+					URL:  upstream.URL + "/summary",
+				},
+			},
+			ResponseFields: map[string]string{
+				"ok": "{{step.summary.json.ok}}",
+			},
+		},
+	})
+	gw := newBFFTestGateway(t, cfg)
+
+	req := httptest.NewRequest(http.MethodGet, "http://gateway.local/dashboard", nil)
+	req.Header.Set(agentActionIDHeader, "act-bff-dup")
+	rec := httptest.NewRecorder()
+	gw.GetRouter().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected first request 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	duplicateReq := httptest.NewRequest(http.MethodGet, "http://gateway.local/dashboard", nil)
+	duplicateReq.Header.Set(agentActionIDHeader, "act-bff-dup")
+	duplicateRec := httptest.NewRecorder()
+	gw.GetRouter().ServeHTTP(duplicateRec, duplicateReq)
+
+	if duplicateRec.Code != http.StatusConflict {
+		t.Fatalf("expected duplicate request 409, got %d: %s", duplicateRec.Code, duplicateRec.Body.String())
+	}
+	if duplicateRec.Header().Get(policyHitHeader) != "agent_action_replay" {
+		t.Fatalf("expected agent action replay policy hit, got %q", duplicateRec.Header().Get(policyHitHeader))
+	}
+	if upstreamCalls != 1 {
+		t.Fatalf("expected only first BFF request to reach upstream, got %d calls", upstreamCalls)
+	}
+}
+
+func TestBFFRouteRejectsMissingAgentApproval(t *testing.T) {
+	upstreamCalled := false
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalled = true
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	cfg := bffTestConfig(config.RouterConfig{
+		Path:                 "/dashboard",
+		Method:               http.MethodGet,
+		Protocol:             "bff",
+		RequireAgentApproval: true,
+		AgentActionRisk:      "privileged",
+		BFF: &config.BFFConfig{
+			Steps: []config.BFFStepConfig{
+				{
+					Name: "summary",
+					URL:  upstream.URL + "/summary",
+				},
+			},
+			ResponseFields: map[string]string{
+				"ok": "{{step.summary.json.ok}}",
+			},
+		},
+	})
+	gw := newBFFTestGateway(t, cfg)
+
+	req := httptest.NewRequest(http.MethodGet, "http://gateway.local/dashboard", nil)
+	rec := httptest.NewRecorder()
+	gw.GetRouter().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get(policyHitHeader) != "agent_approval" {
+		t.Fatalf("expected agent approval policy hit, got %q", rec.Header().Get(policyHitHeader))
+	}
+	if upstreamCalled {
+		t.Fatalf("expected BFF upstream not to be called for missing agent approval")
+	}
+}
+
+func TestBFFRouteRejectsMissingAgentApprovalForRequiredRisk(t *testing.T) {
+	upstreamCalled := false
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalled = true
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	cfg := bffTestConfig(config.RouterConfig{
+		Path:                       "/dashboard",
+		Method:                     http.MethodGet,
+		Protocol:                   "bff",
+		AgentActionRisk:            "privileged",
+		AgentApprovalRequiredRisks: []string{"privileged", "sends_money"},
+		BFF: &config.BFFConfig{
+			Steps: []config.BFFStepConfig{
+				{
+					Name: "summary",
+					URL:  upstream.URL + "/summary",
+				},
+			},
+			ResponseFields: map[string]string{
+				"ok": "{{step.summary.json.ok}}",
+			},
+		},
+	})
+	gw := newBFFTestGateway(t, cfg)
+
+	req := httptest.NewRequest(http.MethodGet, "http://gateway.local/dashboard", nil)
+	rec := httptest.NewRecorder()
+	gw.GetRouter().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get(policyHitHeader) != "agent_approval" {
+		t.Fatalf("expected agent approval policy hit, got %q", rec.Header().Get(policyHitHeader))
+	}
+	if upstreamCalled {
+		t.Fatalf("expected BFF upstream not to be called for approval-required risk")
+	}
+}
+
+func TestBFFRouteRejectsMismatchedAgentApprovalActionIDBinding(t *testing.T) {
+	upstreamCalled := false
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalled = true
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	cfg := bffTestConfig(config.RouterConfig{
+		Path:                        "/dashboard",
+		Method:                      http.MethodGet,
+		Protocol:                    "bff",
+		RequireAgentActionID:        true,
+		RequireAgentApproval:        true,
+		BindAgentApprovalToActionID: true,
+		AgentActionRisk:             "privileged",
+		BFF: &config.BFFConfig{
+			Steps: []config.BFFStepConfig{
+				{
+					Name: "summary",
+					URL:  upstream.URL + "/summary",
+				},
+			},
+			ResponseFields: map[string]string{
+				"ok": "{{step.summary.json.ok}}",
+			},
+		},
+	})
+	gw := newBFFTestGateway(t, cfg)
+
+	req := httptest.NewRequest(http.MethodGet, "http://gateway.local/dashboard", nil)
+	req.Header.Set(agentActionIDHeader, "act-bff")
+	req.Header.Set("X-Agent-Approval-Id", "approval-bff")
+	req.Header.Set("X-Agent-Approved-By", "ops-lead")
+	req.Header.Set("X-Agent-Approved-Action-Id", "act-other")
+	rec := httptest.NewRecorder()
+	gw.GetRouter().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get(policyHitHeader) != "agent_approval" {
+		t.Fatalf("expected agent approval policy hit, got %q", rec.Header().Get(policyHitHeader))
+	}
+	if upstreamCalled {
+		t.Fatalf("expected BFF upstream not to be called for mismatched approval action id")
+	}
+}
+
+func TestBFFRouteRejectsStaleAgentApproval(t *testing.T) {
+	upstreamCalled := false
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalled = true
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	cfg := bffTestConfig(config.RouterConfig{
+		Path:                 "/dashboard",
+		Method:               http.MethodGet,
+		Protocol:             "bff",
+		RequireAgentApproval: true,
+		AgentApprovalMaxAge:  "5m",
+		AgentActionRisk:      "privileged",
+		BFF: &config.BFFConfig{
+			Steps: []config.BFFStepConfig{
+				{
+					Name: "summary",
+					URL:  upstream.URL + "/summary",
+				},
+			},
+			ResponseFields: map[string]string{
+				"ok": "{{step.summary.json.ok}}",
+			},
+		},
+	})
+	gw := newBFFTestGateway(t, cfg)
+
+	req := httptest.NewRequest(http.MethodGet, "http://gateway.local/dashboard", nil)
+	req.Header.Set("X-Agent-Approval-Id", "approval-bff")
+	req.Header.Set("X-Agent-Approved-By", "ops-lead")
+	req.Header.Set("X-Agent-Approval-Issued-At", time.Now().Add(-10*time.Minute).UTC().Format(time.RFC3339))
+	rec := httptest.NewRecorder()
+	gw.GetRouter().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get(policyHitHeader) != "agent_approval" {
+		t.Fatalf("expected agent approval policy hit, got %q", rec.Header().Get(policyHitHeader))
+	}
+	if upstreamCalled {
+		t.Fatalf("expected BFF upstream not to be called for stale approval")
+	}
+}
+
+func TestBFFRouteRejectsInvalidAgentApprovalSignature(t *testing.T) {
+	t.Setenv("IKET_BFF_APPROVAL_SIGNATURE_SECRET", "approval-secret")
+
+	upstreamCalled := false
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalled = true
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	route := config.RouterConfig{
+		Path:                          "/dashboard",
+		Method:                        http.MethodPost,
+		Protocol:                      "bff",
+		RequireAgentApproval:          true,
+		RequireAgentApprovalSignature: true,
+		AgentApprovalSignatureKeys: map[string]config.AgentApprovalSignatureKeyConfig{
+			"bff-v2": {SecretEnv: "IKET_BFF_APPROVAL_SIGNATURE_SECRET"},
+		},
+		AgentActionRisk: "privileged",
+		BFF: &config.BFFConfig{
+			Steps: []config.BFFStepConfig{
+				{
+					Name: "summary",
+					URL:  upstream.URL + "/summary",
+				},
+			},
+			ResponseFields: map[string]string{
+				"ok": "{{step.summary.json.ok}}",
+			},
+		},
+	}
+	cfg := bffTestConfig(route)
+	gw := newBFFTestGateway(t, cfg)
+
+	req := httptest.NewRequest(http.MethodPost, "http://gateway.local/dashboard", strings.NewReader(`{"filter":"secret"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Agent-Approval-Id", "approval-bff")
+	req.Header.Set("X-Agent-Approved-By", "ops-lead")
+	req.Header.Set("X-Agent-Approval-Key-Id", "bff-v2")
+	timestamp := time.Now().UTC().Format(time.RFC3339Nano)
+	req.Header.Set("X-Agent-Approval-Signature-Timestamp", timestamp)
+	req.Header.Set("X-Agent-Approval-Signature", testAgentApprovalSignature(t, "wrong-secret", timestamp, req, route))
+	rec := httptest.NewRecorder()
+	gw.GetRouter().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get(policyHitHeader) != "agent_approval" {
+		t.Fatalf("expected agent approval policy hit, got %q", rec.Header().Get(policyHitHeader))
+	}
+	if upstreamCalled {
+		t.Fatalf("expected BFF upstream not to be called for invalid approval signature")
+	}
+}
+
+func TestBFFRouteRejectsMismatchedAgentApprovalRiskBinding(t *testing.T) {
+	upstreamCalled := false
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalled = true
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	cfg := bffTestConfig(config.RouterConfig{
+		Path:                    "/dashboard",
+		Method:                  http.MethodGet,
+		Protocol:                "bff",
+		RequireAgentApproval:    true,
+		BindAgentApprovalToRisk: true,
+		AgentActionRisk:         "privileged",
+		BFF: &config.BFFConfig{
+			Steps: []config.BFFStepConfig{
+				{
+					Name: "summary",
+					URL:  upstream.URL + "/summary",
+				},
+			},
+			ResponseFields: map[string]string{
+				"ok": "{{step.summary.json.ok}}",
+			},
+		},
+	})
+	gw := newBFFTestGateway(t, cfg)
+
+	req := httptest.NewRequest(http.MethodGet, "http://gateway.local/dashboard", nil)
+	req.Header.Set("X-Agent-Approval-Id", "approval-bff")
+	req.Header.Set("X-Agent-Approved-By", "ops-lead")
+	req.Header.Set("X-Agent-Approved-Risk", "read_only")
+	rec := httptest.NewRecorder()
+	gw.GetRouter().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get(policyHitHeader) != "agent_approval" {
+		t.Fatalf("expected agent approval policy hit, got %q", rec.Header().Get(policyHitHeader))
+	}
+	if upstreamCalled {
+		t.Fatalf("expected BFF upstream not to be called for mismatched approval risk")
+	}
+}
+
+func TestBFFRouteRejectsMismatchedAgentApprovalContextBinding(t *testing.T) {
+	upstreamCalled := false
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalled = true
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	cfg := bffTestConfig(config.RouterConfig{
+		Path:                       "/dashboard",
+		Method:                     http.MethodGet,
+		Protocol:                   "bff",
+		RequireAgentContext:        true,
+		RequireAgentApproval:       true,
+		BindAgentApprovalToContext: true,
+		AgentActionRisk:            "privileged",
+		BFF: &config.BFFConfig{
+			Steps: []config.BFFStepConfig{
+				{
+					Name: "summary",
+					URL:  upstream.URL + "/summary",
+				},
+			},
+			ResponseFields: map[string]string{
+				"ok": "{{step.summary.json.ok}}",
+			},
+		},
+	})
+	gw := newBFFTestGateway(t, cfg)
+
+	req := httptest.NewRequest(http.MethodGet, "http://gateway.local/dashboard", nil)
+	req.Header.Set("X-Agent-Id", "agent-123")
+	req.Header.Set("X-Agent-Session", "sess-123")
+	req.Header.Set("X-Agent-Purpose", "rotate-secret")
+	req.Header.Set("X-Agent-Approval-Id", "approval-bff")
+	req.Header.Set("X-Agent-Approved-By", "ops-lead")
+	req.Header.Set("X-Agent-Approved-Agent-Id", "agent-other")
+	req.Header.Set("X-Agent-Approved-Session", "sess-123")
+	req.Header.Set("X-Agent-Approved-Purpose", "rotate-secret")
+	rec := httptest.NewRecorder()
+	gw.GetRouter().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get(policyHitHeader) != "agent_approval" {
+		t.Fatalf("expected agent approval policy hit, got %q", rec.Header().Get(policyHitHeader))
+	}
+	if upstreamCalled {
+		t.Fatalf("expected BFF upstream not to be called for mismatched approval context")
+	}
+}
+
+func TestBFFRouteRejectsMismatchedAgentApprovalRequestBodyHashBinding(t *testing.T) {
+	upstreamCalled := false
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalled = true
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	cfg := bffTestConfig(config.RouterConfig{
+		Path:                               "/dashboard",
+		Method:                             http.MethodPost,
+		Protocol:                           "bff",
+		RequireAgentApproval:               true,
+		BindAgentApprovalToRequestBodyHash: true,
+		AgentActionRisk:                    "privileged",
+		BFF: &config.BFFConfig{
+			Steps: []config.BFFStepConfig{
+				{
+					Name: "summary",
+					URL:  upstream.URL + "/summary",
+				},
+			},
+			ResponseFields: map[string]string{
+				"ok": "{{step.summary.json.ok}}",
+			},
+		},
+	})
+	gw := newBFFTestGateway(t, cfg)
+
+	req := httptest.NewRequest(http.MethodPost, "http://gateway.local/dashboard", strings.NewReader(`{"filter":"secret"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Agent-Approval-Id", "approval-bff")
+	req.Header.Set("X-Agent-Approved-By", "ops-lead")
+	req.Header.Set("X-Agent-Approved-Request-Body-SHA256", testRequestBodySHA256(`{"filter":"public"}`))
+	rec := httptest.NewRecorder()
+	gw.GetRouter().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get(policyHitHeader) != "agent_approval" {
+		t.Fatalf("expected agent approval policy hit, got %q", rec.Header().Get(policyHitHeader))
+	}
+	if upstreamCalled {
+		t.Fatalf("expected BFF upstream not to be called for mismatched approval request body hash")
+	}
+}
+
 func TestBFFRouteUsesRequestJSONTemplateValues(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {

@@ -170,12 +170,18 @@ func TestBuildGeneratedServiceYAMLIncludesRoutePolicies(t *testing.T) {
 	if route["auth_plugin"] != "apikey" {
 		t.Fatalf("expected auth_plugin apikey, got %#v", route["auth_plugin"])
 	}
+	if route["identityProjectionPreset"] != "service_identity" {
+		t.Fatalf("expected protected apikey route to default to service_identity projection, got %#v", route["identityProjectionPreset"])
+	}
 	if _, ok := route["cors"].(map[string]interface{}); !ok {
 		t.Fatalf("expected cors configuration to be present")
 	}
 	rateLimit := route["rateLimitPolicy"].(map[string]interface{})
 	if rateLimit["burst"] != 50 {
 		t.Fatalf("expected rate limit burst to be 50, got %#v", rateLimit["burst"])
+	}
+	if _, ok := cfg["identityProjectionPresets"].(map[string]interface{}); !ok {
+		t.Fatalf("expected top-level identityProjectionPresets catalog to be present")
 	}
 }
 
@@ -351,7 +357,30 @@ func TestBuildGeneratedServiceYAMLIncludesJWTAndOAuth2RoutePlugins(t *testing.T)
 			if route["requireAuth"] != true {
 				t.Fatalf("expected requireAuth true, got %#v", route["requireAuth"])
 			}
+			if route["identityProjectionPreset"] != "minimal_user" {
+				t.Fatalf("expected protected %s route to default to minimal_user projection, got %#v", tc.authPlugin, route["identityProjectionPreset"])
+			}
 		})
+	}
+}
+
+func TestBuildGeneratedServiceYAMLLeavesPublicRoutesWithoutIdentityProjectionPreset(t *testing.T) {
+	answers := newDefaultDockerWizardAnswers()
+	answers.AuthMode = "public"
+
+	text, err := buildGeneratedServiceYAML(answers)
+	if err != nil {
+		t.Fatalf("buildGeneratedServiceYAML returned error: %v", err)
+	}
+
+	var cfg map[string]interface{}
+	if err := yaml.Unmarshal([]byte(text), &cfg); err != nil {
+		t.Fatalf("failed to unmarshal generated service config: %v", err)
+	}
+
+	route := cfg["services"].([]interface{})[0].(map[string]interface{})["routes"].([]interface{})[0].(map[string]interface{})
+	if _, ok := route["identityProjectionPreset"]; ok {
+		t.Fatalf("did not expect public route to include identityProjectionPreset, got %#v", route["identityProjectionPreset"])
 	}
 }
 

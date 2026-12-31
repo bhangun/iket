@@ -1,14 +1,9 @@
 package api
 
 import (
-	"encoding/json"
-	"errors"
 	"fmt"
 	"github.com/bhangun/iket/pkg/config"
 	coreerrors "github.com/bhangun/iket/pkg/core/errors"
-	"io/fs"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -67,15 +62,60 @@ type proposalApproval struct {
 	CreatedAt  time.Time `json:"created_at"`
 }
 
+type configProposalDraft struct {
+	Action              string
+	Strategy            string
+	Proposer            string
+	Environment         string
+	PromotedFrom        string
+	SourceConfigHash    string
+	CanaryServices      []string
+	CanaryRoutes        []string
+	CanaryHeaders       []string
+	CanaryPercent       int
+	CanarySteps         []int
+	CanaryMinRequests   int
+	CanaryMaxErrorRate  float64
+	CanaryMaxP95Latency string
+	CanaryAutoReconcile bool
+	CanaryAutoInterval  string
+	CanaryAutoReviewer  string
+	Label               string
+	Note                string
+	ChangeRef           string
+	NotBefore           time.Time
+	RequiredApprovals   int
+	Summary             map[string]interface{}
+	Config              *config.Config
+}
+
 func saveConfigProposal(action, strategy, proposer, environment, promotedFrom, sourceConfigHash string, canaryServices, canaryRoutes, canaryHeaders []string, canaryPercent int, canarySteps []int, canaryMinRequests int, canaryMaxErrorRate float64, canaryMaxP95Latency string, canaryAutoReconcile bool, canaryAutoInterval, canaryAutoReviewer, label, note, changeRef string, notBefore time.Time, requiredApprovals int, summary map[string]interface{}, cfg *config.Config) (string, error) {
-	if cfg == nil {
+	return saveConfigProposalDraft(configProposalDraftFromArgs(action, strategy, proposer, environment, promotedFrom, sourceConfigHash, canaryServices, canaryRoutes, canaryHeaders, canaryPercent, canarySteps, canaryMinRequests, canaryMaxErrorRate, canaryMaxP95Latency, canaryAutoReconcile, canaryAutoInterval, canaryAutoReviewer, label, note, changeRef, notBefore, requiredApprovals, summary, cfg))
+}
+
+func (api *ManagementAPI) saveConfigProposal(action, strategy, proposer, environment, promotedFrom, sourceConfigHash string, canaryServices, canaryRoutes, canaryHeaders []string, canaryPercent int, canarySteps []int, canaryMinRequests int, canaryMaxErrorRate float64, canaryMaxP95Latency string, canaryAutoReconcile bool, canaryAutoInterval, canaryAutoReviewer, label, note, changeRef string, notBefore time.Time, requiredApprovals int, summary map[string]interface{}, cfg *config.Config) (string, error) {
+	return api.saveConfigProposalDraft(configProposalDraftFromArgs(action, strategy, proposer, environment, promotedFrom, sourceConfigHash, canaryServices, canaryRoutes, canaryHeaders, canaryPercent, canarySteps, canaryMinRequests, canaryMaxErrorRate, canaryMaxP95Latency, canaryAutoReconcile, canaryAutoInterval, canaryAutoReviewer, label, note, changeRef, notBefore, requiredApprovals, summary, cfg))
+}
+
+func saveConfigProposalWithStore(store AdminStore, action, strategy, proposer, environment, promotedFrom, sourceConfigHash string, canaryServices, canaryRoutes, canaryHeaders []string, canaryPercent int, canarySteps []int, canaryMinRequests int, canaryMaxErrorRate float64, canaryMaxP95Latency string, canaryAutoReconcile bool, canaryAutoInterval, canaryAutoReviewer, label, note, changeRef string, notBefore time.Time, requiredApprovals int, summary map[string]interface{}, cfg *config.Config) (string, error) {
+	return saveConfigProposalDraftWithStore(store, configProposalDraftFromArgs(action, strategy, proposer, environment, promotedFrom, sourceConfigHash, canaryServices, canaryRoutes, canaryHeaders, canaryPercent, canarySteps, canaryMinRequests, canaryMaxErrorRate, canaryMaxP95Latency, canaryAutoReconcile, canaryAutoInterval, canaryAutoReviewer, label, note, changeRef, notBefore, requiredApprovals, summary, cfg))
+}
+
+func saveConfigProposalDraft(draft configProposalDraft) (string, error) {
+	return saveConfigProposalDraftWithStore(defaultManagementAdminStore(), draft)
+}
+
+func (api *ManagementAPI) saveConfigProposalDraft(draft configProposalDraft) (string, error) {
+	return saveConfigProposalDraftWithStore(api.effectiveAdminStore(), draft)
+}
+
+func saveConfigProposalDraftWithStore(store AdminStore, draft configProposalDraft) (string, error) {
+	if draft.Config == nil {
 		return "", coreerrors.New(coreerrors.CodeConfigNotAvailable, "Configuration not available")
 	}
-	if err := os.MkdirAll(proposalsDir(), 0755); err != nil {
-		return "", err
-	}
+	store = adminStoreOrDefault(store)
 	id := fmt.Sprintf("prp-%s", time.Now().UTC().Format("20060102-150405.000000000"))
-	cloned, err := cloneConfig(cfg)
+	cloned, err := cloneConfig(draft.Config)
 	if err != nil {
 		return "", err
 	}
@@ -85,71 +125,101 @@ func saveConfigProposal(action, strategy, proposer, environment, promotedFrom, s
 	}
 	record := &configProposalRecord{
 		ID:                  id,
-		Action:              action,
+		Action:              draft.Action,
 		Status:              "pending",
-		CreatedBy:           strings.TrimSpace(proposer),
-		Environment:         strings.TrimSpace(environment),
-		PromotedFrom:        strings.TrimSpace(promotedFrom),
+		CreatedBy:           strings.TrimSpace(draft.Proposer),
+		Environment:         strings.TrimSpace(draft.Environment),
+		PromotedFrom:        strings.TrimSpace(draft.PromotedFrom),
 		ConfigHash:          configHash,
-		SourceConfigHash:    strings.TrimSpace(sourceConfigHash),
-		CanaryServices:      append([]string(nil), canaryServices...),
-		CanaryRoutes:        append([]string(nil), canaryRoutes...),
-		CanaryHeaders:       append([]string(nil), canaryHeaders...),
-		CanaryPercent:       canaryPercent,
-		CanarySteps:         append([]int(nil), canarySteps...),
-		CanaryMinRequests:   canaryMinRequests,
-		CanaryMaxErrorRate:  canaryMaxErrorRate,
-		CanaryMaxP95Latency: strings.TrimSpace(canaryMaxP95Latency),
-		CanaryAutoReconcile: canaryAutoReconcile,
-		CanaryAutoInterval:  strings.TrimSpace(canaryAutoInterval),
-		CanaryAutoReviewer:  strings.TrimSpace(canaryAutoReviewer),
-		Label:               strings.TrimSpace(label),
-		Note:                strings.TrimSpace(note),
-		ChangeRef:           strings.TrimSpace(changeRef),
-		Strategy:            strings.TrimSpace(strategy),
+		SourceConfigHash:    strings.TrimSpace(draft.SourceConfigHash),
+		CanaryServices:      append([]string(nil), draft.CanaryServices...),
+		CanaryRoutes:        append([]string(nil), draft.CanaryRoutes...),
+		CanaryHeaders:       append([]string(nil), draft.CanaryHeaders...),
+		CanaryPercent:       draft.CanaryPercent,
+		CanarySteps:         append([]int(nil), draft.CanarySteps...),
+		CanaryMinRequests:   draft.CanaryMinRequests,
+		CanaryMaxErrorRate:  draft.CanaryMaxErrorRate,
+		CanaryMaxP95Latency: strings.TrimSpace(draft.CanaryMaxP95Latency),
+		CanaryAutoReconcile: draft.CanaryAutoReconcile,
+		CanaryAutoInterval:  strings.TrimSpace(draft.CanaryAutoInterval),
+		CanaryAutoReviewer:  strings.TrimSpace(draft.CanaryAutoReviewer),
+		Label:               strings.TrimSpace(draft.Label),
+		Note:                strings.TrimSpace(draft.Note),
+		ChangeRef:           strings.TrimSpace(draft.ChangeRef),
+		Strategy:            strings.TrimSpace(draft.Strategy),
 		CreatedAt:           time.Now().UTC(),
-		NotBefore:           notBefore,
-		RequiredApprovals:   requiredApprovals,
-		Summary:             summary,
+		NotBefore:           draft.NotBefore,
+		RequiredApprovals:   draft.RequiredApprovals,
+		Summary:             draft.Summary,
 		Config:              cloned,
 	}
-	if err := saveConfigProposalRecord(record); err != nil {
+	if err := saveConfigProposalRecordWithStore(store, record); err != nil {
 		return "", err
 	}
 	return id, nil
 }
 
+func configProposalDraftFromArgs(action, strategy, proposer, environment, promotedFrom, sourceConfigHash string, canaryServices, canaryRoutes, canaryHeaders []string, canaryPercent int, canarySteps []int, canaryMinRequests int, canaryMaxErrorRate float64, canaryMaxP95Latency string, canaryAutoReconcile bool, canaryAutoInterval, canaryAutoReviewer, label, note, changeRef string, notBefore time.Time, requiredApprovals int, summary map[string]interface{}, cfg *config.Config) configProposalDraft {
+	return configProposalDraft{
+		Action:              action,
+		Strategy:            strategy,
+		Proposer:            proposer,
+		Environment:         environment,
+		PromotedFrom:        promotedFrom,
+		SourceConfigHash:    sourceConfigHash,
+		CanaryServices:      canaryServices,
+		CanaryRoutes:        canaryRoutes,
+		CanaryHeaders:       canaryHeaders,
+		CanaryPercent:       canaryPercent,
+		CanarySteps:         canarySteps,
+		CanaryMinRequests:   canaryMinRequests,
+		CanaryMaxErrorRate:  canaryMaxErrorRate,
+		CanaryMaxP95Latency: canaryMaxP95Latency,
+		CanaryAutoReconcile: canaryAutoReconcile,
+		CanaryAutoInterval:  canaryAutoInterval,
+		CanaryAutoReviewer:  canaryAutoReviewer,
+		Label:               label,
+		Note:                note,
+		ChangeRef:           changeRef,
+		NotBefore:           notBefore,
+		RequiredApprovals:   requiredApprovals,
+		Summary:             summary,
+		Config:              cfg,
+	}
+}
+
 func saveConfigProposalRecord(record *configProposalRecord) error {
+	return saveConfigProposalRecordWithStore(defaultManagementAdminStore(), record)
+}
+
+func (api *ManagementAPI) saveConfigProposalRecord(record *configProposalRecord) error {
+	return saveConfigProposalRecordWithStore(api.effectiveAdminStore(), record)
+}
+
+func saveConfigProposalRecordWithStore(store AdminStore, record *configProposalRecord) error {
 	if record == nil {
 		return fmt.Errorf("proposal not available")
 	}
-	if err := os.MkdirAll(proposalsDir(), 0755); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(record, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(proposalsDir(), record.ID+".json"), data, 0644)
+	store = adminStoreOrDefault(store)
+	_, err := store.WriteJSONRecord(AdminCollectionProposals, record.ID, record)
+	return err
 }
 
 func listConfigProposals() ([]map[string]interface{}, error) {
-	if err := os.MkdirAll(proposalsDir(), 0755); err != nil {
-		return nil, err
-	}
-	files, err := os.ReadDir(proposalsDir())
+	return listConfigProposalsWithStore(defaultManagementAdminStore())
+}
+
+func (api *ManagementAPI) listConfigProposals() ([]map[string]interface{}, error) {
+	return listConfigProposalsWithStore(api.effectiveAdminStore())
+}
+
+func listConfigProposalsWithStore(store AdminStore) ([]map[string]interface{}, error) {
+	records, err := listAdminJSONRecordValues[configProposalRecord](store, AdminCollectionProposals)
 	if err != nil {
 		return nil, err
 	}
-	proposals := make([]map[string]interface{}, 0)
-	for _, file := range files {
-		if file.IsDir() || filepath.Ext(file.Name()) != ".json" {
-			continue
-		}
-		record, err := loadConfigProposal(strings.TrimSuffix(file.Name(), ".json"))
-		if err != nil {
-			continue
-		}
+	proposals := make([]map[string]interface{}, 0, len(records))
+	for _, record := range records {
 		serviceCount := 0
 		routeCount := 0
 		if record.Config != nil {
@@ -191,8 +261,8 @@ func listConfigProposals() ([]map[string]interface{}, error) {
 			"service_count":          serviceCount,
 			"route_count":            routeCount,
 			"revision_id":            record.RevisionID,
-			"approval_count":         proposalApprovalCount(nil, record),
-			"required_approvals":     requiredProposalApprovers(nil, record),
+			"approval_count":         proposalApprovalCount(nil, &record),
+			"required_approvals":     requiredProposalApprovers(nil, &record),
 		})
 	}
 	sort.SliceStable(proposals, func(i, j int) bool {
@@ -202,16 +272,20 @@ func listConfigProposals() ([]map[string]interface{}, error) {
 }
 
 func loadConfigProposal(id string) (*configProposalRecord, error) {
-	data, err := os.ReadFile(filepath.Join(proposalsDir(), id+".json"))
+	return loadConfigProposalWithStore(defaultManagementAdminStore(), id)
+}
+
+func (api *ManagementAPI) loadConfigProposal(id string) (*configProposalRecord, error) {
+	return loadConfigProposalWithStore(api.effectiveAdminStore(), id)
+}
+
+func loadConfigProposalWithStore(store AdminStore, id string) (*configProposalRecord, error) {
+	record, err := readAdminJSONRecordValue[configProposalRecord](store, AdminCollectionProposals, id)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
+		if isAdminRecordNotFound(err) {
 			return nil, coreerrors.New(coreerrors.CodeProposalNotFound, "Proposal not found")
 		}
 		return nil, err
 	}
-	var record configProposalRecord
-	if err := json.Unmarshal(data, &record); err != nil {
-		return nil, err
-	}
-	return &record, nil
+	return record, nil
 }

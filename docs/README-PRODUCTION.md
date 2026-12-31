@@ -18,7 +18,7 @@ After a standard installation, your production environment should look like this
 ```
 ~/.iket/
 ├── config.yaml          # Gateway Server configuration
-├── cli-config.yaml      # Iket CLI configuration
+├── cli-config.yaml      # iket management context configuration
 └── certs/               # mTLS certificates
     ├── ca.crt           # Root CA certificate
     ├── ca.key           # Root CA private key (KEEP SECURE)
@@ -133,6 +133,8 @@ docker-compose run cli gateway status
 
 ### Monitoring
 - **Prometheus**: Metrics available at `:8080/metrics`.
+- **Checkpoint Lag, Heartbeat & Lease**: Durable policy incident history checkpoint gauges expose pending event count, oldest pending lag, attention state, one-hot status, last heartbeat timestamp/age, heartbeat-missing/stale state, active/missing/expired lease state, lease renewal recommendation, and lease expiry seconds per consumer for agent/job monitoring.
+- **Checkpoint Lease Alert Policies**: `security.mutationPolicy.policyIncidentHistoryCheckpointAlertPolicies` can match `leaseMissing`, `leaseExpired`, policy-owned `leaseRenewWithin` windows, and `leaseRenewalRecommended` in addition to status, backlog, lag, heartbeat, owner, and purpose triggers. Policies can also carry `runbookUrl`, `escalationTeam`, `serviceTier`, `businessImpact`, and `remediationHint` so catalog, summary, and notification payloads include response context.
 - **Structured Logging**: JSON logs for easy ingestion by ELK or Loki.
 - **Health Checks**: Integrated Docker health checks.
 

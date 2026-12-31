@@ -21,6 +21,7 @@ import (
 	coreerrors "github.com/bhangun/iket/pkg/core/errors"
 	gatewaypkg "github.com/bhangun/iket/pkg/core/gateway"
 	"github.com/bhangun/iket/pkg/logging"
+	metricspkg "github.com/bhangun/iket/pkg/metrics"
 	"github.com/bhangun/iket/pkg/plugin"
 	apikeyplugin "github.com/bhangun/iket/pkg/plugin/apikey"
 	"github.com/gorilla/mux"
@@ -36,6 +37,1684 @@ func newNotificationTestServer(t *testing.T, handler http.HandlerFunc) *httptest
 	}()
 	server = httptest.NewServer(handler)
 	return server
+}
+
+func TestGatewayPolicyIncidentHistoryCheckpointHealthSummaryGroupsByOwnerAndPurpose(t *testing.T) {
+	views := []gatewayPolicyIncidentHistoryCheckpointView{
+		{
+			Consumer:                "agent-history",
+			Owner:                   "platform-guardrails",
+			Purpose:                 "incident-sync",
+			Status:                  "pending",
+			HasPending:              true,
+			PendingEvents:           3,
+			LagSeconds:              120,
+			LeaseActive:             true,
+			LeaseRenewalRecommended: true,
+			AttentionRequired:       true,
+			AttentionReasons:        []string{"pending_events", "lease_renewal_recommended"},
+			AlertSeverity:           "critical",
+			AlertPolicyMatches: []gatewayPolicyIncidentHistoryCheckpointAlertPolicyMatch{
+				{
+					Name:           "platform-incident-sync",
+					Severity:       "critical",
+					Owner:          "platform-guardrails",
+					Purpose:        "incident-sync",
+					EscalationTeam: "platform-oncall",
+					ServiceTier:    "tier-0",
+					Reasons:        []string{"min_pending", "heartbeat_after"},
+				},
+			},
+		},
+		{
+			Consumer:          "risk-export",
+			Owner:             "risk",
+			Purpose:           "incident-sync",
+			Status:            "caught_up",
+			LeaseExpired:      true,
+			AttentionRequired: true,
+			AttentionReasons:  []string{"lease_expired"},
+			AlertSeverity:     "elevated",
+			AlertPolicyMatches: []gatewayPolicyIncidentHistoryCheckpointAlertPolicyMatch{
+				{
+					Name:           "risk-expired-lease",
+					Severity:       "elevated",
+					Owner:          "risk",
+					Purpose:        "incident-sync",
+					EscalationTeam: "risk-oncall",
+					ServiceTier:    "tier-1",
+					Reasons:        []string{"lease_expired"},
+				},
+			},
+		},
+		{
+			Consumer:           "orphaned-agent",
+			Status:             "cursor_missing",
+			HeartbeatMissing:   true,
+			LastSeenAgeSeconds: 600,
+			LeaseMissing:       true,
+			AttentionRequired:  true,
+			AttentionReasons:   []string{"cursor_missing", "heartbeat_missing"},
+		},
+	}
+
+	summary := buildGatewayPolicyIncidentHistoryCheckpointHealthSummary(views, len(views))
+	if summary.ActiveLeases != 1 || summary.MissingLeases != 1 || summary.ExpiredLeases != 1 || summary.LeaseRenewalRecommendedCheckpoints != 1 {
+		t.Fatalf("unexpected summary lease counts: %+v", summary)
+	}
+	if checkpointAttentionReasonCount(summary.AttentionReasonCounts, "pending_events") != 1 || checkpointAttentionReasonCount(summary.AttentionReasonCounts, "lease_renewal_recommended") != 1 || checkpointAttentionReasonCount(summary.AttentionReasonCounts, "lease_expired") != 1 || checkpointAttentionReasonCount(summary.AttentionReasonCounts, "cursor_missing") != 1 || checkpointAttentionReasonCount(summary.AttentionReasonCounts, "heartbeat_missing") != 1 {
+		t.Fatalf("unexpected summary attention reason counts: %+v", summary.AttentionReasonCounts)
+	}
+	if checkpointCountBucketCount(summary.AlertSeverityCounts, "critical") != 1 || checkpointCountBucketCount(summary.AlertSeverityCounts, "elevated") != 1 || len(summary.AlertSeverityCounts) != 2 || summary.AlertSeverityCounts[0].Value != "critical" || summary.AlertSeverityCounts[1].Value != "elevated" {
+		t.Fatalf("unexpected summary alert severity counts: %+v", summary.AlertSeverityCounts)
+	}
+	if checkpointCountBucketCount(summary.AlertPolicyReasonCounts, "min_pending") != 1 || checkpointCountBucketCount(summary.AlertPolicyReasonCounts, "heartbeat_after") != 1 || checkpointCountBucketCount(summary.AlertPolicyReasonCounts, "lease_expired") != 1 || len(summary.AlertPolicyReasonCounts) != 3 {
+		t.Fatalf("unexpected summary alert policy reason counts: %+v", summary.AlertPolicyReasonCounts)
+	}
+	if checkpointCountBucketCount(summary.AlertPolicyEscalationTeamCounts, "platform-oncall") != 1 || checkpointCountBucketCount(summary.AlertPolicyEscalationTeamCounts, "risk-oncall") != 1 || len(summary.AlertPolicyEscalationTeamCounts) != 2 {
+		t.Fatalf("unexpected summary alert policy escalation team counts: %+v", summary.AlertPolicyEscalationTeamCounts)
+	}
+	if checkpointCountBucketCount(summary.AlertPolicyServiceTierCounts, "tier-0") != 1 || checkpointCountBucketCount(summary.AlertPolicyServiceTierCounts, "tier-1") != 1 || len(summary.AlertPolicyServiceTierCounts) != 2 {
+		t.Fatalf("unexpected summary alert policy service tier counts: %+v", summary.AlertPolicyServiceTierCounts)
+	}
+	platformTeamGroup := findCheckpointFleetGroupSummary(t, summary.AlertPolicyEscalationTeamSummary, "platform-oncall")
+	if platformTeamGroup.Missing || platformTeamGroup.Checkpoints != 1 || platformTeamGroup.AttentionCheckpoints != 1 || platformTeamGroup.ActiveLeases != 1 || platformTeamGroup.LeaseRenewalRecommendedCheckpoints != 1 || platformTeamGroup.PendingCheckpoints != 1 || platformTeamGroup.TotalPendingEvents != 3 || checkpointCountBucketCount(platformTeamGroup.AlertPolicyServiceTierCounts, "tier-0") != 1 || checkpointCountBucketCount(platformTeamGroup.AlertPolicyReasonCounts, "min_pending") != 1 || len(platformTeamGroup.AlertPolicyMatches) != 1 || findCheckpointAlertPolicySummary(t, platformTeamGroup.AlertPolicyMatches, "platform-incident-sync").Severity != "critical" {
+		t.Fatalf("unexpected platform escalation team summary: %+v", platformTeamGroup)
+	}
+	riskTeamGroup := findCheckpointFleetGroupSummary(t, summary.AlertPolicyEscalationTeamSummary, "risk-oncall")
+	if riskTeamGroup.Missing || riskTeamGroup.Checkpoints != 1 || riskTeamGroup.AttentionCheckpoints != 1 || riskTeamGroup.ExpiredLeases != 1 || riskTeamGroup.StatusCounts["caught_up"] != 1 || checkpointCountBucketCount(riskTeamGroup.AlertPolicyServiceTierCounts, "tier-1") != 1 || checkpointCountBucketCount(riskTeamGroup.AlertPolicyReasonCounts, "lease_expired") != 1 || len(riskTeamGroup.AlertPolicyMatches) != 1 || findCheckpointAlertPolicySummary(t, riskTeamGroup.AlertPolicyMatches, "risk-expired-lease").Severity != "elevated" {
+		t.Fatalf("unexpected risk escalation team summary: %+v", riskTeamGroup)
+	}
+	tier0Group := findCheckpointFleetGroupSummary(t, summary.AlertPolicyServiceTierSummary, "tier-0")
+	if tier0Group.Missing || tier0Group.Checkpoints != 1 || tier0Group.AttentionCheckpoints != 1 || tier0Group.ActiveLeases != 1 || checkpointCountBucketCount(tier0Group.AlertPolicyEscalationTeamCounts, "platform-oncall") != 1 || checkpointCountBucketCount(tier0Group.AlertPolicyReasonCounts, "heartbeat_after") != 1 || len(tier0Group.AlertPolicyMatches) != 1 || findCheckpointAlertPolicySummary(t, tier0Group.AlertPolicyMatches, "platform-incident-sync").Severity != "critical" {
+		t.Fatalf("unexpected tier-0 alert policy summary: %+v", tier0Group)
+	}
+	tier1Group := findCheckpointFleetGroupSummary(t, summary.AlertPolicyServiceTierSummary, "tier-1")
+	if tier1Group.Missing || tier1Group.Checkpoints != 1 || tier1Group.AttentionCheckpoints != 1 || tier1Group.ExpiredLeases != 1 || checkpointCountBucketCount(tier1Group.AlertPolicyEscalationTeamCounts, "risk-oncall") != 1 || checkpointCountBucketCount(tier1Group.AlertPolicyReasonCounts, "lease_expired") != 1 || len(tier1Group.AlertPolicyMatches) != 1 || findCheckpointAlertPolicySummary(t, tier1Group.AlertPolicyMatches, "risk-expired-lease").Severity != "elevated" {
+		t.Fatalf("unexpected tier-1 alert policy summary: %+v", tier1Group)
+	}
+	platformPolicy := findCheckpointAlertPolicySummary(t, summary.AlertPolicyMatches, "platform-incident-sync")
+	if platformPolicy.Severity != "critical" || platformPolicy.Owner != "platform-guardrails" || platformPolicy.Purpose != "incident-sync" || platformPolicy.Checkpoints != 1 || !checkpointAlertPolicySummaryHasReason(platformPolicy, "min_pending") || !checkpointAlertPolicySummaryHasReason(platformPolicy, "heartbeat_after") {
+		t.Fatalf("unexpected platform alert policy summary: %+v", platformPolicy)
+	}
+	riskPolicy := findCheckpointAlertPolicySummary(t, summary.AlertPolicyMatches, "risk-expired-lease")
+	if riskPolicy.Severity != "elevated" || riskPolicy.Owner != "risk" || riskPolicy.Purpose != "incident-sync" || riskPolicy.Checkpoints != 1 || !checkpointAlertPolicySummaryHasReason(riskPolicy, "lease_expired") {
+		t.Fatalf("unexpected risk alert policy summary: %+v", riskPolicy)
+	}
+	ownerGroup := findCheckpointFleetGroupSummary(t, summary.OwnerSummary, "platform-guardrails")
+	if ownerGroup.Missing || ownerGroup.Checkpoints != 1 || ownerGroup.AttentionCheckpoints != 1 || ownerGroup.ActiveLeases != 1 || ownerGroup.MissingLeases != 0 || ownerGroup.ExpiredLeases != 0 || ownerGroup.LeaseRenewalRecommendedCheckpoints != 1 || ownerGroup.PendingCheckpoints != 1 || ownerGroup.TotalPendingEvents != 3 || ownerGroup.MaxPendingEvents != 3 || ownerGroup.MaxLagSeconds != 120 || ownerGroup.StatusCounts["pending"] != 1 {
+		t.Fatalf("unexpected platform owner group: %+v", ownerGroup)
+	}
+	if checkpointAttentionReasonCount(ownerGroup.AttentionReasonCounts, "pending_events") != 1 || checkpointAttentionReasonCount(ownerGroup.AttentionReasonCounts, "lease_renewal_recommended") != 1 {
+		t.Fatalf("unexpected platform owner attention reason counts: %+v", ownerGroup.AttentionReasonCounts)
+	}
+	if checkpointCountBucketCount(ownerGroup.AlertSeverityCounts, "critical") != 1 || len(ownerGroup.AlertSeverityCounts) != 1 {
+		t.Fatalf("unexpected platform owner alert severity counts: %+v", ownerGroup.AlertSeverityCounts)
+	}
+	if checkpointCountBucketCount(ownerGroup.AlertPolicyReasonCounts, "min_pending") != 1 || checkpointCountBucketCount(ownerGroup.AlertPolicyReasonCounts, "heartbeat_after") != 1 || len(ownerGroup.AlertPolicyReasonCounts) != 2 {
+		t.Fatalf("unexpected platform owner alert policy reason counts: %+v", ownerGroup.AlertPolicyReasonCounts)
+	}
+	if checkpointCountBucketCount(ownerGroup.AlertPolicyEscalationTeamCounts, "platform-oncall") != 1 || len(ownerGroup.AlertPolicyEscalationTeamCounts) != 1 {
+		t.Fatalf("unexpected platform owner alert policy escalation team counts: %+v", ownerGroup.AlertPolicyEscalationTeamCounts)
+	}
+	if checkpointCountBucketCount(ownerGroup.AlertPolicyServiceTierCounts, "tier-0") != 1 || len(ownerGroup.AlertPolicyServiceTierCounts) != 1 {
+		t.Fatalf("unexpected platform owner alert policy service tier counts: %+v", ownerGroup.AlertPolicyServiceTierCounts)
+	}
+	ownerPlatformPolicy := findCheckpointAlertPolicySummary(t, ownerGroup.AlertPolicyMatches, "platform-incident-sync")
+	if len(ownerGroup.AlertPolicyMatches) != 1 || ownerPlatformPolicy.Severity != "critical" || ownerPlatformPolicy.Checkpoints != 1 || !checkpointAlertPolicySummaryHasReason(ownerPlatformPolicy, "min_pending") || !checkpointAlertPolicySummaryHasReason(ownerPlatformPolicy, "heartbeat_after") {
+		t.Fatalf("unexpected platform owner alert policy matches: %+v", ownerGroup.AlertPolicyMatches)
+	}
+	missingOwnerGroup := findCheckpointFleetGroupSummary(t, summary.OwnerSummary, "")
+	if !missingOwnerGroup.Missing || missingOwnerGroup.Checkpoints != 1 || missingOwnerGroup.AttentionCheckpoints != 1 || missingOwnerGroup.ActiveLeases != 0 || missingOwnerGroup.MissingLeases != 1 || missingOwnerGroup.ExpiredLeases != 0 || missingOwnerGroup.CursorMissingCheckpoints != 1 || missingOwnerGroup.HeartbeatAttentionCheckpoints != 1 || missingOwnerGroup.MaxLastSeenAgeSeconds != 600 || missingOwnerGroup.StatusCounts["cursor_missing"] != 1 {
+		t.Fatalf("unexpected missing owner group: %+v", missingOwnerGroup)
+	}
+	if checkpointAttentionReasonCount(missingOwnerGroup.AttentionReasonCounts, "cursor_missing") != 1 || checkpointAttentionReasonCount(missingOwnerGroup.AttentionReasonCounts, "heartbeat_missing") != 1 {
+		t.Fatalf("unexpected missing owner attention reason counts: %+v", missingOwnerGroup.AttentionReasonCounts)
+	}
+	if len(missingOwnerGroup.AlertSeverityCounts) != 0 {
+		t.Fatalf("unexpected missing owner alert severity counts: %+v", missingOwnerGroup.AlertSeverityCounts)
+	}
+	if len(missingOwnerGroup.AlertPolicyReasonCounts) != 0 {
+		t.Fatalf("unexpected missing owner alert policy reason counts: %+v", missingOwnerGroup.AlertPolicyReasonCounts)
+	}
+	if len(missingOwnerGroup.AlertPolicyEscalationTeamCounts) != 0 {
+		t.Fatalf("unexpected missing owner alert policy escalation team counts: %+v", missingOwnerGroup.AlertPolicyEscalationTeamCounts)
+	}
+	if len(missingOwnerGroup.AlertPolicyServiceTierCounts) != 0 {
+		t.Fatalf("unexpected missing owner alert policy service tier counts: %+v", missingOwnerGroup.AlertPolicyServiceTierCounts)
+	}
+	if len(missingOwnerGroup.AlertPolicyMatches) != 0 {
+		t.Fatalf("unexpected missing owner alert policy matches: %+v", missingOwnerGroup.AlertPolicyMatches)
+	}
+	purposeGroup := findCheckpointFleetGroupSummary(t, summary.PurposeSummary, "incident-sync")
+	if purposeGroup.Missing || purposeGroup.Checkpoints != 2 || purposeGroup.AttentionCheckpoints != 2 || purposeGroup.ActiveLeases != 1 || purposeGroup.MissingLeases != 0 || purposeGroup.ExpiredLeases != 1 || purposeGroup.LeaseRenewalRecommendedCheckpoints != 1 || purposeGroup.PendingCheckpoints != 1 || purposeGroup.TotalPendingEvents != 3 || purposeGroup.StatusCounts["pending"] != 1 || purposeGroup.StatusCounts["caught_up"] != 1 {
+		t.Fatalf("unexpected incident-sync purpose group: %+v", purposeGroup)
+	}
+	if checkpointAttentionReasonCount(purposeGroup.AttentionReasonCounts, "pending_events") != 1 || checkpointAttentionReasonCount(purposeGroup.AttentionReasonCounts, "lease_renewal_recommended") != 1 || checkpointAttentionReasonCount(purposeGroup.AttentionReasonCounts, "lease_expired") != 1 {
+		t.Fatalf("unexpected incident-sync purpose attention reason counts: %+v", purposeGroup.AttentionReasonCounts)
+	}
+	if checkpointCountBucketCount(purposeGroup.AlertSeverityCounts, "critical") != 1 || checkpointCountBucketCount(purposeGroup.AlertSeverityCounts, "elevated") != 1 || len(purposeGroup.AlertSeverityCounts) != 2 || purposeGroup.AlertSeverityCounts[0].Value != "critical" || purposeGroup.AlertSeverityCounts[1].Value != "elevated" {
+		t.Fatalf("unexpected incident-sync purpose alert severity counts: %+v", purposeGroup.AlertSeverityCounts)
+	}
+	if checkpointCountBucketCount(purposeGroup.AlertPolicyReasonCounts, "min_pending") != 1 || checkpointCountBucketCount(purposeGroup.AlertPolicyReasonCounts, "heartbeat_after") != 1 || checkpointCountBucketCount(purposeGroup.AlertPolicyReasonCounts, "lease_expired") != 1 || len(purposeGroup.AlertPolicyReasonCounts) != 3 {
+		t.Fatalf("unexpected incident-sync purpose alert policy reason counts: %+v", purposeGroup.AlertPolicyReasonCounts)
+	}
+	if checkpointCountBucketCount(purposeGroup.AlertPolicyEscalationTeamCounts, "platform-oncall") != 1 || checkpointCountBucketCount(purposeGroup.AlertPolicyEscalationTeamCounts, "risk-oncall") != 1 || len(purposeGroup.AlertPolicyEscalationTeamCounts) != 2 {
+		t.Fatalf("unexpected incident-sync purpose alert policy escalation team counts: %+v", purposeGroup.AlertPolicyEscalationTeamCounts)
+	}
+	if checkpointCountBucketCount(purposeGroup.AlertPolicyServiceTierCounts, "tier-0") != 1 || checkpointCountBucketCount(purposeGroup.AlertPolicyServiceTierCounts, "tier-1") != 1 || len(purposeGroup.AlertPolicyServiceTierCounts) != 2 {
+		t.Fatalf("unexpected incident-sync purpose alert policy service tier counts: %+v", purposeGroup.AlertPolicyServiceTierCounts)
+	}
+	purposePlatformPolicy := findCheckpointAlertPolicySummary(t, purposeGroup.AlertPolicyMatches, "platform-incident-sync")
+	purposeRiskPolicy := findCheckpointAlertPolicySummary(t, purposeGroup.AlertPolicyMatches, "risk-expired-lease")
+	if len(purposeGroup.AlertPolicyMatches) != 2 || purposePlatformPolicy.Severity != "critical" || purposePlatformPolicy.Checkpoints != 1 || !checkpointAlertPolicySummaryHasReason(purposePlatformPolicy, "heartbeat_after") || purposeRiskPolicy.Severity != "elevated" || purposeRiskPolicy.Checkpoints != 1 || !checkpointAlertPolicySummaryHasReason(purposeRiskPolicy, "lease_expired") {
+		t.Fatalf("unexpected incident-sync purpose alert policy matches: %+v", purposeGroup.AlertPolicyMatches)
+	}
+}
+
+func TestGatewayPolicyIncidentHistoryCheckpointTopAlertPolicyRows(t *testing.T) {
+	views := []gatewayPolicyIncidentHistoryCheckpointView{
+		{
+			Consumer:      "elevated-backlog",
+			PendingEvents: 99,
+			LagSeconds:    900,
+			AlertSeverity: "elevated",
+			AlertPolicyMatches: []gatewayPolicyIncidentHistoryCheckpointAlertPolicyMatch{
+				{Name: "elevated-backlog", Severity: "elevated", Reasons: []string{"min_pending"}},
+			},
+		},
+		{
+			Consumer:      "critical-heartbeat",
+			AlertSeverity: "critical",
+			AlertPolicyMatches: []gatewayPolicyIncidentHistoryCheckpointAlertPolicyMatch{
+				{Name: "critical-heartbeat", Severity: "critical", Reasons: []string{"heartbeat_after"}},
+			},
+		},
+		{
+			Consumer: "plain-pending",
+		},
+	}
+
+	rows := gatewayPolicyIncidentHistoryCheckpointTopAlertPolicyRows(views, 1)
+	if len(rows) != 1 || rows[0].Consumer != "critical-heartbeat" || rows[0].AlertSeverity != "critical" || len(rows[0].AlertPolicyMatches) != 1 || rows[0].AlertPolicyMatches[0].Name != "critical-heartbeat" {
+		t.Fatalf("unexpected top alert policy rows: %+v", rows)
+	}
+}
+
+func TestGatewayPolicyIncidentHistoryCheckpointListOptionsMinAlertSeverity(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints?min_alert_severity=ELEVATED", nil)
+	options, err := parseGatewayPolicyIncidentHistoryCheckpointListOptions(req)
+	if err != nil {
+		t.Fatalf("expected min alert severity query to parse, got %v", err)
+	}
+	if options.MinAlertSeverity != "elevated" {
+		t.Fatalf("expected normalized elevated severity, got %q", options.MinAlertSeverity)
+	}
+	if !gatewayPolicyIncidentHistoryCheckpointViewMatches(gatewayPolicyIncidentHistoryCheckpointView{AlertSeverity: "critical"}, options) {
+		t.Fatalf("expected critical checkpoint to match elevated floor")
+	}
+	if !gatewayPolicyIncidentHistoryCheckpointViewMatches(gatewayPolicyIncidentHistoryCheckpointView{AlertSeverity: "elevated"}, options) {
+		t.Fatalf("expected elevated checkpoint to match elevated floor")
+	}
+	if gatewayPolicyIncidentHistoryCheckpointViewMatches(gatewayPolicyIncidentHistoryCheckpointView{AlertSeverity: "warning"}, options) {
+		t.Fatalf("expected warning checkpoint to miss elevated floor")
+	}
+	if gatewayPolicyIncidentHistoryCheckpointViewMatches(gatewayPolicyIncidentHistoryCheckpointView{}, options) {
+		t.Fatalf("expected checkpoint without alert severity to miss elevated floor")
+	}
+
+	aliasReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints?min_severity=critical", nil)
+	aliasOptions, err := parseGatewayPolicyIncidentHistoryCheckpointListOptions(aliasReq)
+	if err != nil {
+		t.Fatalf("expected min severity alias to parse, got %v", err)
+	}
+	if aliasOptions.MinAlertSeverity != "critical" {
+		t.Fatalf("expected min_severity alias to populate critical floor, got %q", aliasOptions.MinAlertSeverity)
+	}
+
+	badReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints?min_alert_severity=urgent", nil)
+	if _, err := parseGatewayPolicyIncidentHistoryCheckpointListOptions(badReq); err == nil {
+		t.Fatalf("expected invalid min alert severity to fail")
+	}
+}
+
+func TestGatewayPolicyIncidentHistoryCheckpointListOptionsAlertPolicy(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints?alert_policy=platform-incident-sync", nil)
+	options, err := parseGatewayPolicyIncidentHistoryCheckpointListOptions(req)
+	if err != nil {
+		t.Fatalf("expected alert policy query to parse, got %v", err)
+	}
+	if options.AlertPolicy != "platform-incident-sync" {
+		t.Fatalf("expected alert policy filter to parse, got %q", options.AlertPolicy)
+	}
+	matchingView := gatewayPolicyIncidentHistoryCheckpointView{AlertPolicyMatches: []gatewayPolicyIncidentHistoryCheckpointAlertPolicyMatch{{Name: "platform-incident-sync"}}}
+	if !gatewayPolicyIncidentHistoryCheckpointViewMatches(matchingView, options) {
+		t.Fatalf("expected checkpoint with matching alert policy to match")
+	}
+	nonMatchingView := gatewayPolicyIncidentHistoryCheckpointView{AlertPolicyMatches: []gatewayPolicyIncidentHistoryCheckpointAlertPolicyMatch{{Name: "risk-backlog"}}}
+	if gatewayPolicyIncidentHistoryCheckpointViewMatches(nonMatchingView, options) {
+		t.Fatalf("expected checkpoint with different alert policy to miss")
+	}
+	if gatewayPolicyIncidentHistoryCheckpointViewMatches(gatewayPolicyIncidentHistoryCheckpointView{}, options) {
+		t.Fatalf("expected checkpoint without alert policy matches to miss")
+	}
+
+	aliasReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints?alert_policy_name=risk-backlog", nil)
+	aliasOptions, err := parseGatewayPolicyIncidentHistoryCheckpointListOptions(aliasReq)
+	if err != nil {
+		t.Fatalf("expected alert policy alias to parse, got %v", err)
+	}
+	if aliasOptions.AlertPolicy != "risk-backlog" {
+		t.Fatalf("expected alert policy name alias to parse, got %q", aliasOptions.AlertPolicy)
+	}
+}
+
+func TestGatewayPolicyIncidentHistoryCheckpointListOptionsAlertPolicyReason(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints?alert_policy_reason=HEARTBEAT_AFTER", nil)
+	options, err := parseGatewayPolicyIncidentHistoryCheckpointListOptions(req)
+	if err != nil {
+		t.Fatalf("expected alert policy reason query to parse, got %v", err)
+	}
+	if options.AlertPolicyReason != "heartbeat_after" {
+		t.Fatalf("expected normalized alert policy reason, got %q", options.AlertPolicyReason)
+	}
+	matchingView := gatewayPolicyIncidentHistoryCheckpointView{AlertPolicyMatches: []gatewayPolicyIncidentHistoryCheckpointAlertPolicyMatch{{Name: "platform-incident-sync", Reasons: []string{"heartbeat_after"}}}}
+	if !gatewayPolicyIncidentHistoryCheckpointViewMatches(matchingView, options) {
+		t.Fatalf("expected checkpoint with matching alert policy reason to match")
+	}
+	nonMatchingView := gatewayPolicyIncidentHistoryCheckpointView{AlertPolicyMatches: []gatewayPolicyIncidentHistoryCheckpointAlertPolicyMatch{{Name: "platform-incident-sync", Reasons: []string{"min_pending"}}}}
+	if gatewayPolicyIncidentHistoryCheckpointViewMatches(nonMatchingView, options) {
+		t.Fatalf("expected checkpoint with different alert policy reason to miss")
+	}
+	if gatewayPolicyIncidentHistoryCheckpointViewMatches(gatewayPolicyIncidentHistoryCheckpointView{}, options) {
+		t.Fatalf("expected checkpoint without alert policy matches to miss")
+	}
+
+	aliasReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints?alert_reason=status:pending", nil)
+	aliasOptions, err := parseGatewayPolicyIncidentHistoryCheckpointListOptions(aliasReq)
+	if err != nil {
+		t.Fatalf("expected alert reason alias to parse, got %v", err)
+	}
+	if aliasOptions.AlertPolicyReason != "status:pending" {
+		t.Fatalf("expected alert reason alias to populate status reason, got %q", aliasOptions.AlertPolicyReason)
+	}
+
+	badReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints?alert_policy_reason=status:unknown", nil)
+	if _, err := parseGatewayPolicyIncidentHistoryCheckpointListOptions(badReq); err == nil {
+		t.Fatalf("expected invalid alert policy reason to fail")
+	}
+}
+
+func TestGatewayPolicyIncidentHistoryCheckpointListOptionsAlertPolicyMetadata(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints?escalationTeam=Platform-OnCall&service_tier=Tier-0", nil)
+	options, err := parseGatewayPolicyIncidentHistoryCheckpointListOptions(req)
+	if err != nil {
+		t.Fatalf("expected alert policy metadata query to parse, got %v", err)
+	}
+	if options.EscalationTeam != "Platform-OnCall" || options.ServiceTier != "Tier-0" {
+		t.Fatalf("expected metadata filters to parse, got escalation_team=%q service_tier=%q", options.EscalationTeam, options.ServiceTier)
+	}
+	matchingView := gatewayPolicyIncidentHistoryCheckpointView{AlertPolicyMatches: []gatewayPolicyIncidentHistoryCheckpointAlertPolicyMatch{{
+		Name:           "platform-incident-sync",
+		EscalationTeam: "platform-oncall",
+		ServiceTier:    "tier-0",
+	}}}
+	if !gatewayPolicyIncidentHistoryCheckpointViewMatches(matchingView, options) {
+		t.Fatalf("expected checkpoint with matching alert policy metadata to match")
+	}
+	nonMatchingTeamView := gatewayPolicyIncidentHistoryCheckpointView{AlertPolicyMatches: []gatewayPolicyIncidentHistoryCheckpointAlertPolicyMatch{{
+		Name:           "platform-incident-sync",
+		EscalationTeam: "risk-oncall",
+		ServiceTier:    "tier-0",
+	}}}
+	if gatewayPolicyIncidentHistoryCheckpointViewMatches(nonMatchingTeamView, options) {
+		t.Fatalf("expected checkpoint with different escalation team to miss")
+	}
+	nonMatchingTierView := gatewayPolicyIncidentHistoryCheckpointView{AlertPolicyMatches: []gatewayPolicyIncidentHistoryCheckpointAlertPolicyMatch{{
+		Name:           "platform-incident-sync",
+		EscalationTeam: "platform-oncall",
+		ServiceTier:    "tier-1",
+	}}}
+	if gatewayPolicyIncidentHistoryCheckpointViewMatches(nonMatchingTierView, options) {
+		t.Fatalf("expected checkpoint with different service tier to miss")
+	}
+	if gatewayPolicyIncidentHistoryCheckpointViewMatches(gatewayPolicyIncidentHistoryCheckpointView{}, options) {
+		t.Fatalf("expected checkpoint without alert policy metadata to miss")
+	}
+
+	aliasReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints?escalation_team=platform-oncall&serviceTier=tier-0", nil)
+	aliasOptions, err := parseGatewayPolicyIncidentHistoryCheckpointListOptions(aliasReq)
+	if err != nil {
+		t.Fatalf("expected metadata aliases to parse, got %v", err)
+	}
+	if aliasOptions.EscalationTeam != "platform-oncall" || aliasOptions.ServiceTier != "tier-0" {
+		t.Fatalf("expected metadata aliases to parse, got escalation_team=%q service_tier=%q", aliasOptions.EscalationTeam, aliasOptions.ServiceTier)
+	}
+}
+
+func TestGatewayPolicyIncidentHistoryCheckpointListOptionsAttentionReason(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints?attention_reason=HEARTBEAT_STALE", nil)
+	options, err := parseGatewayPolicyIncidentHistoryCheckpointListOptions(req)
+	if err != nil {
+		t.Fatalf("expected attention reason query to parse, got %v", err)
+	}
+	if options.AttentionReason != "heartbeat_stale" {
+		t.Fatalf("expected normalized attention reason, got %q", options.AttentionReason)
+	}
+	matchingView := gatewayPolicyIncidentHistoryCheckpointView{AttentionReasons: []string{"heartbeat_stale", "alert_policy"}}
+	if !gatewayPolicyIncidentHistoryCheckpointViewMatches(matchingView, options) {
+		t.Fatalf("expected checkpoint with matching attention reason to match")
+	}
+	nonMatchingView := gatewayPolicyIncidentHistoryCheckpointView{AttentionReasons: []string{"lease_expired"}}
+	if gatewayPolicyIncidentHistoryCheckpointViewMatches(nonMatchingView, options) {
+		t.Fatalf("expected checkpoint with different attention reason to miss")
+	}
+	if gatewayPolicyIncidentHistoryCheckpointViewMatches(gatewayPolicyIncidentHistoryCheckpointView{}, options) {
+		t.Fatalf("expected checkpoint without attention reasons to miss")
+	}
+
+	badReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints?attention_reason=custom_reason", nil)
+	if _, err := parseGatewayPolicyIncidentHistoryCheckpointListOptions(badReq); err == nil {
+		t.Fatalf("expected invalid attention reason to fail")
+	}
+}
+
+func TestGatewayPolicyIncidentHistoryCheckpointAlertPolicyMatches(t *testing.T) {
+	view := gatewayPolicyIncidentHistoryCheckpointView{
+		Consumer:                "agent-history",
+		Owner:                   "platform-guardrails",
+		Purpose:                 "incident-sync",
+		Status:                  "pending",
+		HasPending:              true,
+		PendingEvents:           3,
+		LagSeconds:              180,
+		LastSeenAgeSeconds:      900,
+		LeaseActive:             true,
+		LeaseExpiresInSeconds:   120,
+		LeaseRenewalRecommended: true,
+		AttentionRequired:       true,
+		AttentionReasons:        []string{"pending_events"},
+	}
+	policies := []config.PolicyIncidentHistoryCheckpointAlertPolicy{
+		{
+			Name:            "platform-critical-backlog",
+			Owner:           "platform-guardrails",
+			Purpose:         "incident-sync",
+			Severity:        "critical",
+			MinPending:      2,
+			RunbookURL:      "https://runbooks.example.com/iket/checkpoints/platform-critical-backlog",
+			EscalationTeam:  "platform-oncall",
+			ServiceTier:     "tier-0",
+			BusinessImpact:  "incident automation may stall",
+			RemediationHint: "restart the checkpoint worker after confirming lease ownership",
+		},
+		{
+			Name:                    "platform-renewal-window",
+			Owner:                   "platform-guardrails",
+			Purpose:                 "incident-sync",
+			Severity:                "elevated",
+			LeaseRenewalRecommended: true,
+		},
+		{
+			Name:     "platform-attention-marker",
+			Owner:    "platform-guardrails",
+			Severity: "info",
+		},
+		{
+			Name:       "risk-backlog",
+			Owner:      "risk",
+			MinPending: 1,
+		},
+	}
+
+	matches := gatewayPolicyIncidentHistoryCheckpointAlertPolicyMatches(view, policies)
+	if len(matches) != 3 {
+		t.Fatalf("expected three checkpoint alert policy matches, got %+v", matches)
+	}
+	if matches[0].Name != "platform-critical-backlog" || matches[0].Severity != "critical" || len(matches[0].Reasons) != 1 || matches[0].Reasons[0] != "min_pending" {
+		t.Fatalf("unexpected critical policy match: %+v", matches[0])
+	}
+	if matches[0].RunbookURL != "https://runbooks.example.com/iket/checkpoints/platform-critical-backlog" || matches[0].EscalationTeam != "platform-oncall" || matches[0].ServiceTier != "tier-0" || matches[0].BusinessImpact != "incident automation may stall" || matches[0].RemediationHint != "restart the checkpoint worker after confirming lease ownership" {
+		t.Fatalf("unexpected critical policy metadata: %+v", matches[0])
+	}
+	if matches[1].Name != "platform-renewal-window" || matches[1].Severity != "elevated" || len(matches[1].Reasons) != 1 || matches[1].Reasons[0] != "lease_renewal_recommended" {
+		t.Fatalf("unexpected renewal policy match: %+v", matches[1])
+	}
+	if matches[2].Name != "platform-attention-marker" || matches[2].Severity != "info" || len(matches[2].Reasons) != 1 || matches[2].Reasons[0] != "attention_required" {
+		t.Fatalf("unexpected attention marker policy match: %+v", matches[2])
+	}
+	if got := gatewayPolicyIncidentHistoryCheckpointHighestAlertSeverity(matches); got != "critical" {
+		t.Fatalf("expected highest severity critical, got %q", got)
+	}
+
+	renewWithinView := view
+	renewWithinView.LeaseRenewalRecommended = false
+	renewWithinMatches := gatewayPolicyIncidentHistoryCheckpointAlertPolicyMatches(renewWithinView, []config.PolicyIncidentHistoryCheckpointAlertPolicy{{
+		Name:             "platform-renew-within",
+		Owner:            "platform-guardrails",
+		Purpose:          "incident-sync",
+		Severity:         "elevated",
+		LeaseRenewWithin: "5m",
+	}})
+	if len(renewWithinMatches) != 1 || renewWithinMatches[0].Name != "platform-renew-within" || len(renewWithinMatches[0].Reasons) != 1 || renewWithinMatches[0].Reasons[0] != "lease_renew_within" {
+		t.Fatalf("unexpected lease renew-within policy match: %+v", renewWithinMatches)
+	}
+
+	notDueRenewWithinView := view
+	notDueRenewWithinView.LeaseRenewalRecommended = false
+	notDueRenewWithinView.LeaseExpiresInSeconds = int64((10 * time.Minute).Seconds())
+	notDueRenewWithinMatches := gatewayPolicyIncidentHistoryCheckpointAlertPolicyMatches(notDueRenewWithinView, []config.PolicyIncidentHistoryCheckpointAlertPolicy{{
+		Name:             "platform-renew-within",
+		Owner:            "platform-guardrails",
+		Purpose:          "incident-sync",
+		Severity:         "elevated",
+		LeaseRenewWithin: "5m",
+	}})
+	if len(notDueRenewWithinMatches) != 0 {
+		t.Fatalf("lease renew-within policy matched too early: %+v", notDueRenewWithinMatches)
+	}
+
+	missingLeaseView := view
+	missingLeaseView.LeaseActive = false
+	missingLeaseView.LeaseExpired = false
+	missingLeaseView.LeaseExpiresInSeconds = 0
+	missingLeaseView.LeaseRenewalRecommended = false
+	missingLeaseMatches := gatewayPolicyIncidentHistoryCheckpointAlertPolicyMatches(missingLeaseView, []config.PolicyIncidentHistoryCheckpointAlertPolicy{{
+		Name:         "platform-missing-lease",
+		Owner:        "platform-guardrails",
+		Purpose:      "incident-sync",
+		Severity:     "warning",
+		LeaseMissing: true,
+	}})
+	if len(missingLeaseMatches) != 1 || missingLeaseMatches[0].Name != "platform-missing-lease" || len(missingLeaseMatches[0].Reasons) != 1 || missingLeaseMatches[0].Reasons[0] != "lease_missing" {
+		t.Fatalf("unexpected missing lease policy match: %+v", missingLeaseMatches)
+	}
+
+	expiredView := view
+	expiredView.PendingEvents = 0
+	expiredView.HasPending = false
+	expiredView.LeaseActive = false
+	expiredView.LeaseRenewalRecommended = false
+	expiredView.LeaseExpired = true
+	expiredMatches := gatewayPolicyIncidentHistoryCheckpointAlertPolicyMatches(expiredView, []config.PolicyIncidentHistoryCheckpointAlertPolicy{{
+		Name:         "platform-expired-lease",
+		Owner:        "platform-guardrails",
+		Purpose:      "incident-sync",
+		Severity:     "critical",
+		LeaseExpired: true,
+	}})
+	if len(expiredMatches) != 1 || expiredMatches[0].Name != "platform-expired-lease" || len(expiredMatches[0].Reasons) != 1 || expiredMatches[0].Reasons[0] != "lease_expired" {
+		t.Fatalf("unexpected expired lease policy match: %+v", expiredMatches)
+	}
+
+	expiredMissingLeaseMatches := gatewayPolicyIncidentHistoryCheckpointAlertPolicyMatches(expiredView, []config.PolicyIncidentHistoryCheckpointAlertPolicy{{
+		Name:         "platform-missing-lease",
+		Owner:        "platform-guardrails",
+		Purpose:      "incident-sync",
+		Severity:     "warning",
+		LeaseMissing: true,
+	}})
+	if len(expiredMissingLeaseMatches) != 0 {
+		t.Fatalf("expired lease should not match missing lease policy: %+v", expiredMissingLeaseMatches)
+	}
+}
+
+func TestGetGatewayPolicyIncidentHistoryCheckpointAlertPolicies(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			MutationPolicy: config.MutationPolicy{
+				PolicyIncidentHistoryCheckpointAlertPolicies: []config.PolicyIncidentHistoryCheckpointAlertPolicy{
+					{
+						Name:            "platform-incident-sync",
+						Owner:           "platform-guardrails",
+						Purpose:         "incident-sync",
+						Severity:        "critical",
+						MinPending:      2,
+						HeartbeatAfter:  "30m",
+						RunbookURL:      "https://runbooks.example.com/iket/checkpoints/platform-incident-sync",
+						EscalationTeam:  "platform-oncall",
+						ServiceTier:     "tier-0",
+						BusinessImpact:  "policy incident automation may pause",
+						RemediationHint: "inspect worker heartbeat and checkpoint lease",
+					},
+					{
+						Name:         "risk-expired-lease",
+						Owner:        "risk",
+						Purpose:      "incident-sync",
+						Severity:     "elevated",
+						LeaseExpired: true,
+					},
+					{
+						Name:     "default-attention",
+						Severity: "warning",
+					},
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create test gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil, WithBackgroundWorkers(false))
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints/alert-policies?owner=platform-guardrails&min_alert_severity=elevated&alert_policy_reason=heartbeat_after&escalation_team=platform-oncall&serviceTier=tier-0&actionable_only=true", nil)
+	resp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpointAlertPolicies(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for checkpoint alert policy catalog, got %d: %s", resp.Code, resp.Body.String())
+	}
+
+	var payload struct {
+		Configured         bool                                                            `json:"configured"`
+		Owner              string                                                          `json:"owner"`
+		EscalationTeam     string                                                          `json:"escalation_team"`
+		ServiceTier        string                                                          `json:"service_tier"`
+		MinAlertSeverity   string                                                          `json:"min_alert_severity"`
+		Reason             string                                                          `json:"reason"`
+		ActionableOnly     bool                                                            `json:"actionable_only"`
+		TotalPolicies      int                                                             `json:"total_policies"`
+		MatchedPolicies    int                                                             `json:"matched_policies"`
+		ReasonValues       []string                                                        `json:"reason_values"`
+		LintProfileValues  []string                                                        `json:"lint_profile_values"`
+		LintSeverityValues []string                                                        `json:"lint_severity_values"`
+		LintFieldValues    []string                                                        `json:"lint_field_values"`
+		LintReasonValues   []string                                                        `json:"lint_reason_values"`
+		Summary            gatewayPolicyIncidentHistoryCheckpointAlertPolicyCatalogSummary `json:"summary"`
+		Policies           []struct {
+			Name            string   `json:"name"`
+			Severity        string   `json:"severity"`
+			SeverityRank    int      `json:"severity_rank"`
+			Owner           string   `json:"owner"`
+			Purpose         string   `json:"purpose"`
+			RunbookURL      string   `json:"runbook_url"`
+			EscalationTeam  string   `json:"escalation_team"`
+			ServiceTier     string   `json:"service_tier"`
+			BusinessImpact  string   `json:"business_impact"`
+			RemediationHint string   `json:"remediation_hint"`
+			Reasons         []string `json:"reasons"`
+			MinPending      int      `json:"min_pending"`
+			HeartbeatAfter  string   `json:"heartbeat_after"`
+		} `json:"policies"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatalf("failed to decode checkpoint alert policy catalog: %v", err)
+	}
+	if !payload.Configured || payload.Owner != "platform-guardrails" || payload.EscalationTeam != "platform-oncall" || payload.ServiceTier != "tier-0" || payload.MinAlertSeverity != "elevated" || payload.Reason != "heartbeat_after" || !payload.ActionableOnly || payload.TotalPolicies != 3 || payload.MatchedPolicies != 1 || len(payload.Policies) != 1 {
+		t.Fatalf("unexpected checkpoint alert policy catalog response: %+v", payload)
+	}
+	if payload.Summary.Policies != 1 || payload.Summary.RunbookPolicies != 1 || payload.Summary.BusinessImpactPolicies != 1 || payload.Summary.RemediationHintPolicies != 1 || payload.Summary.ActionablePolicies != 1 || payload.Summary.MissingRunbookPolicies != 0 || payload.Summary.MissingBusinessImpactPolicies != 0 || payload.Summary.MissingRemediationHintPolicies != 0 || checkpointCountBucketCount(payload.Summary.SeverityCounts, "critical") != 1 || checkpointCountBucketCount(payload.Summary.OwnerCounts, "platform-guardrails") != 1 || checkpointCountBucketCount(payload.Summary.PurposeCounts, "incident-sync") != 1 || checkpointCountBucketCount(payload.Summary.EscalationTeamCounts, "platform-oncall") != 1 || checkpointCountBucketCount(payload.Summary.ServiceTierCounts, "tier-0") != 1 || checkpointCountBucketCount(payload.Summary.ReasonCounts, "min_pending") != 1 || checkpointCountBucketCount(payload.Summary.ReasonCounts, "heartbeat_after") != 1 {
+		t.Fatalf("unexpected filtered checkpoint alert policy catalog summary: %+v", payload.Summary)
+	}
+	policy := payload.Policies[0]
+	if policy.Name != "platform-incident-sync" || policy.Severity != "critical" || policy.SeverityRank != 4 || policy.Owner != "platform-guardrails" || policy.Purpose != "incident-sync" || policy.MinPending != 2 || policy.HeartbeatAfter != "30m" {
+		t.Fatalf("unexpected checkpoint alert policy row: %+v", policy)
+	}
+	if policy.RunbookURL != "https://runbooks.example.com/iket/checkpoints/platform-incident-sync" || policy.EscalationTeam != "platform-oncall" || policy.ServiceTier != "tier-0" || policy.BusinessImpact != "policy incident automation may pause" || policy.RemediationHint != "inspect worker heartbeat and checkpoint lease" {
+		t.Fatalf("unexpected checkpoint alert policy metadata: %+v", policy)
+	}
+	if !stringSliceContainsTrimmed(policy.Reasons, "min_pending") || !stringSliceContainsTrimmed(policy.Reasons, "heartbeat_missing") || !stringSliceContainsTrimmed(policy.Reasons, "heartbeat_after") {
+		t.Fatalf("expected derived filterable reasons on checkpoint alert policy row, got %+v", policy.Reasons)
+	}
+	if !stringSliceContainsTrimmed(payload.ReasonValues, "attention_required") || !stringSliceContainsTrimmed(payload.ReasonValues, "status:pending") {
+		t.Fatalf("expected discoverable reason values, got %+v", payload.ReasonValues)
+	}
+	if !stringSliceContainsTrimmed(payload.LintProfileValues, "all") || !stringSliceContainsTrimmed(payload.LintProfileValues, "actionability") || !stringSliceContainsTrimmed(payload.LintProfileValues, "routing") {
+		t.Fatalf("expected discoverable lint profile values, got %+v", payload.LintProfileValues)
+	}
+	if !stringSliceContainsTrimmed(payload.LintSeverityValues, "warning") || !stringSliceContainsTrimmed(payload.LintSeverityValues, "error") {
+		t.Fatalf("expected discoverable lint severity values, got %+v", payload.LintSeverityValues)
+	}
+	if !stringSliceContainsTrimmed(payload.LintFieldValues, "runbook_url") || !stringSliceContainsTrimmed(payload.LintFieldValues, "escalation_team") {
+		t.Fatalf("expected discoverable lint field values, got %+v", payload.LintFieldValues)
+	}
+	if !stringSliceContainsTrimmed(payload.LintReasonValues, "missing_runbook") || !stringSliceContainsTrimmed(payload.LintReasonValues, "missing_escalation_team") {
+		t.Fatalf("expected discoverable lint reason values, got %+v", payload.LintReasonValues)
+	}
+
+	allReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints/alert-policies", nil)
+	allResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpointAlertPolicies(allResp, allReq)
+	if allResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for full checkpoint alert policy catalog, got %d: %s", allResp.Code, allResp.Body.String())
+	}
+	var allPayload struct {
+		MatchedPolicies int                                                             `json:"matched_policies"`
+		Summary         gatewayPolicyIncidentHistoryCheckpointAlertPolicyCatalogSummary `json:"summary"`
+	}
+	if err := json.NewDecoder(allResp.Body).Decode(&allPayload); err != nil {
+		t.Fatalf("failed to decode full checkpoint alert policy catalog: %v", err)
+	}
+	if allPayload.MatchedPolicies != 3 || allPayload.Summary.Policies != 3 || allPayload.Summary.MissingOwnerPolicies != 1 || allPayload.Summary.MissingPurposePolicies != 1 || allPayload.Summary.MissingEscalationTeamPolicies != 2 || allPayload.Summary.MissingServiceTierPolicies != 2 || allPayload.Summary.RunbookPolicies != 1 || allPayload.Summary.BusinessImpactPolicies != 1 || allPayload.Summary.RemediationHintPolicies != 1 || allPayload.Summary.ActionablePolicies != 1 || allPayload.Summary.MissingRunbookPolicies != 2 || allPayload.Summary.MissingBusinessImpactPolicies != 2 || allPayload.Summary.MissingRemediationHintPolicies != 2 {
+		t.Fatalf("unexpected full checkpoint alert policy catalog summary counts: %+v", allPayload.Summary)
+	}
+	if checkpointCountBucketCount(allPayload.Summary.SeverityCounts, "critical") != 1 || checkpointCountBucketCount(allPayload.Summary.SeverityCounts, "elevated") != 1 || checkpointCountBucketCount(allPayload.Summary.SeverityCounts, "warning") != 1 {
+		t.Fatalf("unexpected full checkpoint alert policy severity summary: %+v", allPayload.Summary.SeverityCounts)
+	}
+	if checkpointCountBucketCount(allPayload.Summary.OwnerCounts, "platform-guardrails") != 1 || checkpointCountBucketCount(allPayload.Summary.OwnerCounts, "risk") != 1 || checkpointCountBucketCount(allPayload.Summary.PurposeCounts, "incident-sync") != 2 {
+		t.Fatalf("unexpected full checkpoint alert policy ownership summary: owners=%+v purposes=%+v", allPayload.Summary.OwnerCounts, allPayload.Summary.PurposeCounts)
+	}
+	if checkpointCountBucketCount(allPayload.Summary.EscalationTeamCounts, "platform-oncall") != 1 || checkpointCountBucketCount(allPayload.Summary.ServiceTierCounts, "tier-0") != 1 {
+		t.Fatalf("unexpected full checkpoint alert policy metadata summary: teams=%+v tiers=%+v", allPayload.Summary.EscalationTeamCounts, allPayload.Summary.ServiceTierCounts)
+	}
+	if checkpointCountBucketCount(allPayload.Summary.ReasonCounts, "heartbeat_after") != 1 || checkpointCountBucketCount(allPayload.Summary.ReasonCounts, "lease_expired") != 1 || checkpointCountBucketCount(allPayload.Summary.ReasonCounts, "attention_required") != 1 {
+		t.Fatalf("unexpected full checkpoint alert policy reason summary: %+v", allPayload.Summary.ReasonCounts)
+	}
+
+	lintReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints/alert-policies?lint=true", nil)
+	lintResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpointAlertPolicies(lintResp, lintReq)
+	if lintResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for checkpoint alert policy lint catalog, got %d: %s", lintResp.Code, lintResp.Body.String())
+	}
+	var lintPayload struct {
+		LintEnabled bool                                                         `json:"lint_enabled"`
+		FailOnLint  bool                                                         `json:"fail_on_lint"`
+		LintPassed  bool                                                         `json:"lint_passed"`
+		Lint        gatewayPolicyIncidentHistoryCheckpointAlertPolicyCatalogLint `json:"lint"`
+	}
+	if err := json.NewDecoder(lintResp.Body).Decode(&lintPayload); err != nil {
+		t.Fatalf("failed to decode checkpoint alert policy lint catalog: %v", err)
+	}
+	if !lintPayload.LintEnabled || lintPayload.FailOnLint || lintPayload.LintPassed || lintPayload.Lint.Passed || lintPayload.Lint.FindingCount != 12 || lintPayload.Lint.ReturnedFindings != 12 || lintPayload.Lint.Truncated || lintPayload.Lint.ErrorCount != 7 || lintPayload.Lint.WarningCount != 5 {
+		t.Fatalf("unexpected checkpoint alert policy lint payload: %+v", lintPayload)
+	}
+	if checkpointCountBucketCount(lintPayload.Lint.SeverityCounts, "error") != 7 || checkpointCountBucketCount(lintPayload.Lint.SeverityCounts, "warning") != 5 {
+		t.Fatalf("unexpected checkpoint alert policy lint severity summary: %+v", lintPayload.Lint.SeverityCounts)
+	}
+	if checkpointCountBucketCount(lintPayload.Lint.FieldCounts, "runbook_url") != 2 || checkpointCountBucketCount(lintPayload.Lint.FieldCounts, "business_impact") != 2 || checkpointCountBucketCount(lintPayload.Lint.FieldCounts, "owner") != 1 {
+		t.Fatalf("unexpected checkpoint alert policy lint field summary: %+v", lintPayload.Lint.FieldCounts)
+	}
+	if checkpointCountBucketCount(lintPayload.Lint.ReasonCounts, "missing_runbook") != 2 || checkpointCountBucketCount(lintPayload.Lint.ReasonCounts, "missing_business_impact") != 2 || checkpointCountBucketCount(lintPayload.Lint.ReasonCounts, "missing_owner") != 1 {
+		t.Fatalf("unexpected checkpoint alert policy lint reason summary: %+v", lintPayload.Lint.ReasonCounts)
+	}
+	if checkpointCountBucketCount(lintPayload.Lint.PolicyCounts, "default-attention") != 7 || checkpointCountBucketCount(lintPayload.Lint.PolicyCounts, "risk-expired-lease") != 5 {
+		t.Fatalf("unexpected checkpoint alert policy lint policy summary: %+v", lintPayload.Lint.PolicyCounts)
+	}
+	if !checkpointAlertPolicyLintHasFinding(lintPayload.Lint, "risk-expired-lease", "runbook_url", "missing_runbook", "error") {
+		t.Fatalf("expected risk-expired-lease missing runbook lint finding, got %+v", lintPayload.Lint.Findings)
+	}
+	if !checkpointAlertPolicyLintHasFinding(lintPayload.Lint, "default-attention", "owner", "missing_owner", "error") {
+		t.Fatalf("expected default-attention missing owner lint finding, got %+v", lintPayload.Lint.Findings)
+	}
+
+	filteredLintReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints/alert-policies?lint=true&lint_field=runbook_url&lint_reason=missing_runbook", nil)
+	filteredLintResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpointAlertPolicies(filteredLintResp, filteredLintReq)
+	if filteredLintResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for filtered checkpoint alert policy lint catalog, got %d: %s", filteredLintResp.Code, filteredLintResp.Body.String())
+	}
+	var filteredLintPayload struct {
+		LintFields  []string                                                     `json:"lint_fields"`
+		LintReasons []string                                                     `json:"lint_reasons"`
+		Lint        gatewayPolicyIncidentHistoryCheckpointAlertPolicyCatalogLint `json:"lint"`
+	}
+	if err := json.NewDecoder(filteredLintResp.Body).Decode(&filteredLintPayload); err != nil {
+		t.Fatalf("failed to decode filtered checkpoint alert policy lint catalog: %v", err)
+	}
+	if len(filteredLintPayload.LintFields) != 1 || filteredLintPayload.LintFields[0] != "runbook_url" || len(filteredLintPayload.LintReasons) != 1 || filteredLintPayload.LintReasons[0] != "missing_runbook" {
+		t.Fatalf("unexpected filtered checkpoint alert policy lint filters: %+v", filteredLintPayload)
+	}
+	if len(filteredLintPayload.Lint.FieldFilters) != 1 || filteredLintPayload.Lint.FieldFilters[0] != "runbook_url" || len(filteredLintPayload.Lint.ReasonFilters) != 1 || filteredLintPayload.Lint.ReasonFilters[0] != "missing_runbook" || filteredLintPayload.Lint.FindingCount != 2 || filteredLintPayload.Lint.ReturnedFindings != 2 || filteredLintPayload.Lint.ErrorCount != 2 || filteredLintPayload.Lint.WarningCount != 0 {
+		t.Fatalf("unexpected filtered checkpoint alert policy lint payload: %+v", filteredLintPayload.Lint)
+	}
+	if checkpointCountBucketCount(filteredLintPayload.Lint.FieldCounts, "runbook_url") != 2 || len(filteredLintPayload.Lint.FieldCounts) != 1 || checkpointCountBucketCount(filteredLintPayload.Lint.ReasonCounts, "missing_runbook") != 2 || len(filteredLintPayload.Lint.ReasonCounts) != 1 {
+		t.Fatalf("unexpected filtered checkpoint alert policy lint summaries: fields=%+v reasons=%+v", filteredLintPayload.Lint.FieldCounts, filteredLintPayload.Lint.ReasonCounts)
+	}
+
+	profileLintReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints/alert-policies?lint=true&lint_profile=actionability", nil)
+	profileLintResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpointAlertPolicies(profileLintResp, profileLintReq)
+	if profileLintResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for profile checkpoint alert policy lint catalog, got %d: %s", profileLintResp.Code, profileLintResp.Body.String())
+	}
+	var profileLintPayload struct {
+		LintProfile string                                                       `json:"lint_profile"`
+		LintFields  []string                                                     `json:"lint_fields"`
+		Lint        gatewayPolicyIncidentHistoryCheckpointAlertPolicyCatalogLint `json:"lint"`
+	}
+	if err := json.NewDecoder(profileLintResp.Body).Decode(&profileLintPayload); err != nil {
+		t.Fatalf("failed to decode profile checkpoint alert policy lint catalog: %v", err)
+	}
+	if profileLintPayload.LintProfile != "actionability" || profileLintPayload.Lint.Profile != "actionability" || profileLintPayload.Lint.FindingCount != 6 || profileLintPayload.Lint.ErrorCount != 4 || profileLintPayload.Lint.WarningCount != 2 {
+		t.Fatalf("unexpected profile checkpoint alert policy lint payload: %+v", profileLintPayload)
+	}
+	if !stringSliceContainsTrimmed(profileLintPayload.LintFields, "runbook_url") || !stringSliceContainsTrimmed(profileLintPayload.LintFields, "business_impact") || !stringSliceContainsTrimmed(profileLintPayload.LintFields, "remediation_hint") {
+		t.Fatalf("expected actionability profile lint fields, got %+v", profileLintPayload.LintFields)
+	}
+	if checkpointCountBucketCount(profileLintPayload.Lint.FieldCounts, "runbook_url") != 2 || checkpointCountBucketCount(profileLintPayload.Lint.FieldCounts, "business_impact") != 2 || checkpointCountBucketCount(profileLintPayload.Lint.FieldCounts, "remediation_hint") != 2 {
+		t.Fatalf("unexpected actionability profile lint field summary: %+v", profileLintPayload.Lint.FieldCounts)
+	}
+
+	limitedLintReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints/alert-policies?lint=true&lint_limit=3", nil)
+	limitedLintResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpointAlertPolicies(limitedLintResp, limitedLintReq)
+	if limitedLintResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for limited checkpoint alert policy lint catalog, got %d: %s", limitedLintResp.Code, limitedLintResp.Body.String())
+	}
+	var limitedLintPayload struct {
+		LintLimit int                                                          `json:"lint_limit"`
+		Lint      gatewayPolicyIncidentHistoryCheckpointAlertPolicyCatalogLint `json:"lint"`
+	}
+	if err := json.NewDecoder(limitedLintResp.Body).Decode(&limitedLintPayload); err != nil {
+		t.Fatalf("failed to decode limited checkpoint alert policy lint catalog: %v", err)
+	}
+	if limitedLintPayload.LintLimit != 3 || limitedLintPayload.Lint.Limit != 3 || limitedLintPayload.Lint.FindingCount != 12 || limitedLintPayload.Lint.ReturnedFindings != 3 || !limitedLintPayload.Lint.Truncated || len(limitedLintPayload.Lint.Findings) != 3 || limitedLintPayload.Lint.ErrorCount != 7 || limitedLintPayload.Lint.WarningCount != 5 {
+		t.Fatalf("unexpected limited checkpoint alert policy lint payload: %+v", limitedLintPayload)
+	}
+	if checkpointCountBucketCount(limitedLintPayload.Lint.PolicyCounts, "default-attention") != 7 || checkpointCountBucketCount(limitedLintPayload.Lint.PolicyCounts, "risk-expired-lease") != 5 {
+		t.Fatalf("expected limited lint counts to include all findings, got %+v", limitedLintPayload.Lint.PolicyCounts)
+	}
+
+	failLintReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints/alert-policies?fail_on_lint=true", nil)
+	failLintResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpointAlertPolicies(failLintResp, failLintReq)
+	if failLintResp.Code != http.StatusConflict {
+		t.Fatalf("expected fail_on_lint checkpoint alert policy catalog to return 409, got %d: %s", failLintResp.Code, failLintResp.Body.String())
+	}
+	var failLintPayload ErrorResponse
+	if err := json.NewDecoder(failLintResp.Body).Decode(&failLintPayload); err != nil {
+		t.Fatalf("failed to decode checkpoint alert policy lint failure: %v", err)
+	}
+	if failLintPayload.Error.Code != coreerrors.CodeConflict || failLintPayload.Error.Message != "Checkpoint alert policy catalog lint failed" || failLintPayload.Error.Details["lint"] == nil {
+		t.Fatalf("unexpected checkpoint alert policy lint failure payload: %+v", failLintPayload)
+	}
+
+	missingReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints/alert-policies?missing_actionability_only=true&missing_runbook_only=true", nil)
+	missingResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpointAlertPolicies(missingResp, missingReq)
+	if missingResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for missing-actionability checkpoint alert policy catalog, got %d: %s", missingResp.Code, missingResp.Body.String())
+	}
+	var missingPayload struct {
+		MissingActionabilityOnly bool                                                            `json:"missing_actionability_only"`
+		MissingRunbookOnly       bool                                                            `json:"missing_runbook_only"`
+		MatchedPolicies          int                                                             `json:"matched_policies"`
+		Summary                  gatewayPolicyIncidentHistoryCheckpointAlertPolicyCatalogSummary `json:"summary"`
+		Policies                 []struct {
+			Name string `json:"name"`
+		} `json:"policies"`
+	}
+	if err := json.NewDecoder(missingResp.Body).Decode(&missingPayload); err != nil {
+		t.Fatalf("failed to decode missing-actionability checkpoint alert policy catalog: %v", err)
+	}
+	if !missingPayload.MissingActionabilityOnly || !missingPayload.MissingRunbookOnly || missingPayload.MatchedPolicies != 2 || missingPayload.Summary.Policies != 2 || missingPayload.Summary.ActionablePolicies != 0 || missingPayload.Summary.MissingRunbookPolicies != 2 || len(missingPayload.Policies) != 2 {
+		t.Fatalf("unexpected missing-actionability checkpoint alert policy catalog: %+v", missingPayload)
+	}
+	if missingPayload.Policies[0].Name != "risk-expired-lease" || missingPayload.Policies[1].Name != "default-attention" {
+		t.Fatalf("unexpected missing-actionability checkpoint alert policy order: %+v", missingPayload.Policies)
+	}
+
+	conflictReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints/alert-policies?actionable_only=true&missing_actionability_only=true", nil)
+	conflictResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpointAlertPolicies(conflictResp, conflictReq)
+	if conflictResp.Code != http.StatusBadRequest {
+		t.Fatalf("expected conflicting actionability filters to return 400, got %d", conflictResp.Code)
+	}
+
+	badReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints/alert-policies?alert_policy_reason=status:unknown", nil)
+	badResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpointAlertPolicies(badResp, badReq)
+	if badResp.Code != http.StatusBadRequest {
+		t.Fatalf("expected bad alert policy reason to return 400, got %d", badResp.Code)
+	}
+
+	badLimitReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints/alert-policies?lint=true&lint_limit=-1", nil)
+	badLimitResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpointAlertPolicies(badLimitResp, badLimitReq)
+	if badLimitResp.Code != http.StatusBadRequest {
+		t.Fatalf("expected bad lint limit to return 400, got %d", badLimitResp.Code)
+	}
+
+	badFieldReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints/alert-policies?lint=true&lint_field=runbook", nil)
+	badFieldResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpointAlertPolicies(badFieldResp, badFieldReq)
+	if badFieldResp.Code != http.StatusBadRequest {
+		t.Fatalf("expected bad lint field to return 400, got %d", badFieldResp.Code)
+	}
+
+	badProfileReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints/alert-policies?lint=true&lint_profile=ops", nil)
+	badProfileResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpointAlertPolicies(badProfileResp, badProfileReq)
+	if badProfileResp.Code != http.StatusBadRequest {
+		t.Fatalf("expected bad lint profile to return 400, got %d", badProfileResp.Code)
+	}
+
+	badReasonReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints/alert-policies?lint=true&lint_reason=missing_runbok", nil)
+	badReasonResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpointAlertPolicies(badReasonResp, badReasonReq)
+	if badReasonResp.Code != http.StatusBadRequest {
+		t.Fatalf("expected bad lint reason to return 400, got %d", badReasonResp.Code)
+	}
+}
+
+func TestGatewayPolicyIncidentHistoryCheckpointAlertPolicyLintSeverityGates(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			MutationPolicy: config.MutationPolicy{
+				PolicyIncidentHistoryCheckpointAlertPolicies: []config.PolicyIncidentHistoryCheckpointAlertPolicy{
+					{
+						Name:            "warning-only",
+						Owner:           "platform-guardrails",
+						Severity:        "warning",
+						MinPending:      1,
+						RunbookURL:      "https://runbooks.example.com/iket/checkpoints/warning-only",
+						EscalationTeam:  "platform-oncall",
+						RemediationHint: "inspect checkpoint ownership and backlog",
+					},
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create test gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil, WithBackgroundWorkers(false))
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints/alert-policies?lint=true&lint_min_severity=warning&fail_on_lint_min_severity=error", nil)
+	resp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpointAlertPolicies(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for warning lint with errors-only gate, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		LintMinSeverity       string                                                       `json:"lint_min_severity"`
+		FailOnLintMinSeverity string                                                       `json:"fail_on_lint_min_severity"`
+		LintPassed            bool                                                         `json:"lint_passed"`
+		FailOnLintPassed      bool                                                         `json:"fail_on_lint_passed"`
+		Lint                  gatewayPolicyIncidentHistoryCheckpointAlertPolicyCatalogLint `json:"lint"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatalf("failed to decode warning lint catalog: %v", err)
+	}
+	if payload.LintMinSeverity != "warning" || payload.FailOnLintMinSeverity != "error" || payload.LintPassed || !payload.FailOnLintPassed || payload.Lint.MinSeverity != "warning" || payload.Lint.Passed || payload.Lint.FindingCount != 3 || payload.Lint.ErrorCount != 0 || payload.Lint.WarningCount != 3 {
+		t.Fatalf("unexpected warning lint severity gate payload: %+v", payload)
+	}
+	if checkpointCountBucketCount(payload.Lint.SeverityCounts, "warning") != 3 || checkpointCountBucketCount(payload.Lint.FieldCounts, "purpose") != 1 || checkpointCountBucketCount(payload.Lint.FieldCounts, "service_tier") != 1 || checkpointCountBucketCount(payload.Lint.FieldCounts, "business_impact") != 1 {
+		t.Fatalf("unexpected warning lint severity gate summaries: %+v", payload.Lint)
+	}
+
+	failReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints/alert-policies?fail_on_lint=true&fail_on_lint_min_severity=error", nil)
+	failResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpointAlertPolicies(failResp, failReq)
+	if failResp.Code != http.StatusOK {
+		t.Fatalf("expected errors-only fail_on_lint gate to pass warning-only catalog, got %d: %s", failResp.Code, failResp.Body.String())
+	}
+
+	strictReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints/alert-policies?fail_on_lint=true", nil)
+	strictResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpointAlertPolicies(strictResp, strictReq)
+	if strictResp.Code != http.StatusConflict {
+		t.Fatalf("expected default fail_on_lint gate to fail warning-only catalog, got %d: %s", strictResp.Code, strictResp.Body.String())
+	}
+
+	badReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints/alert-policies?lint=true&lint_min_severity=notice", nil)
+	badResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpointAlertPolicies(badResp, badReq)
+	if badResp.Code != http.StatusBadRequest {
+		t.Fatalf("expected bad lint severity to return 400, got %d", badResp.Code)
+	}
+}
+
+func TestPolicyIncidentHistoryCheckpointLeaseLifecycle(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+	}
+	collector := metricspkg.NewCollector()
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false), Metrics: collector}, "test")
+	if err != nil {
+		t.Fatalf("failed to create test gateway: %v", err)
+	}
+	store := FileAdminStore{BaseDir: t.TempDir()}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil, WithAdminStore(store), WithBackgroundWorkers(false))
+
+	occurredAt := time.Now().UTC().Add(-2 * time.Minute)
+	record := gatewayPolicyIncidentHistoryRecord{
+		Version:    1,
+		IncidentID: "inc-lease",
+		Action:     "opened",
+		Event:      "gateway.policy_alert_opened",
+		OccurredAt: occurredAt,
+		RecordedAt: occurredAt,
+	}
+	record.EventID = gatewayPolicyIncidentHistoryEventID(record)
+	if !api.saveGatewayPolicyIncidentHistoryRecord(record) {
+		t.Fatalf("expected policy incident history record to persist")
+	}
+
+	claimReq := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/policy-incidents/history/checkpoints/lease?checkpoint=agent-history&lease_owner=worker-a&lease_ttl=10m&owner=platform-guardrails&purpose=incident-sync", nil)
+	claimResp := httptest.NewRecorder()
+	api.leaseGatewayPolicyIncidentHistoryCheckpoint(claimResp, claimReq)
+	if claimResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for checkpoint lease claim, got %d: %s", claimResp.Code, claimResp.Body.String())
+	}
+	var claimPayload struct {
+		Checkpoint                string    `json:"checkpoint"`
+		CheckpointStoreConfigured bool      `json:"checkpoint_store_configured"`
+		Found                     bool      `json:"found"`
+		Created                   bool      `json:"created"`
+		LeaseAcquired             bool      `json:"lease_acquired"`
+		LeaseRenewed              bool      `json:"lease_renewed"`
+		LeaseOwner                string    `json:"lease_owner"`
+		LeaseToken                string    `json:"lease_token"`
+		LeaseTokenHash            string    `json:"lease_token_hash"`
+		LeaseUntil                time.Time `json:"lease_until"`
+		LeaseActive               bool      `json:"lease_active"`
+		LeaseTTLSeconds           int64     `json:"lease_ttl_seconds"`
+		Owner                     string    `json:"owner"`
+		Purpose                   string    `json:"purpose"`
+	}
+	if err := json.Unmarshal(claimResp.Body.Bytes(), &claimPayload); err != nil {
+		t.Fatalf("failed to decode checkpoint lease claim: %v", err)
+	}
+	if claimPayload.Checkpoint != "agent-history" || !claimPayload.CheckpointStoreConfigured || claimPayload.Found || !claimPayload.Created || !claimPayload.LeaseAcquired || claimPayload.LeaseRenewed || claimPayload.LeaseOwner != "worker-a" || claimPayload.LeaseToken == "" || claimPayload.LeaseTokenHash == "" || claimPayload.LeaseUntil.IsZero() || !claimPayload.LeaseActive || claimPayload.LeaseTTLSeconds != int64((10*time.Minute).Seconds()) || claimPayload.Owner != "platform-guardrails" || claimPayload.Purpose != "incident-sync" {
+		t.Fatalf("unexpected checkpoint lease claim payload: %+v", claimPayload)
+	}
+
+	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints?checkpoint=agent-history", nil)
+	listResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpoints(listResp, listReq)
+	if listResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for checkpoint lease list, got %d: %s", listResp.Code, listResp.Body.String())
+	}
+	var listPayload struct {
+		Summary struct {
+			ActiveLeases  int `json:"active_leases"`
+			ExpiredLeases int `json:"expired_leases"`
+		} `json:"summary"`
+		Checkpoints []struct {
+			Consumer              string    `json:"consumer"`
+			LeaseOwner            string    `json:"lease_owner"`
+			LeaseToken            string    `json:"lease_token"`
+			LeaseTokenHash        string    `json:"lease_token_hash"`
+			LeaseUntil            time.Time `json:"lease_until"`
+			LeaseActive           bool      `json:"lease_active"`
+			LeaseExpired          bool      `json:"lease_expired"`
+			LeaseExpiresInSeconds int64     `json:"lease_expires_in_seconds"`
+			AttentionRequired     bool      `json:"attention_required"`
+		} `json:"checkpoints"`
+	}
+	if err := json.Unmarshal(listResp.Body.Bytes(), &listPayload); err != nil {
+		t.Fatalf("failed to decode checkpoint lease list: %v", err)
+	}
+	if listPayload.Summary.ActiveLeases != 1 || listPayload.Summary.ExpiredLeases != 0 || len(listPayload.Checkpoints) != 1 || listPayload.Checkpoints[0].Consumer != "agent-history" || listPayload.Checkpoints[0].LeaseOwner != "worker-a" || listPayload.Checkpoints[0].LeaseToken != "" || listPayload.Checkpoints[0].LeaseTokenHash != claimPayload.LeaseTokenHash || listPayload.Checkpoints[0].LeaseUntil.IsZero() || !listPayload.Checkpoints[0].LeaseActive || listPayload.Checkpoints[0].LeaseExpired || listPayload.Checkpoints[0].LeaseExpiresInSeconds <= 0 {
+		t.Fatalf("unexpected checkpoint lease list payload: %+v", listPayload)
+	}
+
+	filteredLeaseReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints?lease_owner=worker-a&leased_only=true&active_lease_only=true", nil)
+	filteredLeaseResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpoints(filteredLeaseResp, filteredLeaseReq)
+	if filteredLeaseResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for active lease checkpoint filter, got %d: %s", filteredLeaseResp.Code, filteredLeaseResp.Body.String())
+	}
+	var filteredLeasePayload struct {
+		LeaseOwner         string `json:"lease_owner"`
+		LeasedOnly         bool   `json:"leased_only"`
+		ActiveLeaseOnly    bool   `json:"active_lease_only"`
+		ExpiredLeaseOnly   bool   `json:"expired_lease_only"`
+		MatchedCheckpoints int    `json:"matched_checkpoints"`
+		Checkpoints        []struct {
+			Consumer    string `json:"consumer"`
+			LeaseOwner  string `json:"lease_owner"`
+			LeaseActive bool   `json:"lease_active"`
+		} `json:"checkpoints"`
+	}
+	if err := json.Unmarshal(filteredLeaseResp.Body.Bytes(), &filteredLeasePayload); err != nil {
+		t.Fatalf("failed to decode active lease checkpoint filter: %v", err)
+	}
+	if filteredLeasePayload.LeaseOwner != "worker-a" || !filteredLeasePayload.LeasedOnly || !filteredLeasePayload.ActiveLeaseOnly || filteredLeasePayload.ExpiredLeaseOnly || filteredLeasePayload.MatchedCheckpoints != 1 || len(filteredLeasePayload.Checkpoints) != 1 || filteredLeasePayload.Checkpoints[0].Consumer != "agent-history" || filteredLeasePayload.Checkpoints[0].LeaseOwner != "worker-a" || !filteredLeasePayload.Checkpoints[0].LeaseActive {
+		t.Fatalf("unexpected active lease checkpoint filter payload: %+v", filteredLeasePayload)
+	}
+
+	renewalRecommendedReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints?lease_owner=worker-a&lease_renew_within=30m&lease_renewal_recommended_only=true", nil)
+	renewalRecommendedResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpoints(renewalRecommendedResp, renewalRecommendedReq)
+	if renewalRecommendedResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for lease renewal recommendation filter, got %d: %s", renewalRecommendedResp.Code, renewalRecommendedResp.Body.String())
+	}
+	var renewalRecommendedPayload struct {
+		LeaseOwner                  string `json:"lease_owner"`
+		LeaseRenewWithin            string `json:"lease_renew_within"`
+		LeaseRenewalRecommendedOnly bool   `json:"lease_renewal_recommended_only"`
+		MatchedCheckpoints          int    `json:"matched_checkpoints"`
+		Summary                     struct {
+			LeaseRenewalRecommendedCheckpoints int  `json:"lease_renewal_recommended_checkpoints"`
+			AttentionRequired                  bool `json:"attention_required"`
+			OwnerSummary                       []struct {
+				Value                              string `json:"value"`
+				LeaseRenewalRecommendedCheckpoints int    `json:"lease_renewal_recommended_checkpoints"`
+			} `json:"owner_summary"`
+			PurposeSummary []struct {
+				Value                              string `json:"value"`
+				LeaseRenewalRecommendedCheckpoints int    `json:"lease_renewal_recommended_checkpoints"`
+			} `json:"purpose_summary"`
+		} `json:"summary"`
+		Checkpoints []struct {
+			Consumer                string   `json:"consumer"`
+			LeaseOwner              string   `json:"lease_owner"`
+			LeaseRenewalRecommended bool     `json:"lease_renewal_recommended"`
+			AttentionRequired       bool     `json:"attention_required"`
+			AttentionReasons        []string `json:"attention_reasons"`
+		} `json:"checkpoints"`
+	}
+	if err := json.Unmarshal(renewalRecommendedResp.Body.Bytes(), &renewalRecommendedPayload); err != nil {
+		t.Fatalf("failed to decode lease renewal recommendation filter: %v", err)
+	}
+	if renewalRecommendedPayload.LeaseOwner != "worker-a" || renewalRecommendedPayload.LeaseRenewWithin != "30m" || !renewalRecommendedPayload.LeaseRenewalRecommendedOnly || renewalRecommendedPayload.MatchedCheckpoints != 1 || renewalRecommendedPayload.Summary.LeaseRenewalRecommendedCheckpoints != 1 || len(renewalRecommendedPayload.Checkpoints) != 1 || renewalRecommendedPayload.Checkpoints[0].Consumer != "agent-history" || renewalRecommendedPayload.Checkpoints[0].LeaseOwner != "worker-a" || !renewalRecommendedPayload.Checkpoints[0].LeaseRenewalRecommended || !renewalRecommendedPayload.Checkpoints[0].AttentionRequired || !strings.Contains(strings.Join(renewalRecommendedPayload.Checkpoints[0].AttentionReasons, ","), "lease_renewal_recommended") {
+		t.Fatalf("unexpected lease renewal recommendation filter payload: %+v", renewalRecommendedPayload)
+	}
+
+	renewalSummaryReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints/summary?lease_owner=worker-a&lease_renew_within=30m&lease_renewal_recommended_only=true&top=1", nil)
+	renewalSummaryResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpointSummary(renewalSummaryResp, renewalSummaryReq)
+	if renewalSummaryResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for lease renewal recommendation summary, got %d: %s", renewalSummaryResp.Code, renewalSummaryResp.Body.String())
+	}
+	var renewalSummaryPayload struct {
+		LeaseOwner                  string `json:"lease_owner"`
+		LeaseRenewWithin            string `json:"lease_renew_within"`
+		LeaseRenewalRecommendedOnly bool   `json:"lease_renewal_recommended_only"`
+		Top                         int    `json:"top"`
+		MatchedCheckpoints          int    `json:"matched_checkpoints"`
+		Summary                     struct {
+			LeaseRenewalRecommendedCheckpoints int  `json:"lease_renewal_recommended_checkpoints"`
+			AttentionRequired                  bool `json:"attention_required"`
+			OwnerSummary                       []struct {
+				Value                              string `json:"value"`
+				LeaseRenewalRecommendedCheckpoints int    `json:"lease_renewal_recommended_checkpoints"`
+			} `json:"owner_summary"`
+			PurposeSummary []struct {
+				Value                              string `json:"value"`
+				LeaseRenewalRecommendedCheckpoints int    `json:"lease_renewal_recommended_checkpoints"`
+			} `json:"purpose_summary"`
+		} `json:"summary"`
+		TopLeaseRenewalCheckpoints []struct {
+			Consumer                string   `json:"consumer"`
+			LeaseOwner              string   `json:"lease_owner"`
+			LeaseTokenHash          string   `json:"lease_token_hash"`
+			LeaseActive             bool     `json:"lease_active"`
+			LeaseExpiresInSeconds   int64    `json:"lease_expires_in_seconds"`
+			LeaseRenewalRecommended bool     `json:"lease_renewal_recommended"`
+			AttentionRequired       bool     `json:"attention_required"`
+			AttentionReasons        []string `json:"attention_reasons"`
+		} `json:"top_lease_renewal_checkpoints"`
+	}
+	if err := json.Unmarshal(renewalSummaryResp.Body.Bytes(), &renewalSummaryPayload); err != nil {
+		t.Fatalf("failed to decode lease renewal recommendation summary: %v", err)
+	}
+	if renewalSummaryPayload.LeaseOwner != "worker-a" || renewalSummaryPayload.LeaseRenewWithin != "30m" || !renewalSummaryPayload.LeaseRenewalRecommendedOnly || renewalSummaryPayload.Top != 1 || renewalSummaryPayload.MatchedCheckpoints != 1 || renewalSummaryPayload.Summary.LeaseRenewalRecommendedCheckpoints != 1 || !renewalSummaryPayload.Summary.AttentionRequired || len(renewalSummaryPayload.TopLeaseRenewalCheckpoints) != 1 {
+		t.Fatalf("unexpected lease renewal recommendation summary payload: %+v", renewalSummaryPayload)
+	}
+	if len(renewalSummaryPayload.Summary.OwnerSummary) != 1 || renewalSummaryPayload.Summary.OwnerSummary[0].Value != "platform-guardrails" || renewalSummaryPayload.Summary.OwnerSummary[0].LeaseRenewalRecommendedCheckpoints != 1 {
+		t.Fatalf("unexpected lease renewal owner summary: %+v", renewalSummaryPayload.Summary.OwnerSummary)
+	}
+	if len(renewalSummaryPayload.Summary.PurposeSummary) != 1 || renewalSummaryPayload.Summary.PurposeSummary[0].Value != "incident-sync" || renewalSummaryPayload.Summary.PurposeSummary[0].LeaseRenewalRecommendedCheckpoints != 1 {
+		t.Fatalf("unexpected lease renewal purpose summary: %+v", renewalSummaryPayload.Summary.PurposeSummary)
+	}
+	topRenewal := renewalSummaryPayload.TopLeaseRenewalCheckpoints[0]
+	if topRenewal.Consumer != "agent-history" || topRenewal.LeaseOwner != "worker-a" || topRenewal.LeaseTokenHash != claimPayload.LeaseTokenHash || !topRenewal.LeaseActive || topRenewal.LeaseExpiresInSeconds <= 0 || topRenewal.LeaseExpiresInSeconds > int64((10*time.Minute).Seconds()) || !topRenewal.LeaseRenewalRecommended || !topRenewal.AttentionRequired || !strings.Contains(strings.Join(topRenewal.AttentionReasons, ","), "lease_renewal_recommended") {
+		t.Fatalf("unexpected top lease renewal checkpoint row: %+v", topRenewal)
+	}
+
+	checkpointMetricHash := gatewayPolicyIncidentHistoryCheckpointConsumerHash("agent-history")
+	leaseMetricResp := httptest.NewRecorder()
+	collector.ServeHTTP(leaseMetricResp, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	leaseMetricBody := leaseMetricResp.Body.String()
+	for _, want := range []string{
+		`gateway_policy_incident_history_checkpoint_lease_active{consumer="agent-history",consumer_hash="` + checkpointMetricHash + `"} 1`,
+		`gateway_policy_incident_history_checkpoint_lease_missing{consumer="agent-history",consumer_hash="` + checkpointMetricHash + `"} 0`,
+		`gateway_policy_incident_history_checkpoint_lease_expired{consumer="agent-history",consumer_hash="` + checkpointMetricHash + `"} 0`,
+		`gateway_policy_incident_history_checkpoint_lease_renewal_recommended{consumer="agent-history",consumer_hash="` + checkpointMetricHash + `"} 1`,
+		`gateway_policy_incident_history_checkpoint_lease_expires_in_seconds{consumer="agent-history",consumer_hash="` + checkpointMetricHash + `"}`,
+	} {
+		if !strings.Contains(leaseMetricBody, want) {
+			t.Fatalf("expected checkpoint lease metric %q in:\n%s", want, leaseMetricBody)
+		}
+	}
+
+	renewalNotifyReq := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/policy-incidents/history/checkpoints/notify?lease_owner=worker-a&lease_renew_within=30m&lease_renewal_recommended_only=true&dry_run=true&max_checkpoints=1", nil)
+	renewalNotifyResp := httptest.NewRecorder()
+	api.notifyGatewayPolicyIncidentHistoryCheckpointAttention(renewalNotifyResp, renewalNotifyReq)
+	if renewalNotifyResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for lease renewal recommendation notify dry-run, got %d: %s", renewalNotifyResp.Code, renewalNotifyResp.Body.String())
+	}
+	var renewalNotifyPayload struct {
+		DryRun                    bool `json:"dry_run"`
+		AttentionCheckpointCount  int  `json:"attention_checkpoint_count"`
+		WouldDigestEventCount     int  `json:"would_digest_event_count"`
+		WouldCheckpointEventCount int  `json:"would_checkpoint_event_count"`
+		DigestDeliveries          int  `json:"digest_deliveries"`
+		CheckpointDeliveries      int  `json:"checkpoint_deliveries"`
+		AttentionWouldNotify      bool `json:"attention_would_notify"`
+		Summary                   struct {
+			LeaseRenewalRecommendedCheckpoints int `json:"lease_renewal_recommended_checkpoints"`
+		} `json:"summary"`
+		TopLeaseRenewalCheckpoints []struct {
+			Consumer                string `json:"consumer"`
+			LeaseOwner              string `json:"lease_owner"`
+			LeaseTokenHash          string `json:"lease_token_hash"`
+			LeaseRenewalRecommended bool   `json:"lease_renewal_recommended"`
+		} `json:"top_lease_renewal_checkpoints"`
+	}
+	if err := json.Unmarshal(renewalNotifyResp.Body.Bytes(), &renewalNotifyPayload); err != nil {
+		t.Fatalf("failed to decode lease renewal recommendation notify dry-run: %v", err)
+	}
+	if !renewalNotifyPayload.DryRun || renewalNotifyPayload.AttentionCheckpointCount != 1 || renewalNotifyPayload.WouldDigestEventCount != 1 || renewalNotifyPayload.WouldCheckpointEventCount != 1 || renewalNotifyPayload.DigestDeliveries != 0 || renewalNotifyPayload.CheckpointDeliveries != 0 || !renewalNotifyPayload.AttentionWouldNotify || renewalNotifyPayload.Summary.LeaseRenewalRecommendedCheckpoints != 1 || len(renewalNotifyPayload.TopLeaseRenewalCheckpoints) != 1 {
+		t.Fatalf("unexpected lease renewal recommendation notify dry-run payload: %+v", renewalNotifyPayload)
+	}
+	if renewalNotifyPayload.TopLeaseRenewalCheckpoints[0].Consumer != "agent-history" || renewalNotifyPayload.TopLeaseRenewalCheckpoints[0].LeaseOwner != "worker-a" || renewalNotifyPayload.TopLeaseRenewalCheckpoints[0].LeaseTokenHash != claimPayload.LeaseTokenHash || !renewalNotifyPayload.TopLeaseRenewalCheckpoints[0].LeaseRenewalRecommended {
+		t.Fatalf("unexpected lease renewal recommendation notify top row: %+v", renewalNotifyPayload.TopLeaseRenewalCheckpoints[0])
+	}
+
+	filteredLeaseSummaryReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints/summary?lease_owner=worker-b&active_lease_only=true", nil)
+	filteredLeaseSummaryResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpointSummary(filteredLeaseSummaryResp, filteredLeaseSummaryReq)
+	if filteredLeaseSummaryResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for empty active lease checkpoint summary filter, got %d: %s", filteredLeaseSummaryResp.Code, filteredLeaseSummaryResp.Body.String())
+	}
+	var filteredLeaseSummaryPayload struct {
+		LeaseOwner         string `json:"lease_owner"`
+		ActiveLeaseOnly    bool   `json:"active_lease_only"`
+		MatchedCheckpoints int    `json:"matched_checkpoints"`
+		Summary            struct {
+			TotalCheckpoints   int `json:"total_checkpoints"`
+			MatchedCheckpoints int `json:"matched_checkpoints"`
+			ActiveLeases       int `json:"active_leases"`
+		} `json:"summary"`
+	}
+	if err := json.Unmarshal(filteredLeaseSummaryResp.Body.Bytes(), &filteredLeaseSummaryPayload); err != nil {
+		t.Fatalf("failed to decode empty active lease checkpoint summary filter: %v", err)
+	}
+	if filteredLeaseSummaryPayload.LeaseOwner != "worker-b" || !filteredLeaseSummaryPayload.ActiveLeaseOnly || filteredLeaseSummaryPayload.MatchedCheckpoints != 0 || filteredLeaseSummaryPayload.Summary.TotalCheckpoints != 1 || filteredLeaseSummaryPayload.Summary.MatchedCheckpoints != 0 || filteredLeaseSummaryPayload.Summary.ActiveLeases != 0 {
+		t.Fatalf("unexpected empty active lease checkpoint summary filter payload: %+v", filteredLeaseSummaryPayload)
+	}
+
+	conflictReq := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/policy-incidents/history/checkpoints/lease?checkpoint=agent-history&lease_owner=worker-b", nil)
+	conflictResp := httptest.NewRecorder()
+	api.leaseGatewayPolicyIncidentHistoryCheckpoint(conflictResp, conflictReq)
+	if conflictResp.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for competing checkpoint lease claim, got %d: %s", conflictResp.Code, conflictResp.Body.String())
+	}
+
+	advanceConflictReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history?checkpoint=agent-history&advance_checkpoint=true&limit=1", nil)
+	advanceConflictResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryIndex(advanceConflictResp, advanceConflictReq)
+	if advanceConflictResp.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for checkpoint advance without lease token, got %d: %s", advanceConflictResp.Code, advanceConflictResp.Body.String())
+	}
+
+	advanceReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history?checkpoint=agent-history&advance_checkpoint=true&require_checkpoint_lease=true&renew_checkpoint_lease=true&renew_lease_ttl=20m&limit=1&renew_within=30m&lease_token="+url.QueryEscape(claimPayload.LeaseToken), nil)
+	advanceResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryIndex(advanceResp, advanceReq)
+	if advanceResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for checkpoint advance with lease token, got %d: %s", advanceResp.Code, advanceResp.Body.String())
+	}
+	var advanceRaw map[string]interface{}
+	if err := json.Unmarshal(advanceResp.Body.Bytes(), &advanceRaw); err != nil {
+		t.Fatalf("failed to decode checkpoint advance response map: %v", err)
+	}
+	if _, ok := advanceRaw["lease_token"]; ok {
+		t.Fatalf("checkpoint advance response must not expose raw lease_token: %v", advanceRaw)
+	}
+	var advancePayload struct {
+		CheckpointPersisted    bool   `json:"checkpoint_persisted"`
+		RequireCheckpointLease bool   `json:"require_checkpoint_lease"`
+		RenewCheckpointLease   bool   `json:"renew_checkpoint_lease"`
+		CheckpointLeaseRenewed bool   `json:"checkpoint_lease_renewed"`
+		NextCursor             string `json:"next_cursor"`
+		CheckpointLease        struct {
+			Checkpoint                string `json:"checkpoint"`
+			CheckpointStoreConfigured bool   `json:"checkpoint_store_configured"`
+			Found                     bool   `json:"found"`
+			AdvanceAllowed            bool   `json:"advance_allowed"`
+			LeaseRequired             bool   `json:"lease_required"`
+			LeaseRequirementSatisfied bool   `json:"lease_requirement_satisfied"`
+			LeaseTokenProvided        bool   `json:"lease_token_provided"`
+			LeaseTokenMatches         bool   `json:"lease_token_matches"`
+			LeaseActive               bool   `json:"lease_active"`
+			LeaseExpired              bool   `json:"lease_expired"`
+			LeaseRenewalRecommended   bool   `json:"lease_renewal_recommended"`
+			LeaseRenewWithinSeconds   int64  `json:"lease_renew_within_seconds"`
+			LeaseRenewRequested       bool   `json:"lease_renew_requested"`
+			LeaseRenewed              bool   `json:"lease_renewed"`
+			LeaseRenewTTLSeconds      int64  `json:"lease_renew_ttl_seconds"`
+			LeaseExpiresInSeconds     int64  `json:"lease_expires_in_seconds"`
+			LeaseTokenHash            string `json:"lease_token_hash"`
+			BlockedReason             string `json:"blocked_reason"`
+		} `json:"checkpoint_lease"`
+	}
+	if err := json.Unmarshal(advanceResp.Body.Bytes(), &advancePayload); err != nil {
+		t.Fatalf("failed to decode checkpoint advance response: %v", err)
+	}
+	if !advancePayload.CheckpointPersisted || !advancePayload.RequireCheckpointLease || !advancePayload.RenewCheckpointLease || !advancePayload.CheckpointLeaseRenewed || advancePayload.NextCursor != record.EventID {
+		t.Fatalf("unexpected checkpoint advance response: %+v", advancePayload)
+	}
+	if advancePayload.CheckpointLease.Checkpoint != "agent-history" || !advancePayload.CheckpointLease.CheckpointStoreConfigured || !advancePayload.CheckpointLease.Found || !advancePayload.CheckpointLease.AdvanceAllowed || !advancePayload.CheckpointLease.LeaseRequired || !advancePayload.CheckpointLease.LeaseRequirementSatisfied || !advancePayload.CheckpointLease.LeaseTokenProvided || !advancePayload.CheckpointLease.LeaseTokenMatches || !advancePayload.CheckpointLease.LeaseActive || advancePayload.CheckpointLease.LeaseExpired || !advancePayload.CheckpointLease.LeaseRenewalRecommended || advancePayload.CheckpointLease.LeaseRenewWithinSeconds != int64((30*time.Minute).Seconds()) || !advancePayload.CheckpointLease.LeaseRenewRequested || !advancePayload.CheckpointLease.LeaseRenewed || advancePayload.CheckpointLease.LeaseRenewTTLSeconds != int64((20*time.Minute).Seconds()) || advancePayload.CheckpointLease.LeaseExpiresInSeconds <= int64((15*time.Minute).Seconds()) || advancePayload.CheckpointLease.LeaseTokenHash != claimPayload.LeaseTokenHash || advancePayload.CheckpointLease.BlockedReason != "" {
+		t.Fatalf("unexpected checkpoint advance lease hint: %+v", advancePayload.CheckpointLease)
+	}
+
+	renewReq := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/policy-incidents/history/checkpoints/lease?checkpoint=agent-history&lease_owner=worker-a&lease_ttl=15m&lease_token="+url.QueryEscape(claimPayload.LeaseToken), nil)
+	renewResp := httptest.NewRecorder()
+	api.leaseGatewayPolicyIncidentHistoryCheckpoint(renewResp, renewReq)
+	if renewResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for checkpoint lease renewal, got %d: %s", renewResp.Code, renewResp.Body.String())
+	}
+	var renewPayload struct {
+		LeaseRenewed    bool  `json:"lease_renewed"`
+		LeaseTTLSeconds int64 `json:"lease_ttl_seconds"`
+	}
+	if err := json.Unmarshal(renewResp.Body.Bytes(), &renewPayload); err != nil {
+		t.Fatalf("failed to decode checkpoint lease renewal: %v", err)
+	}
+	if !renewPayload.LeaseRenewed || renewPayload.LeaseTTLSeconds != int64((15*time.Minute).Seconds()) {
+		t.Fatalf("unexpected checkpoint lease renewal payload: %+v", renewPayload)
+	}
+
+	summaryReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/summary?checkpoint=agent-history&require_checkpoint_lease=true&renew_checkpoint_lease=true&renew_lease_ttl=20m&lease_token="+url.QueryEscape(claimPayload.LeaseToken)+"&renew_within=30m", nil)
+	summaryResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistorySummary(summaryResp, summaryReq)
+	if summaryResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for checkpoint summary with lease hint, got %d: %s", summaryResp.Code, summaryResp.Body.String())
+	}
+	var summaryPayload struct {
+		Checkpoint             string `json:"checkpoint"`
+		RequireCheckpointLease bool   `json:"require_checkpoint_lease"`
+		RenewCheckpointLease   bool   `json:"renew_checkpoint_lease"`
+		CheckpointLeaseRenewed bool   `json:"checkpoint_lease_renewed"`
+		CheckpointLease        struct {
+			Checkpoint                string `json:"checkpoint"`
+			Found                     bool   `json:"found"`
+			AdvanceAllowed            bool   `json:"advance_allowed"`
+			LeaseRequired             bool   `json:"lease_required"`
+			LeaseRequirementSatisfied bool   `json:"lease_requirement_satisfied"`
+			LeaseTokenProvided        bool   `json:"lease_token_provided"`
+			LeaseTokenMatches         bool   `json:"lease_token_matches"`
+			LeaseActive               bool   `json:"lease_active"`
+			LeaseRenewalRecommended   bool   `json:"lease_renewal_recommended"`
+			LeaseRenewRequested       bool   `json:"lease_renew_requested"`
+			LeaseRenewed              bool   `json:"lease_renewed"`
+			LeaseRenewTTLSeconds      int64  `json:"lease_renew_ttl_seconds"`
+			LeaseTokenHash            string `json:"lease_token_hash"`
+		} `json:"checkpoint_lease"`
+	}
+	if err := json.Unmarshal(summaryResp.Body.Bytes(), &summaryPayload); err != nil {
+		t.Fatalf("failed to decode checkpoint summary with lease hint: %v", err)
+	}
+	if summaryPayload.Checkpoint != "agent-history" || !summaryPayload.RequireCheckpointLease || !summaryPayload.RenewCheckpointLease || !summaryPayload.CheckpointLeaseRenewed || summaryPayload.CheckpointLease.Checkpoint != "agent-history" || !summaryPayload.CheckpointLease.Found || !summaryPayload.CheckpointLease.AdvanceAllowed || !summaryPayload.CheckpointLease.LeaseRequired || !summaryPayload.CheckpointLease.LeaseRequirementSatisfied || !summaryPayload.CheckpointLease.LeaseTokenProvided || !summaryPayload.CheckpointLease.LeaseTokenMatches || !summaryPayload.CheckpointLease.LeaseActive || !summaryPayload.CheckpointLease.LeaseRenewalRecommended || !summaryPayload.CheckpointLease.LeaseRenewRequested || !summaryPayload.CheckpointLease.LeaseRenewed || summaryPayload.CheckpointLease.LeaseRenewTTLSeconds != int64((20*time.Minute).Seconds()) || summaryPayload.CheckpointLease.LeaseTokenHash != claimPayload.LeaseTokenHash {
+		t.Fatalf("unexpected checkpoint summary lease hint: %+v", summaryPayload)
+	}
+
+	badReleaseReq := httptest.NewRequest(http.MethodDelete, "/api/v1/gateway/policy-incidents/history/checkpoints/lease?checkpoint=agent-history&lease_token=wrong", nil)
+	badReleaseResp := httptest.NewRecorder()
+	api.releaseGatewayPolicyIncidentHistoryCheckpointLease(badReleaseResp, badReleaseReq)
+	if badReleaseResp.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for checkpoint lease release with wrong token, got %d: %s", badReleaseResp.Code, badReleaseResp.Body.String())
+	}
+
+	releaseReq := httptest.NewRequest(http.MethodDelete, "/api/v1/gateway/policy-incidents/history/checkpoints/lease?checkpoint=agent-history&lease_token="+url.QueryEscape(claimPayload.LeaseToken), nil)
+	releaseResp := httptest.NewRecorder()
+	api.releaseGatewayPolicyIncidentHistoryCheckpointLease(releaseResp, releaseReq)
+	if releaseResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for checkpoint lease release, got %d: %s", releaseResp.Code, releaseResp.Body.String())
+	}
+	var releasePayload struct {
+		LeaseReleased bool   `json:"lease_released"`
+		LeaseOwner    string `json:"lease_owner"`
+		LeaseActive   bool   `json:"lease_active"`
+	}
+	if err := json.Unmarshal(releaseResp.Body.Bytes(), &releasePayload); err != nil {
+		t.Fatalf("failed to decode checkpoint lease release: %v", err)
+	}
+	if !releasePayload.LeaseReleased || releasePayload.LeaseOwner != "worker-a" || releasePayload.LeaseActive {
+		t.Fatalf("unexpected checkpoint lease release payload: %+v", releasePayload)
+	}
+
+	releasedListReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints?checkpoint=agent-history", nil)
+	releasedListResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpoints(releasedListResp, releasedListReq)
+	if releasedListResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for released checkpoint lease list, got %d: %s", releasedListResp.Code, releasedListResp.Body.String())
+	}
+	var releasedListPayload struct {
+		Summary struct {
+			ActiveLeases  int `json:"active_leases"`
+			MissingLeases int `json:"missing_leases"`
+			ExpiredLeases int `json:"expired_leases"`
+		} `json:"summary"`
+		Checkpoints []struct {
+			LeaseOwner     string `json:"lease_owner"`
+			LeaseTokenHash string `json:"lease_token_hash"`
+			LeaseActive    bool   `json:"lease_active"`
+			LeaseMissing   bool   `json:"lease_missing"`
+			LeaseExpired   bool   `json:"lease_expired"`
+		} `json:"checkpoints"`
+	}
+	if err := json.Unmarshal(releasedListResp.Body.Bytes(), &releasedListPayload); err != nil {
+		t.Fatalf("failed to decode released checkpoint lease list: %v", err)
+	}
+	if releasedListPayload.Summary.ActiveLeases != 0 || releasedListPayload.Summary.MissingLeases != 1 || releasedListPayload.Summary.ExpiredLeases != 0 || len(releasedListPayload.Checkpoints) != 1 || releasedListPayload.Checkpoints[0].LeaseOwner != "" || releasedListPayload.Checkpoints[0].LeaseTokenHash != "" || releasedListPayload.Checkpoints[0].LeaseActive || !releasedListPayload.Checkpoints[0].LeaseMissing || releasedListPayload.Checkpoints[0].LeaseExpired {
+		t.Fatalf("unexpected released checkpoint lease list payload: %+v", releasedListPayload)
+	}
+
+	missingLeaseReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints?missing_lease_only=true", nil)
+	missingLeaseResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpoints(missingLeaseResp, missingLeaseReq)
+	if missingLeaseResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for missing lease checkpoint filter, got %d: %s", missingLeaseResp.Code, missingLeaseResp.Body.String())
+	}
+	var missingLeasePayload struct {
+		MissingLeaseOnly   bool `json:"missing_lease_only"`
+		MatchedCheckpoints int  `json:"matched_checkpoints"`
+		Summary            struct {
+			MissingLeases int `json:"missing_leases"`
+		} `json:"summary"`
+		Checkpoints []struct {
+			Consumer     string `json:"consumer"`
+			LeaseMissing bool   `json:"lease_missing"`
+		} `json:"checkpoints"`
+	}
+	if err := json.Unmarshal(missingLeaseResp.Body.Bytes(), &missingLeasePayload); err != nil {
+		t.Fatalf("failed to decode missing lease checkpoint filter: %v", err)
+	}
+	if !missingLeasePayload.MissingLeaseOnly || missingLeasePayload.MatchedCheckpoints != 1 || missingLeasePayload.Summary.MissingLeases != 1 || len(missingLeasePayload.Checkpoints) != 1 || missingLeasePayload.Checkpoints[0].Consumer != "agent-history" || !missingLeasePayload.Checkpoints[0].LeaseMissing {
+		t.Fatalf("unexpected missing lease checkpoint filter payload: %+v", missingLeasePayload)
+	}
+
+	invalidMissingLeaseReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints?active_lease_only=true&missing_lease_only=true", nil)
+	invalidMissingLeaseResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpoints(invalidMissingLeaseResp, invalidMissingLeaseReq)
+	if invalidMissingLeaseResp.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for conflicting active/missing lease filters, got %d: %s", invalidMissingLeaseResp.Code, invalidMissingLeaseResp.Body.String())
+	}
+
+	releasedSummaryReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints/summary?checkpoint=agent-history&top=1", nil)
+	releasedSummaryResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpointSummary(releasedSummaryResp, releasedSummaryReq)
+	if releasedSummaryResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for released checkpoint lease summary, got %d: %s", releasedSummaryResp.Code, releasedSummaryResp.Body.String())
+	}
+	var releasedSummaryPayload struct {
+		Summary struct {
+			ActiveLeases  int `json:"active_leases"`
+			MissingLeases int `json:"missing_leases"`
+			ExpiredLeases int `json:"expired_leases"`
+		} `json:"summary"`
+		TopLeaseMissingCheckpoints []struct {
+			Consumer     string `json:"consumer"`
+			LeaseActive  bool   `json:"lease_active"`
+			LeaseMissing bool   `json:"lease_missing"`
+			LeaseExpired bool   `json:"lease_expired"`
+		} `json:"top_lease_missing_checkpoints"`
+	}
+	if err := json.Unmarshal(releasedSummaryResp.Body.Bytes(), &releasedSummaryPayload); err != nil {
+		t.Fatalf("failed to decode released checkpoint lease summary: %v", err)
+	}
+	if releasedSummaryPayload.Summary.ActiveLeases != 0 || releasedSummaryPayload.Summary.MissingLeases != 1 || releasedSummaryPayload.Summary.ExpiredLeases != 0 || len(releasedSummaryPayload.TopLeaseMissingCheckpoints) != 1 || releasedSummaryPayload.TopLeaseMissingCheckpoints[0].Consumer != "agent-history" || releasedSummaryPayload.TopLeaseMissingCheckpoints[0].LeaseActive || !releasedSummaryPayload.TopLeaseMissingCheckpoints[0].LeaseMissing || releasedSummaryPayload.TopLeaseMissingCheckpoints[0].LeaseExpired {
+		t.Fatalf("unexpected released checkpoint lease summary payload: %+v", releasedSummaryPayload)
+	}
+
+	releasedLeaseMetricResp := httptest.NewRecorder()
+	collector.ServeHTTP(releasedLeaseMetricResp, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	releasedLeaseMetricBody := releasedLeaseMetricResp.Body.String()
+	for _, want := range []string{
+		`gateway_policy_incident_history_checkpoint_lease_active{consumer="agent-history",consumer_hash="` + checkpointMetricHash + `"} 0`,
+		`gateway_policy_incident_history_checkpoint_lease_missing{consumer="agent-history",consumer_hash="` + checkpointMetricHash + `"} 1`,
+		`gateway_policy_incident_history_checkpoint_lease_expired{consumer="agent-history",consumer_hash="` + checkpointMetricHash + `"} 0`,
+		`gateway_policy_incident_history_checkpoint_lease_renewal_recommended{consumer="agent-history",consumer_hash="` + checkpointMetricHash + `"} 0`,
+		`gateway_policy_incident_history_checkpoint_lease_expires_in_seconds{consumer="agent-history",consumer_hash="` + checkpointMetricHash + `"} 0`,
+	} {
+		if !strings.Contains(releasedLeaseMetricBody, want) {
+			t.Fatalf("expected released checkpoint lease metric %q in:\n%s", want, releasedLeaseMetricBody)
+		}
+	}
+}
+
+func TestPolicyIncidentHistoryCheckpointStrictLeaseBlocksUnleasedAdvance(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+	}
+	gw := mustTestGateway(t, cfg)
+	store := FileAdminStore{BaseDir: t.TempDir()}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil, WithAdminStore(store), WithBackgroundWorkers(false))
+
+	occurredAt := time.Now().UTC().Add(-2 * time.Minute)
+	record := gatewayPolicyIncidentHistoryRecord{
+		Version:    1,
+		IncidentID: "inc-strict-lease",
+		Action:     "opened",
+		Event:      "gateway.policy_alert_opened",
+		OccurredAt: occurredAt,
+		RecordedAt: occurredAt,
+	}
+	record.EventID = gatewayPolicyIncidentHistoryEventID(record)
+	if !api.saveGatewayPolicyIncidentHistoryRecord(record) {
+		t.Fatalf("expected policy incident history record to persist")
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history?checkpoint=strict-agent&advance_checkpoint=true&require_checkpoint_lease=true&renew_checkpoint_lease=true&renew_lease_ttl=10m&limit=1", nil)
+	resp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryIndex(resp, req)
+	if resp.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for strict checkpoint advance without active lease, got %d: %s", resp.Code, resp.Body.String())
+	}
+
+	records, err := store.ListJSONRecords(AdminCollectionPolicyIncidentHistoryCheckpoints)
+	if err != nil {
+		t.Fatalf("failed to list checkpoint records: %v", err)
+	}
+	if len(records) != 0 {
+		t.Fatalf("strict unleased advance should not create checkpoint records, got %d", len(records))
+	}
+
+	claimReq := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/policy-incidents/history/checkpoints/lease?checkpoint=strict-agent&lease_owner=worker-a&lease_ttl=10m", nil)
+	claimResp := httptest.NewRecorder()
+	api.leaseGatewayPolicyIncidentHistoryCheckpoint(claimResp, claimReq)
+	if claimResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for strict checkpoint lease claim, got %d: %s", claimResp.Code, claimResp.Body.String())
+	}
+	var claimPayload struct {
+		LeaseToken string `json:"lease_token"`
+	}
+	if err := json.Unmarshal(claimResp.Body.Bytes(), &claimPayload); err != nil {
+		t.Fatalf("failed to decode strict checkpoint lease claim: %v", err)
+	}
+	if strings.TrimSpace(claimPayload.LeaseToken) == "" {
+		t.Fatalf("expected strict checkpoint lease claim to return token")
+	}
+
+	strictReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history?checkpoint=strict-agent&advance_checkpoint=true&require_checkpoint_lease=true&limit=1&lease_token="+url.QueryEscape(claimPayload.LeaseToken), nil)
+	strictResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryIndex(strictResp, strictReq)
+	if strictResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for strict checkpoint advance with active lease, got %d: %s", strictResp.Code, strictResp.Body.String())
+	}
+	var strictPayload struct {
+		CheckpointPersisted bool `json:"checkpoint_persisted"`
+		CheckpointLease     struct {
+			AdvanceAllowed            bool `json:"advance_allowed"`
+			LeaseRequired             bool `json:"lease_required"`
+			LeaseRequirementSatisfied bool `json:"lease_requirement_satisfied"`
+			LeaseTokenMatches         bool `json:"lease_token_matches"`
+		} `json:"checkpoint_lease"`
+	}
+	if err := json.Unmarshal(strictResp.Body.Bytes(), &strictPayload); err != nil {
+		t.Fatalf("failed to decode strict checkpoint advance: %v", err)
+	}
+	if !strictPayload.CheckpointPersisted || !strictPayload.CheckpointLease.AdvanceAllowed || !strictPayload.CheckpointLease.LeaseRequired || !strictPayload.CheckpointLease.LeaseRequirementSatisfied || !strictPayload.CheckpointLease.LeaseTokenMatches {
+		t.Fatalf("unexpected strict checkpoint advance payload: %+v", strictPayload)
+	}
+}
+
+func TestPolicyIncidentHistoryCheckpointLeasePreflight(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+	}
+	gw := mustTestGateway(t, cfg)
+	store := FileAdminStore{BaseDir: t.TempDir()}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil, WithAdminStore(store), WithBackgroundWorkers(false))
+
+	claimReq := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/policy-incidents/history/checkpoints/lease?checkpoint=agent-history&lease_owner=worker-a&lease_ttl=10m&owner=platform-guardrails&purpose=incident-sync", nil)
+	claimResp := httptest.NewRecorder()
+	api.leaseGatewayPolicyIncidentHistoryCheckpoint(claimResp, claimReq)
+	if claimResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for checkpoint lease claim, got %d: %s", claimResp.Code, claimResp.Body.String())
+	}
+	var claimPayload struct {
+		LeaseToken     string `json:"lease_token"`
+		LeaseTokenHash string `json:"lease_token_hash"`
+	}
+	if err := json.Unmarshal(claimResp.Body.Bytes(), &claimPayload); err != nil {
+		t.Fatalf("failed to decode checkpoint lease claim: %v", err)
+	}
+	if claimPayload.LeaseToken == "" || claimPayload.LeaseTokenHash == "" {
+		t.Fatalf("expected claim to return a lease token and hash: %+v", claimPayload)
+	}
+
+	type leaseStatusPayload struct {
+		Checkpoint                string `json:"checkpoint"`
+		CheckpointStoreConfigured bool   `json:"checkpoint_store_configured"`
+		Found                     bool   `json:"found"`
+		AdvanceAllowed            bool   `json:"advance_allowed"`
+		LeaseTokenProvided        bool   `json:"lease_token_provided"`
+		LeaseTokenMatches         bool   `json:"lease_token_matches"`
+		LeaseActive               bool   `json:"lease_active"`
+		LeaseExpired              bool   `json:"lease_expired"`
+		LeaseRenewalRecommended   bool   `json:"lease_renewal_recommended"`
+		LeaseRenewWithinSeconds   int64  `json:"lease_renew_within_seconds"`
+		LeaseOwner                string `json:"lease_owner"`
+		LeaseTokenHash            string `json:"lease_token_hash"`
+		LeaseExpiresInSeconds     int64  `json:"lease_expires_in_seconds"`
+		BlockedReason             string `json:"blocked_reason"`
+		Owner                     string `json:"owner"`
+		Purpose                   string `json:"purpose"`
+	}
+
+	blockedReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints/lease?checkpoint=agent-history&renew_within=15m", nil)
+	blockedResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpointLease(blockedResp, blockedReq)
+	if blockedResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for blocked lease preflight, got %d: %s", blockedResp.Code, blockedResp.Body.String())
+	}
+	var blockedRaw map[string]interface{}
+	if err := json.Unmarshal(blockedResp.Body.Bytes(), &blockedRaw); err != nil {
+		t.Fatalf("failed to decode blocked lease preflight map: %v", err)
+	}
+	if _, ok := blockedRaw["lease_token"]; ok {
+		t.Fatalf("lease preflight must not expose raw lease_token: %v", blockedRaw)
+	}
+	var blocked leaseStatusPayload
+	if err := json.Unmarshal(blockedResp.Body.Bytes(), &blocked); err != nil {
+		t.Fatalf("failed to decode blocked lease preflight: %v", err)
+	}
+	if blocked.Checkpoint != "agent-history" || !blocked.CheckpointStoreConfigured || !blocked.Found || blocked.AdvanceAllowed || blocked.LeaseTokenProvided || blocked.LeaseTokenMatches || !blocked.LeaseActive || blocked.LeaseExpired || blocked.LeaseRenewalRecommended || blocked.LeaseOwner != "worker-a" || blocked.LeaseTokenHash != claimPayload.LeaseTokenHash || blocked.LeaseExpiresInSeconds <= 0 || blocked.BlockedReason != "active_lease_held_by_another_worker" || blocked.Owner != "platform-guardrails" || blocked.Purpose != "incident-sync" {
+		t.Fatalf("unexpected blocked lease preflight payload: %+v", blocked)
+	}
+
+	matchingReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints/lease?checkpoint=agent-history&renew_within=15m&lease_token="+url.QueryEscape(claimPayload.LeaseToken), nil)
+	matchingResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpointLease(matchingResp, matchingReq)
+	if matchingResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for matching lease preflight, got %d: %s", matchingResp.Code, matchingResp.Body.String())
+	}
+	var matching leaseStatusPayload
+	if err := json.Unmarshal(matchingResp.Body.Bytes(), &matching); err != nil {
+		t.Fatalf("failed to decode matching lease preflight: %v", err)
+	}
+	if !matching.AdvanceAllowed || !matching.LeaseTokenProvided || !matching.LeaseTokenMatches || !matching.LeaseActive || matching.LeaseExpired || !matching.LeaseRenewalRecommended || matching.LeaseRenewWithinSeconds != int64((15*time.Minute).Seconds()) || matching.BlockedReason != "" {
+		t.Fatalf("unexpected matching lease preflight payload: %+v", matching)
+	}
+
+	wrongReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints/lease?checkpoint=agent-history&renew_within=15m&lease_token=wrong", nil)
+	wrongResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpointLease(wrongResp, wrongReq)
+	if wrongResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for wrong-token lease preflight, got %d: %s", wrongResp.Code, wrongResp.Body.String())
+	}
+	var wrong leaseStatusPayload
+	if err := json.Unmarshal(wrongResp.Body.Bytes(), &wrong); err != nil {
+		t.Fatalf("failed to decode wrong-token lease preflight: %v", err)
+	}
+	if wrong.AdvanceAllowed || !wrong.LeaseTokenProvided || wrong.LeaseTokenMatches || !wrong.LeaseActive || wrong.LeaseRenewalRecommended || wrong.BlockedReason != "active_lease_held_by_another_worker" {
+		t.Fatalf("unexpected wrong-token lease preflight payload: %+v", wrong)
+	}
+
+	record, found := api.loadGatewayPolicyIncidentHistoryCheckpoint("agent-history")
+	if !found {
+		t.Fatalf("expected stored checkpoint after claim")
+	}
+	record.LeaseUntil = time.Now().UTC().Add(-time.Minute)
+	if _, err := store.WriteJSONRecord(AdminCollectionPolicyIncidentHistoryCheckpoints, gatewayPolicyIncidentHistoryCheckpointRecordID("agent-history"), record); err != nil {
+		t.Fatalf("failed to expire checkpoint lease: %v", err)
+	}
+	expiredReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints/lease?checkpoint=agent-history&renew_within=15m", nil)
+	expiredResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpointLease(expiredResp, expiredReq)
+	if expiredResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for expired lease preflight, got %d: %s", expiredResp.Code, expiredResp.Body.String())
+	}
+	var expired leaseStatusPayload
+	if err := json.Unmarshal(expiredResp.Body.Bytes(), &expired); err != nil {
+		t.Fatalf("failed to decode expired lease preflight: %v", err)
+	}
+	if !expired.AdvanceAllowed || expired.LeaseActive || !expired.LeaseExpired || expired.LeaseRenewalRecommended || expired.BlockedReason != "" {
+		t.Fatalf("unexpected expired lease preflight payload: %+v", expired)
+	}
+}
+
+func findCheckpointFleetGroupSummary(t *testing.T, groups []gatewayPolicyIncidentHistoryCheckpointFleetGroupSummary, value string) gatewayPolicyIncidentHistoryCheckpointFleetGroupSummary {
+	t.Helper()
+	for _, group := range groups {
+		if group.Value == value {
+			return group
+		}
+	}
+	t.Fatalf("expected group %q in %+v", value, groups)
+	return gatewayPolicyIncidentHistoryCheckpointFleetGroupSummary{}
+}
+
+func findCheckpointAlertPolicySummary(t *testing.T, rows []gatewayPolicyIncidentHistoryCheckpointAlertPolicySummary, name string) gatewayPolicyIncidentHistoryCheckpointAlertPolicySummary {
+	t.Helper()
+	for _, row := range rows {
+		if row.Name == name {
+			return row
+		}
+	}
+	t.Fatalf("expected alert policy %q in %+v", name, rows)
+	return gatewayPolicyIncidentHistoryCheckpointAlertPolicySummary{}
+}
+
+func checkpointAlertPolicySummaryHasReason(row gatewayPolicyIncidentHistoryCheckpointAlertPolicySummary, reason string) bool {
+	for _, rowReason := range row.Reasons {
+		if rowReason == reason {
+			return true
+		}
+	}
+	return false
+}
+
+func checkpointAlertPolicyLintHasFinding(lint gatewayPolicyIncidentHistoryCheckpointAlertPolicyCatalogLint, policy string, field string, reason string, severity string) bool {
+	for _, finding := range lint.Findings {
+		if finding.Policy == policy && finding.Field == field && finding.Reason == reason && finding.Severity == severity {
+			return true
+		}
+	}
+	return false
+}
+
+func checkpointAttentionReasonCount(rows []gatewayPolicyIncidentHistoryCheckpointCountBucket, value string) int {
+	return checkpointCountBucketCount(rows, value)
+}
+
+func checkpointCountBucketCount(rows []gatewayPolicyIncidentHistoryCheckpointCountBucket, value string) int {
+	for _, row := range rows {
+		if row.Value == value {
+			return row.Count
+		}
+	}
+	return 0
 }
 
 func mustTestGateway(t *testing.T, cfg *config.Config) *gatewaypkg.Gateway {
@@ -335,6 +2014,96 @@ func TestProposalEnvironmentFromRequest(t *testing.T) {
 
 	if environment := proposalEnvironmentFromRequest(req); environment != "prod" {
 		t.Fatalf("unexpected environment: %q", environment)
+	}
+}
+
+func TestProposalCanaryControlsFromRequestAppliesToDraft(t *testing.T) {
+	req := httptest.NewRequest("POST", "/api/v1/services?proposal=true", nil)
+	q := url.Values{}
+	q.Add("canary_service", "identity")
+	q.Add("canary_route", "login")
+	q.Add("canary_header", "X-Canary=true")
+	q.Set("canary_percent", "25")
+	q.Set("canary_step", "10,25")
+	q.Set("canary_min_requests", "5")
+	q.Set("canary_max_error_rate", "0.15")
+	q.Set("canary_max_p95_latency", "750ms")
+	q.Set("canary_auto", "true")
+	q.Set("canary_auto_interval", "30s")
+	q.Set("canary_auto_reviewer", "ops-bot")
+	req.URL.RawQuery = q.Encode()
+
+	controls, err := proposalCanaryControlsFromRequest(req, nil)
+	if err != nil {
+		t.Fatalf("expected valid canary controls, got %v", err)
+	}
+	draft := configProposalDraft{}
+	controls.applyToDraft(&draft)
+
+	if draft.CanaryPercent != 25 || draft.CanaryMinRequests != 5 || draft.CanaryMaxErrorRate != 0.15 {
+		t.Fatalf("unexpected numeric canary controls: %+v", draft)
+	}
+	if draft.CanaryMaxP95Latency != "750ms" || !draft.CanaryAutoReconcile || draft.CanaryAutoInterval != "30s" || draft.CanaryAutoReviewer != "ops-bot" {
+		t.Fatalf("unexpected runtime canary controls: %+v", draft)
+	}
+	if !reflect.DeepEqual(draft.CanaryServices, []string{"identity"}) || !reflect.DeepEqual(draft.CanaryRoutes, []string{"login"}) || !reflect.DeepEqual(draft.CanaryHeaders, []string{"X-Canary=true"}) {
+		t.Fatalf("unexpected canary targets: services=%v routes=%v headers=%v", draft.CanaryServices, draft.CanaryRoutes, draft.CanaryHeaders)
+	}
+	if !reflect.DeepEqual(draft.CanarySteps, []int{10, 25}) {
+		t.Fatalf("unexpected canary steps: %v", draft.CanarySteps)
+	}
+	record := &configProposalRecord{}
+	controls.applyRuntimeControlsToRecord(record)
+	if record.CanaryPercent != 25 || record.CanaryAutoReviewer != "ops-bot" {
+		t.Fatalf("expected controls to apply to record, got %+v", record)
+	}
+	if got := controls.responseFields()["canary_auto"]; got != true {
+		t.Fatalf("expected response fields to expose canary_auto=true, got %v", got)
+	}
+}
+
+func TestManagedConfigProposalDraftFromRequestBuildsDraft(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			MutationPolicy: config.MutationPolicy{
+				Enabled:                                true,
+				RequireNotBeforeForHighImpactProposals: true,
+				MinApproversForHighImpactProposals:     2,
+			},
+		},
+	}
+	api := &ManagementAPI{gateway: mustTestGateway(t, cfg)}
+	req := httptest.NewRequest("POST", "/api/v1/services?proposal=true", nil)
+	q := url.Values{}
+	q.Set("proposer", "deploy-bot")
+	q.Set("environment", "prod")
+	q.Set("label", "rollout")
+	q.Set("note", "promote after staging")
+	q.Set("change_ref", "CHG-42")
+	q.Set("not_before", "2026-05-18T10:00:00Z")
+	q.Set("canary_percent", "25")
+	req.URL.RawQuery = q.Encode()
+
+	summary := map[string]interface{}{"action": "replace"}
+	draft, controls, err := api.managedConfigProposalDraftFromRequest(req, "services_replace", "replace", summary, cfg)
+	if err != nil {
+		t.Fatalf("expected proposal draft, got %v", err)
+	}
+	if draft.Action != "services_replace" || draft.Strategy != "replace" || draft.Proposer != "deploy-bot" || draft.Environment != "prod" {
+		t.Fatalf("unexpected proposal draft identity: %+v", draft)
+	}
+	if draft.Label != "rollout" || draft.Note != "promote after staging" || draft.ChangeRef != "CHG-42" {
+		t.Fatalf("unexpected proposal draft metadata: %+v", draft)
+	}
+	if draft.NotBefore.Format(time.RFC3339) != "2026-05-18T10:00:00Z" {
+		t.Fatalf("unexpected proposal draft schedule: %s", draft.NotBefore.Format(time.RFC3339))
+	}
+	if draft.RequiredApprovals != 2 {
+		t.Fatalf("expected high-impact proposal to require 2 approvals, got %d", draft.RequiredApprovals)
+	}
+	if controls.Percent != 25 || draft.CanaryPercent != 25 {
+		t.Fatalf("expected canary percent to be applied, controls=%+v draft=%+v", controls, draft)
 	}
 }
 
@@ -3175,6 +4944,118 @@ func TestGetGatewayRoutePolicyReturnsResolvedInspection(t *testing.T) {
 	}
 }
 
+func TestGetGatewayRoutePolicyCanResolveGraphQLOperation(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Services: []config.ServiceConfig{{
+			Version: 1,
+			Services: []config.Service{{
+				Name: "agent",
+				Host: "http://agent-default:8080",
+				Routes: []config.RouterConfig{{
+					Path:          "/graphql",
+					Methods:       []string{"POST"},
+					Protocol:      "graphql",
+					AllowedModels: []string{"gpt-4.1-mini"},
+					GraphQLOperationPolicies: map[string]config.GraphQLOperationPolicy{
+						"ToolMutation": {
+							AllowedModels:        []string{"gpt-4.1"},
+							RequireAgentActionID: true,
+							AgentActionRisk:      "privileged",
+						},
+					},
+					Backends: []config.Backend{
+						{URLPattern: "/"},
+					},
+				}},
+			}},
+		}},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/route-policy?path=/graphql&method=POST&operation_name=toolmutation", nil)
+	resp := httptest.NewRecorder()
+	api.getGatewayRoutePolicy(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Inspection struct {
+			GraphQLOperation        string                 `json:"graphql_operation"`
+			GraphQLOperationMatched bool                   `json:"graphql_operation_matched"`
+			EffectivePolicy         map[string]interface{} `json:"effective_policy"`
+			FieldSources            map[string]string      `json:"field_sources"`
+		} `json:"inspection"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if payload.Inspection.GraphQLOperation != "ToolMutation" || !payload.Inspection.GraphQLOperationMatched {
+		t.Fatalf("expected matched canonical operation, got %+v", payload.Inspection)
+	}
+	if payload.Inspection.FieldSources["AllowedModels"] != "graphql_operation:ToolMutation" {
+		t.Fatalf("expected operation source attribution, got %+v", payload.Inspection.FieldSources)
+	}
+	models, ok := payload.Inspection.EffectivePolicy["AllowedModels"].([]interface{})
+	if !ok || len(models) != 1 || models[0] != "gpt-4.1" {
+		t.Fatalf("expected operation models in effective policy, got %+v", payload.Inspection.EffectivePolicy["AllowedModels"])
+	}
+	if payload.Inspection.EffectivePolicy["RequireAgentActionID"] != true {
+		t.Fatalf("expected operation action id requirement, got %+v", payload.Inspection.EffectivePolicy)
+	}
+}
+
+func TestGetGatewayRoutePolicyCanRequireGraphQLOperationMatch(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Services: []config.ServiceConfig{{
+			Version: 1,
+			Services: []config.Service{{
+				Name: "agent",
+				Host: "http://agent-default:8080",
+				Routes: []config.RouterConfig{{
+					Path:     "/graphql",
+					Methods:  []string{"POST"},
+					Protocol: "graphql",
+					GraphQLOperationPolicies: map[string]config.GraphQLOperationPolicy{
+						"ToolMutation": {
+							RequireAgentActionID: true,
+						},
+					},
+					Backends: []config.Backend{
+						{URLPattern: "/"},
+					},
+				}},
+			}},
+		}},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/route-policy?path=/graphql&method=POST&operation_name=MissingMutation&require_operation_match=true", nil)
+	resp := httptest.NewRecorder()
+	api.getGatewayRoutePolicy(resp, req)
+
+	if resp.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload ErrorResponse
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if payload.Error.Code != coreerrors.CodeValidationError || !strings.Contains(payload.Error.Message, "MissingMutation") {
+		t.Fatalf("expected unmatched operation validation error, got %+v", payload.Error)
+	}
+}
+
 func TestDiffGatewayRoutePolicyReturnsChangedFields(t *testing.T) {
 	cfg := &config.Config{
 		Server: config.ServerConfig{Port: 8080},
@@ -3187,7 +5068,11 @@ func TestDiffGatewayRoutePolicyReturnsChangedFields(t *testing.T) {
 					{
 						Path:          "/ai/chat",
 						Methods:       []string{"POST"},
+						RequireAuth:   true,
 						AllowedModels: []string{"gpt-4.1"},
+						IdentityProjection: &config.IdentityProjectionConfig{
+							SubjectHeader: "X-Subject",
+						},
 						Backends: []config.Backend{
 							{URLPattern: "/"},
 						},
@@ -3195,8 +5080,13 @@ func TestDiffGatewayRoutePolicyReturnsChangedFields(t *testing.T) {
 					{
 						Path:                   "/ai/search",
 						Methods:                []string{"POST"},
+						RequireAuth:            true,
 						AllowedModels:          []string{"gpt-4.1-mini"},
 						RequiredRequestHeaders: []string{"X-Agent-Session"},
+						IdentityProjection: &config.IdentityProjectionConfig{
+							SubjectHeader: "X-Agent-Subject",
+							TenantHeader:  "X-Tenant",
+						},
 						Backends: []config.Backend{
 							{URLPattern: "/"},
 						},
@@ -3228,10 +5118,14 @@ func TestDiffGatewayRoutePolicyReturnsChangedFields(t *testing.T) {
 	}
 	var payload struct {
 		Diff struct {
-			ChangedFieldCount int `json:"changed_field_count"`
-			ChangedFields     []struct {
+			ChangedFieldCount                   int `json:"changed_field_count"`
+			ChangedIdentityProjectionFieldCount int `json:"changed_identity_projection_field_count"`
+			ChangedFields                       []struct {
 				Field string `json:"field"`
 			} `json:"changed_fields"`
+			ChangedIdentityProjectionFields []struct {
+				Field string `json:"field"`
+			} `json:"changed_identity_projection_fields"`
 		} `json:"diff"`
 	}
 	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
@@ -3249,6 +5143,865 @@ func TestDiffGatewayRoutePolicyReturnsChangedFields(t *testing.T) {
 	}
 	if _, ok := fieldNames["RequiredRequestHeaders"]; !ok {
 		t.Fatalf("expected RequiredRequestHeaders diff, got %+v", payload.Diff.ChangedFields)
+	}
+	if payload.Diff.ChangedIdentityProjectionFieldCount != 2 {
+		t.Fatalf("expected two identity projection diffs, got %+v", payload.Diff.ChangedIdentityProjectionFields)
+	}
+	identityFieldNames := make(map[string]struct{}, len(payload.Diff.ChangedIdentityProjectionFields))
+	for _, entry := range payload.Diff.ChangedIdentityProjectionFields {
+		identityFieldNames[entry.Field] = struct{}{}
+	}
+	if _, ok := identityFieldNames["SubjectHeader"]; !ok {
+		t.Fatalf("expected SubjectHeader identity projection diff, got %+v", payload.Diff.ChangedIdentityProjectionFields)
+	}
+	if _, ok := identityFieldNames["TenantHeader"]; !ok {
+		t.Fatalf("expected TenantHeader identity projection diff, got %+v", payload.Diff.ChangedIdentityProjectionFields)
+	}
+}
+
+func TestDiffGatewayRoutePolicyCanCompareGraphQLOperations(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Services: []config.ServiceConfig{{
+			Version: 1,
+			Services: []config.Service{{
+				Name: "agent",
+				Host: "http://agent-default:8080",
+				Routes: []config.RouterConfig{{
+					Path:     "/graphql",
+					Methods:  []string{"POST"},
+					Protocol: "graphql",
+					GraphQLOperationPolicies: map[string]config.GraphQLOperationPolicy{
+						"ToolMutation": {
+							RequireAgentApproval: true,
+							AgentActionRisk:      "privileged",
+						},
+						"ChatQuery": {
+							AllowedModels:   []string{"gpt-4.1-mini"},
+							AgentActionRisk: "read_only",
+						},
+					},
+					Backends: []config.Backend{
+						{URLPattern: "/"},
+					},
+				}},
+			}},
+		}},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/route-policy/diff?from_path=/graphql&from_method=POST&from_operation_name=ToolMutation&to_path=/graphql&to_method=POST&to_operation_name=ChatQuery", nil)
+	resp := httptest.NewRecorder()
+	api.diffGatewayRoutePolicy(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Diff struct {
+			From struct {
+				GraphQLOperation string `json:"graphql_operation"`
+			} `json:"from"`
+			To struct {
+				GraphQLOperation string `json:"graphql_operation"`
+			} `json:"to"`
+			ChangedGraphQLOperationFieldCount int `json:"changed_graphql_operation_field_count"`
+			ChangedGraphQLOperationFields     []struct {
+				Field     string      `json:"field"`
+				FromValue interface{} `json:"from_value"`
+				ToValue   interface{} `json:"to_value"`
+			} `json:"changed_graphql_operation_fields"`
+			ChangedFields []struct {
+				Field      string      `json:"field"`
+				FromValue  interface{} `json:"from_value"`
+				ToValue    interface{} `json:"to_value"`
+				FromSource string      `json:"from_source"`
+				ToSource   string      `json:"to_source"`
+			} `json:"changed_fields"`
+		} `json:"diff"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if payload.Diff.From.GraphQLOperation != "ToolMutation" || payload.Diff.To.GraphQLOperation != "ChatQuery" {
+		t.Fatalf("expected operation names in diff, got %+v", payload.Diff)
+	}
+	if payload.Diff.ChangedGraphQLOperationFieldCount != 1 {
+		t.Fatalf("expected one GraphQL operation context diff, got %+v", payload.Diff.ChangedGraphQLOperationFields)
+	}
+	if payload.Diff.ChangedGraphQLOperationFields[0].Field != "GraphQLOperation" || payload.Diff.ChangedGraphQLOperationFields[0].FromValue != "ToolMutation" || payload.Diff.ChangedGraphQLOperationFields[0].ToValue != "ChatQuery" {
+		t.Fatalf("expected GraphQL operation context diff, got %+v", payload.Diff.ChangedGraphQLOperationFields)
+	}
+	for _, entry := range payload.Diff.ChangedFields {
+		if entry.Field != "AgentActionRisk" {
+			continue
+		}
+		if entry.FromValue != "privileged" || entry.ToValue != "read_only" {
+			t.Fatalf("expected operation risk diff, got %+v", entry)
+		}
+		if entry.FromSource != "graphql_operation:ToolMutation" || entry.ToSource != "graphql_operation:ChatQuery" {
+			t.Fatalf("expected operation source attribution, got %+v", entry)
+		}
+		return
+	}
+	t.Fatalf("expected AgentActionRisk diff, got %+v", payload.Diff.ChangedFields)
+}
+
+func TestDiffGatewayRoutePolicyCanReturnGateSummary(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Services: []config.ServiceConfig{{
+			Version: 1,
+			Services: []config.Service{{
+				Name: "agent",
+				Host: "http://agent-default:8080",
+				Routes: []config.RouterConfig{{
+					Path:     "/graphql",
+					Methods:  []string{"POST"},
+					Protocol: "graphql",
+					GraphQLOperationPolicies: map[string]config.GraphQLOperationPolicy{
+						"ToolMutation": {
+							RequireAgentApproval: true,
+							AgentActionRisk:      "privileged",
+						},
+					},
+					Backends: []config.Backend{
+						{URLPattern: "/"},
+					},
+				}},
+			}},
+		}},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/route-policy/diff?from_path=/graphql&from_method=POST&from_operation_name=ToolMutation&to_path=/graphql&to_method=POST&to_operation_name=ToolMutation&fail_on_graphql_operation_change=true", nil)
+	resp := httptest.NewRecorder()
+	api.diffGatewayRoutePolicy(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Gate struct {
+			Enabled       bool     `json:"enabled"`
+			Blocked       bool     `json:"blocked"`
+			EnabledGates  []string `json:"enabled_gates"`
+			ChangeSummary struct {
+				GraphQLOperation int `json:"graphql_operation"`
+			} `json:"change_summary"`
+		} `json:"gate"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if !payload.Gate.Enabled || payload.Gate.Blocked {
+		t.Fatalf("expected enabled non-blocking gate, got %+v", payload.Gate)
+	}
+	if len(payload.Gate.EnabledGates) != 1 || payload.Gate.EnabledGates[0] != "graphql_operation" {
+		t.Fatalf("expected graphql_operation gate, got %+v", payload.Gate.EnabledGates)
+	}
+	if payload.Gate.ChangeSummary.GraphQLOperation != 0 {
+		t.Fatalf("expected no GraphQL operation diff, got %+v", payload.Gate.ChangeSummary)
+	}
+}
+
+func TestDiffGatewayRoutePolicyCanFailGateOnGraphQLOperationChange(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Services: []config.ServiceConfig{{
+			Version: 1,
+			Services: []config.Service{{
+				Name: "agent",
+				Host: "http://agent-default:8080",
+				Routes: []config.RouterConfig{{
+					Path:     "/graphql",
+					Methods:  []string{"POST"},
+					Protocol: "graphql",
+					GraphQLOperationPolicies: map[string]config.GraphQLOperationPolicy{
+						"ToolMutation": {
+							RequireAgentApproval: true,
+							AgentActionRisk:      "privileged",
+						},
+						"ChatQuery": {
+							AllowedModels:   []string{"gpt-4.1-mini"},
+							AgentActionRisk: "read_only",
+						},
+					},
+					Backends: []config.Backend{
+						{URLPattern: "/"},
+					},
+				}},
+			}},
+		}},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/route-policy/diff?from_path=/graphql&from_method=POST&from_operation_name=ToolMutation&to_path=/graphql&to_method=POST&to_operation_name=ChatQuery&fail_on_graphql_operation_change=true", nil)
+	resp := httptest.NewRecorder()
+	api.diffGatewayRoutePolicy(resp, req)
+
+	if resp.Code != http.StatusConflict {
+		t.Fatalf("expected 409, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload ErrorResponse
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if payload.Error.Code != coreerrors.CodeConflict {
+		t.Fatalf("expected conflict error, got %+v", payload.Error)
+	}
+	gate, ok := payload.Error.Details["gate"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("expected gate details, got %+v", payload.Error.Details)
+	}
+	if blocked, _ := gate["blocked"].(bool); !blocked {
+		t.Fatalf("expected blocked gate, got %+v", gate)
+	}
+	reasons, _ := gate["blocked_reasons"].([]interface{})
+	if len(reasons) != 1 || reasons[0] != "graphql_operation" {
+		t.Fatalf("expected graphql_operation blocked reason, got %+v", gate)
+	}
+	summary, ok := gate["change_summary"].(map[string]interface{})
+	if !ok || summary["graphql_operation"] != float64(1) {
+		t.Fatalf("expected GraphQL operation change summary, got %+v", gate)
+	}
+}
+
+func TestDiffGatewayRoutePolicyCanFailAnyGateOnUnmatchedGraphQLOperation(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Services: []config.ServiceConfig{{
+			Version: 1,
+			Services: []config.Service{{
+				Name: "agent",
+				Host: "http://agent-default:8080",
+				Routes: []config.RouterConfig{{
+					Path:     "/graphql",
+					Methods:  []string{"POST"},
+					Protocol: "graphql",
+					GraphQLOperationPolicies: map[string]config.GraphQLOperationPolicy{
+						"ToolMutation": {
+							RequireAgentApproval: true,
+						},
+					},
+					Backends: []config.Backend{
+						{URLPattern: "/"},
+					},
+				}},
+			}},
+		}},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/route-policy/diff?from_path=/graphql&from_method=POST&from_operation_name=MissingMutation&to_path=/graphql&to_method=POST&to_operation_name=MissingMutation&fail_on_change=true", nil)
+	resp := httptest.NewRecorder()
+	api.diffGatewayRoutePolicy(resp, req)
+
+	if resp.Code != http.StatusConflict {
+		t.Fatalf("expected 409, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload ErrorResponse
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	gate, ok := payload.Error.Details["gate"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("expected gate details, got %+v", payload.Error.Details)
+	}
+	reasons, _ := gate["blocked_reasons"].([]interface{})
+	if len(reasons) != 1 || reasons[0] != "any" {
+		t.Fatalf("expected any blocked reason, got %+v", gate)
+	}
+	summary, ok := gate["change_summary"].(map[string]interface{})
+	if !ok || summary["unmatched_graphql_operation"] != float64(2) || summary["graphql_operation"] != float64(0) {
+		t.Fatalf("expected unmatched GraphQL operation change summary, got %+v", gate)
+	}
+}
+
+func TestDiffGatewayRoutePolicyCanUseConfiguredGateProfile(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Services: []config.ServiceConfig{{
+			Version: 1,
+			Services: []config.Service{{
+				Name: "agent",
+				Host: "http://agent-default:8080",
+				Routes: []config.RouterConfig{{
+					Path:     "/graphql",
+					Methods:  []string{"POST"},
+					Protocol: "graphql",
+					GraphQLOperationPolicies: map[string]config.GraphQLOperationPolicy{
+						"ToolMutation": {
+							RequireAgentApproval: true,
+							AgentActionRisk:      "privileged",
+						},
+						"ChatQuery": {
+							AllowedModels:   []string{"gpt-4.1-mini"},
+							AgentActionRisk: "read_only",
+						},
+					},
+					Backends: []config.Backend{
+						{URLPattern: "/"},
+					},
+				}},
+			}},
+		}},
+		Security: config.SecurityConfig{
+			RoutePolicyDiffGateProfiles: map[string]config.RoutePolicyDiffGateProfile{
+				"agent-prod": {
+					FailOnGraphQLOperationChange: true,
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/route-policy/diff?from_path=/graphql&from_method=POST&from_operation_name=ToolMutation&to_path=/graphql&to_method=POST&to_operation_name=ChatQuery&gate_profile=agent-prod", nil)
+	resp := httptest.NewRecorder()
+	api.diffGatewayRoutePolicy(resp, req)
+
+	if resp.Code != http.StatusConflict {
+		t.Fatalf("expected 409, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload ErrorResponse
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	gate, ok := payload.Error.Details["gate"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("expected gate details, got %+v", payload.Error.Details)
+	}
+	profiles, _ := gate["gate_profiles"].([]interface{})
+	if len(profiles) != 1 || profiles[0] != "agent-prod" {
+		t.Fatalf("expected gate profile in response, got %+v", gate)
+	}
+	reasons, _ := gate["blocked_reasons"].([]interface{})
+	if len(reasons) != 1 || reasons[0] != "graphql_operation" {
+		t.Fatalf("expected graphql_operation blocked reason, got %+v", gate)
+	}
+}
+
+func TestDiffGatewayRoutePolicyCanFailGateOnPresetCatalogChange(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Services: []config.ServiceConfig{{
+			Version: 1,
+			Services: []config.Service{{
+				Name: "agent",
+				Host: "http://agent-default:8080",
+				Routes: []config.RouterConfig{
+					{
+						Path:    "/ai/chat",
+						Methods: []string{"POST"},
+						AIPolicyPresets: map[string]config.AIPolicyPreset{
+							"chat-safe": {
+								AllowedModels: []string{"gpt-4.1-mini"},
+							},
+						},
+						Backends: []config.Backend{
+							{URLPattern: "/"},
+						},
+					},
+					{
+						Path:    "/ai/tool",
+						Methods: []string{"POST"},
+						AIPolicyPresets: map[string]config.AIPolicyPreset{
+							"tool-safe": {
+								AllowedToolNames: []string{"search"},
+							},
+						},
+						Backends: []config.Backend{
+							{URLPattern: "/"},
+						},
+					},
+				},
+			}},
+		}},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/route-policy/diff?from_path=/ai/chat&from_method=POST&to_path=/ai/tool&to_method=POST&fail_on_preset_catalog_change=true", nil)
+	resp := httptest.NewRecorder()
+	api.diffGatewayRoutePolicy(resp, req)
+
+	if resp.Code != http.StatusConflict {
+		t.Fatalf("expected 409, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload ErrorResponse
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	gate, ok := payload.Error.Details["gate"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("expected gate details, got %+v", payload.Error.Details)
+	}
+	reasons, _ := gate["blocked_reasons"].([]interface{})
+	if len(reasons) != 1 || reasons[0] != "preset_catalog" {
+		t.Fatalf("expected preset_catalog blocked reason, got %+v", gate)
+	}
+	summary, ok := gate["change_summary"].(map[string]interface{})
+	if !ok || summary["preset_catalog"] != float64(2) {
+		t.Fatalf("expected preset catalog change summary, got %+v", gate)
+	}
+}
+
+func TestDiffGatewayRoutePolicyCanFailGateOnGraphQLOperationCatalogChange(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Services: []config.ServiceConfig{{
+			Version: 1,
+			Services: []config.Service{{
+				Name: "agent",
+				Host: "http://agent-default:8080",
+				Routes: []config.RouterConfig{
+					{
+						Path:     "/graphql-a",
+						Methods:  []string{"POST"},
+						Protocol: "graphql",
+						GraphQLOperationPresets: map[string]config.GraphQLOperationPolicy{
+							"tool-risk": {
+								AgentActionRisk: "privileged",
+							},
+						},
+						GraphQLOperationPolicies: map[string]config.GraphQLOperationPolicy{
+							"ToolMutation": {
+								RequireAgentApproval: true,
+							},
+						},
+						Backends: []config.Backend{
+							{URLPattern: "/"},
+						},
+					},
+					{
+						Path:     "/graphql-b",
+						Methods:  []string{"POST"},
+						Protocol: "graphql",
+						GraphQLOperationPresets: map[string]config.GraphQLOperationPolicy{
+							"chat-risk": {
+								AgentActionRisk: "read_only",
+							},
+						},
+						GraphQLOperationPolicies: map[string]config.GraphQLOperationPolicy{
+							"ChatQuery": {
+								AllowedModels: []string{"gpt-4.1-mini"},
+							},
+						},
+						Backends: []config.Backend{
+							{URLPattern: "/"},
+						},
+					},
+				},
+			}},
+		}},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/route-policy/diff?from_path=/graphql-a&from_method=POST&to_path=/graphql-b&to_method=POST&fail_on_graphql_operation_catalog_change=true", nil)
+	resp := httptest.NewRecorder()
+	api.diffGatewayRoutePolicy(resp, req)
+
+	if resp.Code != http.StatusConflict {
+		t.Fatalf("expected 409, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload ErrorResponse
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	gate, ok := payload.Error.Details["gate"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("expected gate details, got %+v", payload.Error.Details)
+	}
+	reasons, _ := gate["blocked_reasons"].([]interface{})
+	if len(reasons) != 1 || reasons[0] != "graphql_operation_catalog" {
+		t.Fatalf("expected graphql_operation_catalog blocked reason, got %+v", gate)
+	}
+	summary, ok := gate["change_summary"].(map[string]interface{})
+	if !ok || summary["graphql_operation_catalog"] != float64(4) {
+		t.Fatalf("expected GraphQL operation catalog change summary, got %+v", gate)
+	}
+}
+
+func TestDiffGatewayRoutePolicyRejectsUnknownGateProfile(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Services: []config.ServiceConfig{{
+			Version: 1,
+			Services: []config.Service{{
+				Name: "agent",
+				Host: "http://agent-default:8080",
+				Routes: []config.RouterConfig{{
+					Path:    "/chat",
+					Methods: []string{"POST"},
+					Backends: []config.Backend{
+						{URLPattern: "/"},
+					},
+				}},
+			}},
+		}},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/route-policy/diff?from_path=/chat&from_method=POST&to_path=/chat&to_method=POST&gate_profile=missing", nil)
+	resp := httptest.NewRecorder()
+	api.diffGatewayRoutePolicy(resp, req)
+
+	if resp.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload ErrorResponse
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if payload.Error.Code != coreerrors.CodeValidationError || !strings.Contains(payload.Error.Message, "missing") {
+		t.Fatalf("expected unknown gate profile validation error, got %+v", payload.Error)
+	}
+}
+
+func TestDiffGatewayRoutePolicyCanRequireGraphQLOperationMatch(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Services: []config.ServiceConfig{{
+			Version: 1,
+			Services: []config.Service{{
+				Name: "agent",
+				Host: "http://agent-default:8080",
+				Routes: []config.RouterConfig{{
+					Path:     "/graphql",
+					Methods:  []string{"POST"},
+					Protocol: "graphql",
+					GraphQLOperationPolicies: map[string]config.GraphQLOperationPolicy{
+						"ToolMutation": {
+							RequireAgentApproval: true,
+						},
+					},
+					Backends: []config.Backend{
+						{URLPattern: "/"},
+					},
+				}},
+			}},
+		}},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/route-policy/diff?from_path=/graphql&from_method=POST&from_operation_name=MissingMutation&to_path=/graphql&to_method=POST&to_operation_name=ToolMutation&require_operation_match=true", nil)
+	resp := httptest.NewRecorder()
+	api.diffGatewayRoutePolicy(resp, req)
+
+	if resp.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload ErrorResponse
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if payload.Error.Code != coreerrors.CodeValidationError || !strings.Contains(payload.Error.Message, "from GraphQL operation") || !strings.Contains(payload.Error.Message, "MissingMutation") {
+		t.Fatalf("expected unmatched from operation validation error, got %+v", payload.Error)
+	}
+}
+
+func TestSelfTestGatewayConfigIncludesIdentityProjectionSummary(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Services: []config.ServiceConfig{{
+			Version: 1,
+			Services: []config.Service{{
+				Name: "orders",
+				Host: "http://orders:8080",
+				IdentityProjectionPresets: map[string]config.IdentityProjectionPreset{
+					"minimal_user": {
+						SubjectHeader:  "X-Iket-Subject",
+						ClientIDHeader: "X-Iket-Client-ID",
+					},
+				},
+				Routes: []config.RouterConfig{{
+					Path:                     "/orders",
+					Methods:                  []string{"GET"},
+					RequireAuth:              true,
+					AuthPlugin:               "jwt",
+					IdentityProjectionPreset: "minimal_user",
+					Backends: []config.Backend{
+						{URLPattern: "/orders"},
+					},
+				}},
+			}},
+		}},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/config/self-test?path=/orders&method=GET", nil)
+	resp := httptest.NewRecorder()
+	api.selfTestGatewayConfig(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+
+	var payload struct {
+		Routes []struct {
+			Matched                            bool                               `json:"matched"`
+			EffectiveIdentityProjection        map[string]interface{}             `json:"effective_identity_projection"`
+			IdentityProjectionFieldSources     map[string]string                  `json:"identity_projection_field_sources"`
+			AppliedIdentityProjectionPresets   []gatewaypkg.RoutePolicyPresetStep `json:"applied_identity_projection_presets"`
+			AvailableIdentityProjectionPresets []string                           `json:"available_identity_projection_presets"`
+		} `json:"routes"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if len(payload.Routes) != 1 || !payload.Routes[0].Matched {
+		t.Fatalf("expected one matched route, got %+v", payload.Routes)
+	}
+	if got := payload.Routes[0].EffectiveIdentityProjection["SubjectHeader"]; got != "X-Iket-Subject" {
+		t.Fatalf("expected effective identity projection header, got %#v", got)
+	}
+	if got := payload.Routes[0].IdentityProjectionFieldSources["SubjectHeader"]; got != "preset:minimal_user" {
+		t.Fatalf("expected identity projection field source preset:minimal_user, got %q", got)
+	}
+	if len(payload.Routes[0].AppliedIdentityProjectionPresets) != 1 || payload.Routes[0].AppliedIdentityProjectionPresets[0].Name != "minimal_user" {
+		t.Fatalf("expected applied identity projection preset minimal_user, got %+v", payload.Routes[0].AppliedIdentityProjectionPresets)
+	}
+}
+
+func TestSelfTestGatewayConfigUsesHeadersAndBucketKey(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			TLS: config.TLSConfig{Enabled: false},
+		},
+		Storage: config.StorageConfig{Mode: "file"},
+		Services: []config.ServiceConfig{{
+			Version: 1,
+			Services: []config.Service{{
+				Name: "orders",
+				Host: "http://orders:8080",
+				Routes: []config.RouterConfig{{
+					Path:         "/orders",
+					Methods:      []string{http.MethodGet},
+					MatchHeaders: map[string]string{"X-Tenant": "alpha"},
+					MatchPercent: 100,
+					Backends: []config.Backend{{
+						URLPattern: "/orders",
+					}},
+				}},
+			}},
+		}},
+	}
+	gw := mustTestGateway(t, cfg)
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/config/self-test?path=/orders&method=GET&header=X-Tenant:alpha&bucket_key=tenant-a", nil)
+	rec := httptest.NewRecorder()
+	api.selfTestGatewayConfig(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var payload struct {
+		SampleHeaders map[string][]string   `json:"sample_headers"`
+		BucketKey     string                `json:"bucket_key"`
+		Routes        []ConfigSelfTestRoute `json:"routes"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if payload.BucketKey != "tenant-a" {
+		t.Fatalf("expected bucket key tenant-a, got %q", payload.BucketKey)
+	}
+	if got := payload.SampleHeaders["X-Tenant"]; len(got) != 1 || got[0] != "alpha" {
+		t.Fatalf("expected sample header X-Tenant=alpha, got %#v", payload.SampleHeaders)
+	}
+	if len(payload.Routes) != 1 || !payload.Routes[0].Matched {
+		t.Fatalf("expected one matched route, got %#v", payload.Routes)
+	}
+	if !payload.Routes[0].Selected || payload.Routes[0].MatchReason != "selected" {
+		t.Fatalf("expected selected route explanation, got %#v", payload.Routes[0])
+	}
+}
+
+func TestSelfTestGatewayConfigEvaluatesSamplePrincipal(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Auth: config.AuthConfig{
+			Strategies: map[string]config.AuthStrategyConfig{
+				"user_jwt": {
+					Type:             "oidc_jwt",
+					Provider:         "main",
+					AllowedAudiences: []string{"gateway"},
+				},
+			},
+		},
+		Identity: config.IdentityConfig{
+			Providers: map[string]config.IdentityProviderConfig{
+				"main": {
+					Type:   "oidc",
+					Issuer: "https://iam.example.com/realms/prod",
+				},
+			},
+		},
+		Authorization: config.AuthorizationConfig{
+			Policies: map[string]config.AuthorizationPolicyConfig{
+				"orders_read": {
+					ScopesAny: []string{"orders.read"},
+					Tenants:   []string{"acme"},
+				},
+			},
+		},
+		Services: []config.ServiceConfig{{
+			Version: 1,
+			Services: []config.Service{{
+				Name:   "orders",
+				Host:   "http://orders:8080",
+				Group:  "ops",
+				Scopes: []string{"orders.read"},
+				Routes: []config.RouterConfig{{
+					Path:                "/orders",
+					Methods:             []string{http.MethodGet},
+					RequireAuth:         true,
+					AuthStrategy:        "user_jwt",
+					AuthorizationPolicy: "orders_read",
+					Backends: []config.Backend{{
+						URLPattern: "/orders",
+					}},
+				}},
+			}},
+		}},
+	}
+	gw := mustTestGateway(t, cfg)
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/config/self-test?path=/orders&method=GET&principal_source=jwt&principal_subject=user-123&principal_issuer=https://iam.example.com/realms/prod&principal_client_id=client-a&principal_tenant=acme&principal_group=ops&principal_scope=orders.read&principal_audience=gateway", nil)
+	rec := httptest.NewRecorder()
+	api.selfTestGatewayConfig(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var payload struct {
+		SamplePrincipal *ConfigSelfTestPrincipal `json:"sample_principal"`
+		Routes          []ConfigSelfTestRoute    `json:"routes"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if payload.SamplePrincipal == nil || payload.SamplePrincipal.Subject != "user-123" {
+		t.Fatalf("expected sample principal summary, got %#v", payload.SamplePrincipal)
+	}
+	if len(payload.Routes) != 1 {
+		t.Fatalf("expected one route, got %#v", payload.Routes)
+	}
+	if payload.Routes[0].AccessOutcome != "allowed" || payload.Routes[0].AccessReason != "sample_principal_satisfies_route" {
+		t.Fatalf("expected route to be allowed for sample principal, got %#v", payload.Routes[0])
+	}
+	if payload.Routes[0].AccessAudit == nil || !payload.Routes[0].AccessAudit.Authenticated || payload.Routes[0].AccessAudit.Principal == nil || payload.Routes[0].AccessAudit.Principal.Subject != "user-123" || payload.Routes[0].AccessAudit.Principal.Tenant != "acme" {
+		t.Fatalf("expected self-test access audit with sample principal context, got %#v", payload.Routes[0].AccessAudit)
+	}
+	if payload.Routes[0].AccessAudit.Controls == nil || payload.Routes[0].AccessAudit.Controls.StrategyName != "user_jwt" || payload.Routes[0].AccessAudit.Controls.AuthorizationPolicy != "orders_read" {
+		t.Fatalf("expected self-test access audit controls, got %#v", payload.Routes[0].AccessAudit.Controls)
+	}
+}
+
+func TestSelfTestGatewayConfigIncludesSelectedBackendSummary(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			TLS: config.TLSConfig{Enabled: false},
+		},
+		Storage: config.StorageConfig{Mode: "file"},
+		Services: []config.ServiceConfig{{
+			Version: 1,
+			Services: []config.Service{{
+				Name: "orders",
+				Host: "http://orders-default:8080",
+				Routes: []config.RouterConfig{{
+					Path:    "/orders",
+					Methods: []string{http.MethodGet},
+					Backends: []config.Backend{
+						{Host: "http://orders-v1:8080", URLPattern: "/v1/orders", Weight: 1},
+						{Host: "http://orders-v2:8080", URLPattern: "/v2/orders", Weight: 3},
+					},
+				}},
+			}},
+		}},
+	}
+	gw := mustTestGateway(t, cfg)
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/config/self-test?path=/orders&method=GET&bucket_key=sticky-client", nil)
+	rec := httptest.NewRecorder()
+	api.selfTestGatewayConfig(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var payload struct {
+		Routes []ConfigSelfTestRoute `json:"routes"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(payload.Routes) != 1 || !payload.Routes[0].Matched {
+		t.Fatalf("expected one matched route, got %#v", payload.Routes)
+	}
+	if payload.Routes[0].SelectedBackendHost == "" {
+		t.Fatalf("expected selected backend host, got %#v", payload.Routes[0])
+	}
+	if payload.Routes[0].SelectedBackendTotalWeight != 4 {
+		t.Fatalf("expected selected backend total weight 4, got %#v", payload.Routes[0])
+	}
+	if payload.Routes[0].RuntimeBackendMode != "live_gateway_state" {
+		t.Fatalf("expected runtime backend mode live_gateway_state, got %#v", payload.Routes[0])
+	}
+	if payload.Routes[0].RuntimeBackendHost == "" {
+		t.Fatalf("expected runtime backend host, got %#v", payload.Routes[0])
+	}
+	if len(payload.Routes[0].BackendCandidates) != 2 {
+		t.Fatalf("expected backend candidates, got %#v", payload.Routes[0])
+	}
+	if payload.Routes[0].AccessOutcome == "" || payload.Routes[0].AccessReason == "" {
+		t.Fatalf("expected access explanation, got %#v", payload.Routes[0])
 	}
 }
 
@@ -3506,6 +6259,68 @@ func TestGetGatewayLimitClassDigestAssertionGroupPresetReturnsInspection(t *test
 	}
 }
 
+func TestGetGatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetReturnsInspection(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionPresets: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionPreset{
+				"base-audit": {
+					ExpectedValue: `[{"operator":"allOf","rules":["exists"]}]`,
+					Rules:         []string{"exists"},
+				},
+				"strict-audit": {
+					PresetChain: []string{"base-audit"},
+					Groups: []config.LimitClassDigestAssertionGroup{{
+						Operator: "allOf",
+						Rules:    []string{"contains:regex:^strict"},
+					}},
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-preset?preset=strict-audit", nil)
+	resp := httptest.NewRecorder()
+	api.getGatewayLimitClassDigestAssertionGroupPresetExplainAssertionPreset(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Inspection struct {
+			PresetName          string                   `json:"preset_name"`
+			PresetChain         []string                 `json:"preset_chain"`
+			AppliedPresets      []map[string]interface{} `json:"applied_presets"`
+			ExpectedValueSource string                   `json:"expected_value_source"`
+			RuleSources         []string                 `json:"rule_sources"`
+			GroupSources        []string                 `json:"group_sources"`
+		} `json:"inspection"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if payload.Inspection.PresetName != "strict-audit" || strings.Join(payload.Inspection.PresetChain, ",") != "base-audit" {
+		t.Fatalf("unexpected assertion explain preset inspection identity: %+v", payload.Inspection)
+	}
+	if len(payload.Inspection.AppliedPresets) != 2 {
+		t.Fatalf("expected two applied assertion explain presets, got %+v", payload.Inspection.AppliedPresets)
+	}
+	if payload.Inspection.ExpectedValueSource != "preset:base-audit" {
+		t.Fatalf("unexpected expected value source: %+v", payload.Inspection.ExpectedValueSource)
+	}
+	if len(payload.Inspection.RuleSources) != 1 || payload.Inspection.RuleSources[0] != "preset:base-audit" {
+		t.Fatalf("unexpected rule sources: %+v", payload.Inspection.RuleSources)
+	}
+	if len(payload.Inspection.GroupSources) != 1 || payload.Inspection.GroupSources[0] != "preset:strict-audit" {
+		t.Fatalf("unexpected group sources: %+v", payload.Inspection.GroupSources)
+	}
+}
+
 func TestDiffGatewayLimitClassDigestAssertionGroupPresetReturnsChangedFields(t *testing.T) {
 	cfg := &config.Config{
 		Server: config.ServerConfig{Port: 8080},
@@ -3562,6 +6377,1846 @@ func TestDiffGatewayLimitClassDigestAssertionGroupPresetReturnsChangedFields(t *
 	}
 	if _, ok := payload.Diff.ChangedFields["groups"]; !ok {
 		t.Fatalf("expected groups diff, got %+v", payload.Diff.ChangedFields)
+	}
+}
+
+func TestDiffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetReturnsChangedFields(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionPresets: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionPreset{
+				"base-audit": {
+					ExpectedValue: `[{"operator":"allOf","rules":["exists"]}]`,
+					Rules:         []string{"exists"},
+				},
+				"strict-audit": {
+					PresetChain: []string{"base-audit"},
+					Groups: []config.LimitClassDigestAssertionGroup{{
+						Operator: "allOf",
+						Rules:    []string{"contains:regex:^strict"},
+					}},
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-preset/diff?from_preset=strict-audit&to_preset=base-audit", nil)
+	resp := httptest.NewRecorder()
+	api.diffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionPreset(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Diff struct {
+			From struct {
+				PresetName string `json:"preset_name"`
+			} `json:"from"`
+			To struct {
+				PresetName string `json:"preset_name"`
+			} `json:"to"`
+			ChangedFields map[string]struct {
+				FromValue interface{} `json:"from_value"`
+				ToValue   interface{} `json:"to_value"`
+			} `json:"changed_fields"`
+		} `json:"diff"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if payload.Diff.From.PresetName != "strict-audit" || payload.Diff.To.PresetName != "base-audit" {
+		t.Fatalf("unexpected assertion explain preset diff identity: %+v", payload.Diff)
+	}
+	if len(payload.Diff.ChangedFields) != 1 {
+		t.Fatalf("expected one changed field, got %+v", payload.Diff.ChangedFields)
+	}
+	if _, ok := payload.Diff.ChangedFields["groups"]; !ok {
+		t.Fatalf("expected groups changed field, got %+v", payload.Diff.ChangedFields)
+	}
+}
+
+func TestExplainGatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetReturnsRulesTrace(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionPresets: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionPreset{
+				"base-audit": {
+					Rules: []string{"exists"},
+				},
+				"strict-audit": {
+					PresetChain: []string{"base-audit"},
+					Rules:       []string{"not_contains:warning"},
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-preset/explain?preset=strict-audit&kind=rules", nil)
+	resp := httptest.NewRecorder()
+	api.explainGatewayLimitClassDigestAssertionGroupPresetExplainAssertionPreset(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Explanation struct {
+			Kind       string        `json:"kind"`
+			FinalValue []interface{} `json:"final_value"`
+			Stages     []struct {
+				Stage   string        `json:"stage"`
+				Value   []interface{} `json:"value"`
+				Changed bool          `json:"changed"`
+			} `json:"stages"`
+		} `json:"explanation"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if payload.Explanation.Kind != "rules" || len(payload.Explanation.FinalValue) != 2 {
+		t.Fatalf("unexpected assertion explain preset explanation: %+v", payload.Explanation)
+	}
+	if len(payload.Explanation.Stages) != 2 || payload.Explanation.Stages[0].Stage != "preset:base-audit" || payload.Explanation.Stages[1].Stage != "preset:strict-audit" {
+		t.Fatalf("unexpected assertion explain preset stages: %+v", payload.Explanation.Stages)
+	}
+}
+
+func TestExplainGatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetBundleReturnsMultipleKinds(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionBundles: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionBundle{
+				"core": {Kinds: []string{"expected_value", "groups"}},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionPresets: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionPreset{
+				"base-audit": {
+					ExpectedValue: `[{"operator":"allOf","rules":["exists"]}]`,
+					Rules:         []string{"exists"},
+				},
+				"strict-audit": {
+					PresetChain: []string{"base-audit"},
+					Groups: []config.LimitClassDigestAssertionGroup{{
+						Operator: "allOf",
+						Rules:    []string{"contains:regex:^strict"},
+					}},
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-preset/explain/bundle?preset=strict-audit&bundle=core", nil)
+	resp := httptest.NewRecorder()
+	api.explainGatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetBundle(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Bundle struct {
+			Kinds        []string `json:"kinds"`
+			Explanations map[string]struct {
+				Kind string `json:"kind"`
+			} `json:"explanations"`
+		} `json:"bundle"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if len(payload.Bundle.Kinds) != 2 || payload.Bundle.Kinds[0] != "expected_value" || payload.Bundle.Kinds[1] != "groups" {
+		t.Fatalf("unexpected assertion explain preset bundle kinds: %+v", payload.Bundle.Kinds)
+	}
+	if payload.Bundle.Explanations["expected_value"].Kind != "expected_value" || payload.Bundle.Explanations["groups"].Kind != "groups" {
+		t.Fatalf("unexpected assertion explain preset bundle explanations: %+v", payload.Bundle.Explanations)
+	}
+}
+
+func TestDiffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetBundleReturnsChangedKinds(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionBundles: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionBundle{
+				"core": {Kinds: []string{"expected_value", "groups"}},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfile{
+				"audit": {
+					Bundles:             []string{"core"},
+					AllowedChangedKinds: []string{"groups"},
+					AssertFromPresets: map[string][]string{
+						"groups":         {"groups-strict-exact"},
+						"expected_value": {"expected-strict-contains"},
+					},
+					AssertToPresets: map[string][]string{
+						"groups": {"groups-missing-check"},
+					},
+				},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionPresets: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionPreset{
+				"base-audit": {
+					ExpectedValue: `[{"operator":"allOf","rules":["exists"]}]`,
+					Rules:         []string{"exists"},
+				},
+				"groups-strict-exact": {
+					ExpectedValue: `[{"operator":"allOf","rules":["regex:^strict$"]}]`,
+				},
+				"expected-strict-contains": {
+					Rules: []string{"contains:regex:^strict"},
+				},
+				"groups-missing-check": {
+					Groups: []config.LimitClassDigestAssertionGroup{{
+						Operator: "allOf",
+						Rules:    []string{"contains:regex:^missing"},
+					}},
+				},
+				"strict-audit": {
+					PresetChain: []string{"base-audit"},
+					Groups: []config.LimitClassDigestAssertionGroup{{
+						Operator: "allOf",
+						Rules:    []string{"contains:regex:^strict"},
+					}},
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-preset/explain/bundle/diff?from_preset=strict-audit&to_preset=base-audit&diff_profile=audit", nil)
+	resp := httptest.NewRecorder()
+	api.diffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetBundle(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Diff struct {
+			DiffProfiles           []string `json:"diff_profiles"`
+			Bundles                []string `json:"bundles"`
+			Kinds                  []string `json:"kinds"`
+			ChangedKinds           []string `json:"changed_kinds"`
+			UnexpectedChangedKinds []string `json:"unexpected_changed_kinds"`
+			AssertionFailures      []struct {
+				Side  string `json:"side"`
+				Field string `json:"field"`
+				Rule  string `json:"rule"`
+			} `json:"assertion_failures"`
+			KindDiffs map[string]struct {
+				FinalChanged bool `json:"final_changed"`
+			} `json:"kind_diffs"`
+		} `json:"diff"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if len(payload.Diff.DiffProfiles) != 1 || payload.Diff.DiffProfiles[0] != "audit" {
+		t.Fatalf("unexpected assertion explain preset bundle diff profiles: %+v", payload.Diff.DiffProfiles)
+	}
+	if len(payload.Diff.Bundles) != 1 || payload.Diff.Bundles[0] != "core" {
+		t.Fatalf("unexpected assertion explain preset bundle diff bundles: %+v", payload.Diff.Bundles)
+	}
+	if len(payload.Diff.Kinds) != 2 || payload.Diff.Kinds[0] != "expected_value" || payload.Diff.Kinds[1] != "groups" {
+		t.Fatalf("unexpected assertion explain preset bundle diff kinds: %+v", payload.Diff.Kinds)
+	}
+	if len(payload.Diff.ChangedKinds) != 2 {
+		t.Fatalf("expected two changed kinds, got %+v", payload.Diff.ChangedKinds)
+	}
+	if len(payload.Diff.UnexpectedChangedKinds) != 1 || payload.Diff.UnexpectedChangedKinds[0] != "expected_value" {
+		t.Fatalf("unexpected assertion explain preset bundle unexpected kinds: %+v", payload.Diff.UnexpectedChangedKinds)
+	}
+	if len(payload.Diff.AssertionFailures) != 3 {
+		t.Fatalf("expected three assertion failures, got %+v", payload.Diff.AssertionFailures)
+	}
+	if payload.Diff.KindDiffs["expected_value"].FinalChanged || !payload.Diff.KindDiffs["groups"].FinalChanged {
+		t.Fatalf("unexpected assertion explain preset bundle diff details: %+v", payload.Diff.KindDiffs)
+	}
+}
+
+func TestGetGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileResolvesPresetAssertions(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionBundles: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionBundle{
+				"core": {Kinds: []string{"expected_value", "groups"}},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionPresets: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionPreset{
+				"groups-strict-exact": {
+					ExpectedValue: `[{"operator":"allOf","rules":["regex:^strict$"]}]`,
+				},
+				"expected-strict-contains": {
+					Rules: []string{"contains:regex:^strict"},
+				},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfile{
+				"audit": {
+					Bundles: []string{"core"},
+					AssertFromPresets: map[string][]string{
+						"groups":         {"groups-strict-exact"},
+						"expected_value": {"expected-strict-contains"},
+					},
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile?profile=audit", nil)
+	resp := httptest.NewRecorder()
+	api.getGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfile(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Inspection struct {
+			ProfileName       string                 `json:"profile_name"`
+			ConfiguredProfile map[string]interface{} `json:"configured_profile"`
+			EffectiveProfile  struct {
+				Bundles            []string            `json:"bundles"`
+				Kinds              []string            `json:"kinds"`
+				ExpectedFromValues map[string]string   `json:"expectedFromValues"`
+				AssertFromRules    map[string][]string `json:"assertFromRules"`
+			} `json:"effective_profile"`
+		} `json:"inspection"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if payload.Inspection.ProfileName != "audit" {
+		t.Fatalf("unexpected inspected profile: %+v", payload.Inspection)
+	}
+	if _, ok := payload.Inspection.ConfiguredProfile["assertFromPresets"]; !ok {
+		t.Fatalf("expected configured profile to retain preset refs, got %+v", payload.Inspection.ConfiguredProfile)
+	}
+	if len(payload.Inspection.EffectiveProfile.Bundles) != 1 || payload.Inspection.EffectiveProfile.Bundles[0] != "core" {
+		t.Fatalf("unexpected resolved bundles: %+v", payload.Inspection.EffectiveProfile.Bundles)
+	}
+	if len(payload.Inspection.EffectiveProfile.Kinds) != 2 || payload.Inspection.EffectiveProfile.Kinds[0] != "expected_value" || payload.Inspection.EffectiveProfile.Kinds[1] != "groups" {
+		t.Fatalf("unexpected resolved kinds: %+v", payload.Inspection.EffectiveProfile.Kinds)
+	}
+	if payload.Inspection.EffectiveProfile.ExpectedFromValues["groups"] != `[{"operator":"allOf","rules":["regex:^strict$"]}]` {
+		t.Fatalf("unexpected resolved expectedFromValues: %+v", payload.Inspection.EffectiveProfile.ExpectedFromValues)
+	}
+	if len(payload.Inspection.EffectiveProfile.AssertFromRules["expected_value"]) != 1 || payload.Inspection.EffectiveProfile.AssertFromRules["expected_value"][0] != "contains:regex:^strict" {
+		t.Fatalf("unexpected resolved assertFromRules: %+v", payload.Inspection.EffectiveProfile.AssertFromRules)
+	}
+}
+
+func TestGetGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileResolvesAssertions(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundles: map[string]config.LimitClassDigestExplainBundle{
+				"core": {Fields: []string{"expectedFromValues", "assertFromRules"}},
+			},
+			LimitClassDigestAssertionPresets: map[string]config.LimitClassDigestAssertionPreset{
+				"strict-checks": {
+					Rules: []string{"contains:regex:^strict"},
+				},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfiles: map[string]config.LimitClassDigestExplainBundleDiffProfile{
+				"audit": {
+					Bundles:              []string{"core"},
+					AllowedChangedFields: []string{"expectedFromValues"},
+					ExpectedFromValues: map[string]string{
+						"expectedFromValues": `{"groups":"expected"}`,
+					},
+					AssertToPresets: map[string][]string{
+						"assertFromRules": {"strict-checks"},
+					},
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile?profile=audit", nil)
+	resp := httptest.NewRecorder()
+	api.getGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfile(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Inspection struct {
+			ConfiguredProfile map[string]interface{} `json:"configured_profile"`
+			EffectiveProfile  struct {
+				Bundles              []string            `json:"bundles"`
+				Fields               []string            `json:"fields"`
+				AllowedChangedFields []string            `json:"allowedChangedFields"`
+				ExpectedFromValues   map[string]string   `json:"expectedFromValues"`
+				AssertToRules        map[string][]string `json:"assertToRules"`
+			} `json:"effective_profile"`
+		} `json:"inspection"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if _, ok := payload.Inspection.ConfiguredProfile["assertToPresets"]; !ok {
+		t.Fatalf("expected configured profile to retain preset refs, got %+v", payload.Inspection.ConfiguredProfile)
+	}
+	if len(payload.Inspection.EffectiveProfile.Bundles) != 1 || payload.Inspection.EffectiveProfile.Bundles[0] != "core" {
+		t.Fatalf("unexpected resolved bundles: %+v", payload.Inspection.EffectiveProfile.Bundles)
+	}
+	if len(payload.Inspection.EffectiveProfile.Fields) != 2 || payload.Inspection.EffectiveProfile.Fields[0] != "expectedFromValues" || payload.Inspection.EffectiveProfile.Fields[1] != "assertFromRules" {
+		t.Fatalf("unexpected resolved fields: %+v", payload.Inspection.EffectiveProfile.Fields)
+	}
+	if len(payload.Inspection.EffectiveProfile.AllowedChangedFields) != 1 || payload.Inspection.EffectiveProfile.AllowedChangedFields[0] != "expectedFromValues" {
+		t.Fatalf("unexpected resolved allowedChangedFields: %+v", payload.Inspection.EffectiveProfile.AllowedChangedFields)
+	}
+	if payload.Inspection.EffectiveProfile.ExpectedFromValues["expectedFromValues"] != `{"groups":"expected"}` {
+		t.Fatalf("unexpected resolved expectedFromValues: %+v", payload.Inspection.EffectiveProfile.ExpectedFromValues)
+	}
+	if len(payload.Inspection.EffectiveProfile.AssertToRules["assertFromRules"]) != 1 || payload.Inspection.EffectiveProfile.AssertToRules["assertFromRules"][0] != "contains:regex:^strict" {
+		t.Fatalf("unexpected resolved assertToRules: %+v", payload.Inspection.EffectiveProfile.AssertToRules)
+	}
+}
+
+func TestDiffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileReturnsChangedFields(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundles: map[string]config.LimitClassDigestExplainBundle{
+				"core": {Fields: []string{"expectedFromValues"}},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfiles: map[string]config.LimitClassDigestExplainBundleDiffProfile{
+				"audit": {
+					Bundles: []string{"core"},
+					ExpectedFromValues: map[string]string{
+						"expectedFromValues": `{"groups":"expected"}`,
+					},
+				},
+				"relaxed": {
+					Bundles: []string{"core"},
+					ExpectedFromValues: map[string]string{
+						"expectedFromValues": `{"groups":"different"}`,
+					},
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/diff?from_profile=audit&to_profile=relaxed", nil)
+	resp := httptest.NewRecorder()
+	api.diffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfile(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Diff struct {
+			ChangedFields map[string]struct{} `json:"changed_fields"`
+		} `json:"diff"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if len(payload.Diff.ChangedFields) != 1 {
+		t.Fatalf("expected one changed field, got %+v", payload.Diff.ChangedFields)
+	}
+	if _, ok := payload.Diff.ChangedFields["expectedFromValues"]; !ok {
+		t.Fatalf("expected expectedFromValues diff, got %+v", payload.Diff.ChangedFields)
+	}
+}
+
+func TestGetGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileReturnsResolvedInspection(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundles: map[string]config.LimitClassDigestExplainBundle{
+				"core": {Fields: []string{"allowedChangedFields", "assertToRules"}},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundles: map[string]config.LimitClassDigestExplainBundle{
+				"core": {Fields: []string{"allowedChangedFields", "assertToRules"}},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionPresets: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionPreset{
+				"strict-to-rule": {
+					Rules: []string{"contains:regex:^strict"},
+				},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfiles: map[string]config.LimitClassDigestExplainBundleDiffProfile{
+				"audit": {
+					Bundles:              []string{"core"},
+					AllowedChangedFields: []string{"allowedChangedFields"},
+					AssertToPresets: map[string][]string{
+						"assertToRules": {"strict-to-rule"},
+					},
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle/diff-profile?profile=audit", nil)
+	resp := httptest.NewRecorder()
+	api.getGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfile(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Inspection struct {
+			ConfiguredProfile map[string]interface{} `json:"configured_profile"`
+			EffectiveProfile  struct {
+				Bundles              []string            `json:"bundles"`
+				Fields               []string            `json:"fields"`
+				AllowedChangedFields []string            `json:"allowedChangedFields"`
+				AssertToRules        map[string][]string `json:"assertToRules"`
+			} `json:"effective_profile"`
+		} `json:"inspection"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if _, ok := payload.Inspection.ConfiguredProfile["assertToPresets"]; !ok {
+		t.Fatalf("expected configured profile to retain preset refs, got %+v", payload.Inspection.ConfiguredProfile)
+	}
+	if len(payload.Inspection.EffectiveProfile.Bundles) != 1 || payload.Inspection.EffectiveProfile.Bundles[0] != "core" {
+		t.Fatalf("unexpected resolved bundles: %+v", payload.Inspection.EffectiveProfile.Bundles)
+	}
+	if len(payload.Inspection.EffectiveProfile.Fields) != 2 || payload.Inspection.EffectiveProfile.Fields[0] != "allowedChangedFields" || payload.Inspection.EffectiveProfile.Fields[1] != "assertToRules" {
+		t.Fatalf("unexpected resolved fields: %+v", payload.Inspection.EffectiveProfile.Fields)
+	}
+	if len(payload.Inspection.EffectiveProfile.AllowedChangedFields) != 1 || payload.Inspection.EffectiveProfile.AllowedChangedFields[0] != "allowedChangedFields" {
+		t.Fatalf("unexpected resolved allowedChangedFields: %+v", payload.Inspection.EffectiveProfile.AllowedChangedFields)
+	}
+	if len(payload.Inspection.EffectiveProfile.AssertToRules["assertToRules"]) != 1 || payload.Inspection.EffectiveProfile.AssertToRules["assertToRules"][0] != "contains:regex:^strict" {
+		t.Fatalf("unexpected resolved assertToRules: %+v", payload.Inspection.EffectiveProfile.AssertToRules)
+	}
+}
+
+func TestDiffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundleReturnsChangedFields(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfiles: map[string]config.LimitClassDigestExplainBundleDiffProfile{
+				"audit": {
+					ExpectedFromValues: map[string]string{
+						"allowedChangedFields": `["a"]`,
+					},
+				},
+				"relaxed": {
+					ExpectedFromValues: map[string]string{
+						"allowedChangedFields": `["b"]`,
+					},
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle/diff-profile/diff?from_profile=audit&to_profile=relaxed", nil)
+	resp := httptest.NewRecorder()
+	api.diffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfile(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Diff struct {
+			ChangedFields map[string]struct{} `json:"changed_fields"`
+		} `json:"diff"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if len(payload.Diff.ChangedFields) != 1 {
+		t.Fatalf("expected one changed field, got %+v", payload.Diff.ChangedFields)
+	}
+	if _, ok := payload.Diff.ChangedFields["expectedFromValues"]; !ok {
+		t.Fatalf("expected expectedFromValues diff, got %+v", payload.Diff.ChangedFields)
+	}
+}
+
+func TestExplainGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileReturnsStages(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundles: map[string]config.LimitClassDigestExplainBundle{
+				"core": {Fields: []string{"assertToRules"}},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionPresets: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionPreset{
+				"strict-to-rule": {
+					Rules: []string{"contains:regex:^strict"},
+				},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfiles: map[string]config.LimitClassDigestExplainBundleDiffProfile{
+				"audit": {
+					Bundles: []string{"core"},
+					AssertToPresets: map[string][]string{
+						"assertToRules": {"strict-to-rule"},
+					},
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle/diff-profile/explain?profile=audit&field=assertToRules", nil)
+	resp := httptest.NewRecorder()
+	api.explainGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfile(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Explanation struct {
+			Field      string              `json:"field"`
+			FinalValue map[string][]string `json:"final_value"`
+			Stages     []struct {
+				Stage string `json:"stage"`
+			} `json:"stages"`
+		} `json:"explanation"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if payload.Explanation.Field != "assertToRules" {
+		t.Fatalf("unexpected explained field: %+v", payload.Explanation)
+	}
+	if len(payload.Explanation.FinalValue["assertToRules"]) != 1 || payload.Explanation.FinalValue["assertToRules"][0] != "contains:regex:^strict" {
+		t.Fatalf("unexpected final value: %+v", payload.Explanation.FinalValue)
+	}
+	if len(payload.Explanation.Stages) != 1 || payload.Explanation.Stages[0].Stage != "assert_to_preset:assertToRules:strict-to-rule" {
+		t.Fatalf("unexpected explanation stages: %+v", payload.Explanation.Stages)
+	}
+}
+
+func TestDiffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplanationReturnsChangedStages(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundles: map[string]config.LimitClassDigestExplainBundle{
+				"core": {Fields: []string{"assertToRules"}},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionPresets: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionPreset{
+				"strict-to-rule": {
+					Rules: []string{"contains:regex:^strict"},
+				},
+				"relaxed-to-rule": {
+					Rules: []string{"contains:exists"},
+				},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfiles: map[string]config.LimitClassDigestExplainBundleDiffProfile{
+				"audit": {
+					Bundles: []string{"core"},
+					AssertToPresets: map[string][]string{
+						"assertToRules": {"strict-to-rule"},
+					},
+				},
+				"relaxed": {
+					Bundles: []string{"core"},
+					AssertToPresets: map[string][]string{
+						"assertToRules": {"relaxed-to-rule"},
+					},
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle/diff-profile/explain/diff?from_profile=audit&to_profile=relaxed&field=assertToRules", nil)
+	resp := httptest.NewRecorder()
+	api.diffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfileExplanation(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Diff struct {
+			Field         string `json:"field"`
+			FinalChanged  bool   `json:"final_changed"`
+			ChangedStages map[string]struct {
+				FromSource string `json:"from_source"`
+				ToSource   string `json:"to_source"`
+			} `json:"changed_stages"`
+		} `json:"diff"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if payload.Diff.Field != "assertToRules" || !payload.Diff.FinalChanged {
+		t.Fatalf("unexpected field diff payload: %+v", payload.Diff)
+	}
+	stage, ok := payload.Diff.ChangedStages["assert_to_preset:assertToRules:strict-to-rule"]
+	if !ok || stage.FromSource != "preset:strict-to-rule" {
+		t.Fatalf("expected strict preset stage diff, got %+v", payload.Diff.ChangedStages)
+	}
+	stage, ok = payload.Diff.ChangedStages["assert_to_preset:assertToRules:relaxed-to-rule"]
+	if !ok || stage.ToSource != "preset:relaxed-to-rule" {
+		t.Fatalf("expected relaxed preset stage diff, got %+v", payload.Diff.ChangedStages)
+	}
+}
+
+func TestExplainGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileReturnsMultipleFields(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundles: map[string]config.LimitClassDigestExplainBundle{
+				"core": {Fields: []string{"allowedChangedFields", "assertToRules"}},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundles: map[string]config.LimitClassDigestExplainBundle{
+				"core": {Fields: []string{"allowedChangedFields", "assertToRules"}},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionPresets: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionPreset{
+				"strict-to-rule": {
+					Rules: []string{"contains:regex:^strict"},
+				},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfiles: map[string]config.LimitClassDigestExplainBundleDiffProfile{
+				"audit": {
+					Bundles:              []string{"core"},
+					AllowedChangedFields: []string{"allowedChangedFields"},
+					AssertToPresets: map[string][]string{
+						"assertToRules": {"strict-to-rule"},
+					},
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle/diff-profile/explain/bundle?profile=audit&bundle=core", nil)
+	resp := httptest.NewRecorder()
+	api.explainGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfileBundle(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Bundle struct {
+			Fields       []string `json:"fields"`
+			Explanations map[string]struct {
+				Field string `json:"field"`
+			} `json:"explanations"`
+		} `json:"bundle"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if len(payload.Bundle.Fields) != 2 || payload.Bundle.Fields[0] != "allowedChangedFields" || payload.Bundle.Fields[1] != "assertToRules" {
+		t.Fatalf("unexpected bundle fields: %+v", payload.Bundle.Fields)
+	}
+	if payload.Bundle.Explanations["allowedChangedFields"].Field != "allowedChangedFields" || payload.Bundle.Explanations["assertToRules"].Field != "assertToRules" {
+		t.Fatalf("unexpected bundle explanations: %+v", payload.Bundle.Explanations)
+	}
+}
+
+func TestDiffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileReturnsChangedFields(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundles: map[string]config.LimitClassDigestExplainBundle{
+				"core": {Fields: []string{"allowedChangedFields", "assertToRules"}},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundles: map[string]config.LimitClassDigestExplainBundle{
+				"core": {Fields: []string{"allowedChangedFields", "assertToRules"}},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionPresets: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionPreset{
+				"strict-to-rule":  {Rules: []string{"contains:regex:^strict"}},
+				"relaxed-to-rule": {Rules: []string{"contains:exists"}},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfiles: map[string]config.LimitClassDigestExplainBundleDiffProfile{
+				"audit": {
+					Bundles:              []string{"core"},
+					AllowedChangedFields: []string{"allowedChangedFields"},
+					AssertToPresets: map[string][]string{
+						"assertToRules": {"strict-to-rule"},
+					},
+				},
+				"relaxed": {
+					Bundles:              []string{"core"},
+					AllowedChangedFields: []string{"changed"},
+					AssertToPresets: map[string][]string{
+						"assertToRules": {"relaxed-to-rule"},
+					},
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle/diff-profile/explain/bundle/diff?from_profile=audit&to_profile=relaxed&bundle=core", nil)
+	resp := httptest.NewRecorder()
+	api.diffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfileBundle(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Diff struct {
+			Bundles       []string `json:"bundles"`
+			Fields        []string `json:"fields"`
+			ChangedFields []string `json:"changed_fields"`
+		} `json:"diff"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if len(payload.Diff.Bundles) != 1 || payload.Diff.Bundles[0] != "core" {
+		t.Fatalf("unexpected diff bundles: %+v", payload.Diff.Bundles)
+	}
+	if len(payload.Diff.Fields) != 2 || payload.Diff.Fields[0] != "allowedChangedFields" || payload.Diff.Fields[1] != "assertToRules" {
+		t.Fatalf("unexpected diff fields: %+v", payload.Diff.Fields)
+	}
+	if len(payload.Diff.ChangedFields) != 2 {
+		t.Fatalf("expected two changed fields, got %+v", payload.Diff.ChangedFields)
+	}
+}
+
+func TestDiffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileSupportsDiffProfiles(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundles: map[string]config.LimitClassDigestExplainBundle{
+				"core": {Fields: []string{"allowedChangedFields", "assertToRules"}},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfiles: map[string]config.LimitClassDigestExplainBundleDiffProfile{
+				"policy": {
+					Bundles:              []string{"core"},
+					AllowedChangedFields: []string{"allowedChangedFields"},
+					AssertToRules: map[string][]string{
+						"allowedChangedFields": {"contains:missing"},
+					},
+				},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfiles: map[string]config.LimitClassDigestExplainBundleDiffProfile{
+				"audit": {
+					AllowedChangedFields: []string{"allowedChangedFields"},
+					AssertToRules: map[string][]string{
+						"assertToRules": {"contains:regex:^strict"},
+					},
+				},
+				"relaxed": {
+					AllowedChangedFields: []string{"changed"},
+					AssertToRules: map[string][]string{
+						"assertToRules": {"contains:exists"},
+					},
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle/diff-profile/explain/bundle/diff?from_profile=audit&to_profile=relaxed&diff_profile=policy", nil)
+	resp := httptest.NewRecorder()
+	api.diffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfileBundle(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Diff struct {
+			DiffProfiles            []string `json:"diff_profiles"`
+			Bundles                 []string `json:"bundles"`
+			Fields                  []string `json:"fields"`
+			ChangedFields           []string `json:"changed_fields"`
+			UnexpectedChangedFields []string `json:"unexpected_changed_fields"`
+			AssertionFailures       []struct {
+				Side  string `json:"side"`
+				Field string `json:"field"`
+				Rule  string `json:"rule"`
+			} `json:"assertion_failures"`
+		} `json:"diff"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if len(payload.Diff.DiffProfiles) != 1 || payload.Diff.DiffProfiles[0] != "policy" {
+		t.Fatalf("unexpected diff profiles: %+v", payload.Diff.DiffProfiles)
+	}
+	if len(payload.Diff.Bundles) != 1 || payload.Diff.Bundles[0] != "core" {
+		t.Fatalf("unexpected diff bundles: %+v", payload.Diff.Bundles)
+	}
+	if len(payload.Diff.Fields) != 2 || payload.Diff.Fields[0] != "allowedChangedFields" || payload.Diff.Fields[1] != "assertToRules" {
+		t.Fatalf("unexpected diff fields: %+v", payload.Diff.Fields)
+	}
+	if len(payload.Diff.ChangedFields) != 2 {
+		t.Fatalf("expected two changed fields, got %+v", payload.Diff.ChangedFields)
+	}
+	if len(payload.Diff.UnexpectedChangedFields) != 1 || payload.Diff.UnexpectedChangedFields[0] != "assertToRules" {
+		t.Fatalf("unexpected unexpected_changed_fields: %+v", payload.Diff.UnexpectedChangedFields)
+	}
+	if len(payload.Diff.AssertionFailures) != 1 || payload.Diff.AssertionFailures[0].Side != "to" || payload.Diff.AssertionFailures[0].Field != "allowedChangedFields" || payload.Diff.AssertionFailures[0].Rule != "contains:missing" {
+		t.Fatalf("unexpected assertion failures: %+v", payload.Diff.AssertionFailures)
+	}
+}
+
+func TestGetGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfileReturnsResolvedInspection(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundles: map[string]config.LimitClassDigestExplainBundle{
+				"core": {Fields: []string{"allowedChangedFields", "assertToRules"}},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionPresets: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionPreset{
+				"strict-to-rule": {
+					Rules: []string{"contains:regex:^strict"},
+				},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfiles: map[string]config.LimitClassDigestExplainBundleDiffProfile{
+				"base-policy": {
+					Bundles:              []string{"core"},
+					AllowedChangedFields: []string{"allowedChangedFields"},
+					AssertToPresets: map[string][]string{
+						"assertToRules": {"strict-to-rule"},
+					},
+				},
+				"policy": {
+					ProfileChain: []string{"base-policy"},
+					Fields:       []string{"expectedFromValues"},
+					ExpectedFromValues: map[string]string{
+						"expectedFromValues": `{"strict":true}`,
+					},
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle/diff-profile/explain/diff-profile?profile=policy", nil)
+	resp := httptest.NewRecorder()
+	api.getGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfile(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Inspection struct {
+			ConfiguredProfile map[string]interface{} `json:"configured_profile"`
+			EffectiveProfile  struct {
+				Bundles              []string            `json:"bundles"`
+				Fields               []string            `json:"fields"`
+				AllowedChangedFields []string            `json:"allowedChangedFields"`
+				AssertToRules        map[string][]string `json:"assertToRules"`
+			} `json:"effective_profile"`
+			AvailableProfiles []string `json:"available_profiles"`
+		} `json:"inspection"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if _, ok := payload.Inspection.ConfiguredProfile["profileChain"]; !ok {
+		t.Fatalf("expected configured profile to retain profile chain, got %+v", payload.Inspection.ConfiguredProfile)
+	}
+	if len(payload.Inspection.EffectiveProfile.Bundles) != 1 || payload.Inspection.EffectiveProfile.Bundles[0] != "core" {
+		t.Fatalf("unexpected resolved bundles: %+v", payload.Inspection.EffectiveProfile.Bundles)
+	}
+	if len(payload.Inspection.EffectiveProfile.Fields) != 3 || payload.Inspection.EffectiveProfile.Fields[0] != "expectedFromValues" || payload.Inspection.EffectiveProfile.Fields[1] != "allowedChangedFields" || payload.Inspection.EffectiveProfile.Fields[2] != "assertToRules" {
+		t.Fatalf("unexpected resolved fields: %+v", payload.Inspection.EffectiveProfile.Fields)
+	}
+	if len(payload.Inspection.EffectiveProfile.AllowedChangedFields) != 1 || payload.Inspection.EffectiveProfile.AllowedChangedFields[0] != "allowedChangedFields" {
+		t.Fatalf("unexpected resolved allowedChangedFields: %+v", payload.Inspection.EffectiveProfile.AllowedChangedFields)
+	}
+	if len(payload.Inspection.EffectiveProfile.AssertToRules["assertToRules"]) != 1 || payload.Inspection.EffectiveProfile.AssertToRules["assertToRules"][0] != "contains:regex:^strict" {
+		t.Fatalf("unexpected resolved assertToRules: %+v", payload.Inspection.EffectiveProfile.AssertToRules)
+	}
+	if len(payload.Inspection.AvailableProfiles) != 2 || payload.Inspection.AvailableProfiles[0] != "base-policy" || payload.Inspection.AvailableProfiles[1] != "policy" {
+		t.Fatalf("unexpected available profiles: %+v", payload.Inspection.AvailableProfiles)
+	}
+}
+
+func TestDiffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfileReturnsChangedFields(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainBundles: map[string]config.LimitClassDigestExplainBundle{
+				"core": {Fields: []string{"allowedChangedFields", "assertToRules"}},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfiles: map[string]config.LimitClassDigestExplainBundleDiffProfile{
+				"policy": {
+					Bundles:              []string{"core"},
+					AllowedChangedFields: []string{"allowedChangedFields"},
+				},
+				"relaxed-policy": {
+					Bundles:              []string{"core"},
+					AllowedChangedFields: []string{"changed"},
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle/diff-profile/explain/diff-profile/diff?from_profile=policy&to_profile=relaxed-policy", nil)
+	resp := httptest.NewRecorder()
+	api.diffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundleDiffProfileExplainDiffProfile(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Diff struct {
+			ChangedFields map[string]struct{} `json:"changed_fields"`
+		} `json:"diff"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if len(payload.Diff.ChangedFields) != 1 {
+		t.Fatalf("expected one changed field, got %+v", payload.Diff.ChangedFields)
+	}
+	if _, ok := payload.Diff.ChangedFields["allowedChangedFields"]; !ok {
+		t.Fatalf("expected allowedChangedFields diff, got %+v", payload.Diff.ChangedFields)
+	}
+}
+
+func TestExplainGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileReturnsStages(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundles: map[string]config.LimitClassDigestExplainBundle{
+				"core": {Fields: []string{"assertToRules"}},
+			},
+			LimitClassDigestAssertionPresets: map[string]config.LimitClassDigestAssertionPreset{
+				"strict-checks": {
+					Rules: []string{"contains:regex:^strict"},
+				},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfiles: map[string]config.LimitClassDigestExplainBundleDiffProfile{
+				"audit": {
+					Bundles: []string{"core"},
+					AssertToPresets: map[string][]string{
+						"assertToRules": {"strict-checks"},
+					},
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain?profile=audit&field=assertToRules", nil)
+	resp := httptest.NewRecorder()
+	api.explainGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfile(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Explanation struct {
+			Field      string              `json:"field"`
+			FinalValue map[string][]string `json:"final_value"`
+			Stages     []struct {
+				Stage string `json:"stage"`
+			} `json:"stages"`
+		} `json:"explanation"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if payload.Explanation.Field != "assertToRules" {
+		t.Fatalf("unexpected explained field: %+v", payload.Explanation)
+	}
+	if len(payload.Explanation.FinalValue["assertToRules"]) != 1 || payload.Explanation.FinalValue["assertToRules"][0] != "contains:regex:^strict" {
+		t.Fatalf("unexpected final value: %+v", payload.Explanation.FinalValue)
+	}
+	if len(payload.Explanation.Stages) != 1 || payload.Explanation.Stages[0].Stage != "assert_to_preset:assertToRules:strict-checks" {
+		t.Fatalf("unexpected explanation stages: %+v", payload.Explanation.Stages)
+	}
+}
+
+func TestExplainGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileBundleReturnsMultipleFields(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundles: map[string]config.LimitClassDigestExplainBundle{
+				"core": {Fields: []string{"allowedChangedFields", "assertToRules"}},
+			},
+			LimitClassDigestAssertionPresets: map[string]config.LimitClassDigestAssertionPreset{
+				"strict-checks": {
+					Rules: []string{"contains:regex:^strict"},
+				},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfiles: map[string]config.LimitClassDigestExplainBundleDiffProfile{
+				"audit": {
+					AllowedChangedFields: []string{"allowedChangedFields"},
+					AssertToPresets: map[string][]string{
+						"assertToRules": {"strict-checks"},
+					},
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle?profile=audit&bundle=core", nil)
+	resp := httptest.NewRecorder()
+	api.explainGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfileBundle(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Bundle struct {
+			Fields       []string `json:"fields"`
+			Explanations map[string]struct {
+				Field string `json:"field"`
+			} `json:"explanations"`
+		} `json:"bundle"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if len(payload.Bundle.Fields) != 2 || payload.Bundle.Fields[0] != "allowedChangedFields" || payload.Bundle.Fields[1] != "assertToRules" {
+		t.Fatalf("unexpected bundle fields: %+v", payload.Bundle.Fields)
+	}
+	if payload.Bundle.Explanations["allowedChangedFields"].Field != "allowedChangedFields" || payload.Bundle.Explanations["assertToRules"].Field != "assertToRules" {
+		t.Fatalf("unexpected bundle explanations: %+v", payload.Bundle.Explanations)
+	}
+}
+
+func TestDiffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileBundleReturnsChangedFields(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundles: map[string]config.LimitClassDigestExplainBundle{
+				"core": {Fields: []string{"allowedChangedFields", "assertToRules"}},
+			},
+			LimitClassDigestAssertionPresets: map[string]config.LimitClassDigestAssertionPreset{
+				"strict-checks": {
+					Rules: []string{"contains:regex:^strict"},
+				},
+				"relaxed-checks": {
+					Rules: []string{"contains:exists"},
+				},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfiles: map[string]config.LimitClassDigestExplainBundleDiffProfile{
+				"audit": {
+					AllowedChangedFields: []string{"allowedChangedFields"},
+					AssertToPresets: map[string][]string{
+						"assertToRules": {"strict-checks"},
+					},
+				},
+				"relaxed": {
+					AllowedChangedFields: []string{"changed"},
+					AssertToPresets: map[string][]string{
+						"assertToRules": {"relaxed-checks"},
+					},
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle/diff?from_profile=audit&to_profile=relaxed&bundle=core", nil)
+	resp := httptest.NewRecorder()
+	api.diffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfileBundle(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Diff struct {
+			Bundles       []string `json:"bundles"`
+			Fields        []string `json:"fields"`
+			ChangedFields []string `json:"changed_fields"`
+		} `json:"diff"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if len(payload.Diff.Bundles) != 1 || payload.Diff.Bundles[0] != "core" {
+		t.Fatalf("unexpected diff bundles: %+v", payload.Diff.Bundles)
+	}
+	if len(payload.Diff.Fields) != 2 || payload.Diff.Fields[0] != "allowedChangedFields" || payload.Diff.Fields[1] != "assertToRules" {
+		t.Fatalf("unexpected diff fields: %+v", payload.Diff.Fields)
+	}
+	if len(payload.Diff.ChangedFields) != 2 {
+		t.Fatalf("expected two changed fields, got %+v", payload.Diff.ChangedFields)
+	}
+}
+
+func TestDiffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileBundleSupportsDiffProfiles(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainBundles: map[string]config.LimitClassDigestExplainBundle{
+				"core": {Fields: []string{"allowedChangedFields", "assertToRules"}},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionPresets: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionPreset{
+				"strict-to-rule": {
+					Rules: []string{"contains:regex:^strict"},
+				},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplainDiffProfiles: map[string]config.LimitClassDigestExplainBundleDiffProfile{
+				"audit": {
+					Bundles:              []string{"core"},
+					AllowedChangedFields: []string{"allowedChangedFields"},
+					AssertToPresets: map[string][]string{
+						"assertToRules": {"strict-to-rule"},
+					},
+				},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfiles: map[string]config.LimitClassDigestExplainBundleDiffProfile{
+				"audit": {
+					AllowedChangedFields: []string{"allowedChangedFields"},
+				},
+				"relaxed": {
+					AllowedChangedFields: []string{"changed"},
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/bundle/diff?from_profile=audit&to_profile=relaxed&diff_profile=audit", nil)
+	resp := httptest.NewRecorder()
+	api.diffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfileBundle(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Diff struct {
+			DiffProfiles            []string `json:"diff_profiles"`
+			Bundles                 []string `json:"bundles"`
+			Fields                  []string `json:"fields"`
+			ChangedFields           []string `json:"changed_fields"`
+			UnexpectedChangedFields []string `json:"unexpected_changed_fields"`
+			AssertionFailures       []struct {
+				Side  string `json:"side"`
+				Field string `json:"field"`
+				Rule  string `json:"rule"`
+			} `json:"assertion_failures"`
+		} `json:"diff"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if len(payload.Diff.DiffProfiles) != 1 || payload.Diff.DiffProfiles[0] != "audit" {
+		t.Fatalf("unexpected diff profiles: %+v", payload.Diff.DiffProfiles)
+	}
+	if len(payload.Diff.Bundles) != 1 || payload.Diff.Bundles[0] != "core" {
+		t.Fatalf("unexpected diff bundles: %+v", payload.Diff.Bundles)
+	}
+	if len(payload.Diff.Fields) != 2 || payload.Diff.Fields[0] != "allowedChangedFields" || payload.Diff.Fields[1] != "assertToRules" {
+		t.Fatalf("unexpected diff fields: %+v", payload.Diff.Fields)
+	}
+	if len(payload.Diff.ChangedFields) != 1 || payload.Diff.ChangedFields[0] != "allowedChangedFields" {
+		t.Fatalf("unexpected changed fields: %+v", payload.Diff.ChangedFields)
+	}
+	if len(payload.Diff.UnexpectedChangedFields) != 0 {
+		t.Fatalf("unexpected unexpected_changed_fields: %+v", payload.Diff.UnexpectedChangedFields)
+	}
+	if len(payload.Diff.AssertionFailures) != 1 || payload.Diff.AssertionFailures[0].Side != "to" || payload.Diff.AssertionFailures[0].Field != "assertToRules" || payload.Diff.AssertionFailures[0].Rule != "contains:regex:^strict" {
+		t.Fatalf("unexpected assertion failures: %+v", payload.Diff.AssertionFailures)
+	}
+}
+
+func TestDiffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundleDiffProfileExplanationReturnsChangedStages(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			LimitClassDigestAssertionPresets: map[string]config.LimitClassDigestAssertionPreset{
+				"strict-checks": {
+					Rules: []string{"contains:regex:^strict"},
+				},
+				"relaxed-checks": {
+					Rules: []string{"contains:exists"},
+				},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfiles: map[string]config.LimitClassDigestExplainBundleDiffProfile{
+				"audit": {
+					AssertToPresets: map[string][]string{
+						"assertToRules": {"strict-checks"},
+					},
+				},
+				"relaxed": {
+					AssertToPresets: map[string][]string{
+						"assertToRules": {"relaxed-checks"},
+					},
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain-bundle-diff-profile/explain/diff?from_profile=audit&to_profile=relaxed&field=assertToRules", nil)
+	resp := httptest.NewRecorder()
+	api.diffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfileExplanation(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Diff struct {
+			Field         string `json:"field"`
+			FinalChanged  bool   `json:"final_changed"`
+			ChangedStages map[string]struct {
+				FromSource string `json:"from_source"`
+				ToSource   string `json:"to_source"`
+			} `json:"changed_stages"`
+		} `json:"diff"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if payload.Diff.Field != "assertToRules" || !payload.Diff.FinalChanged {
+		t.Fatalf("unexpected diff summary: %+v", payload.Diff)
+	}
+	stage, ok := payload.Diff.ChangedStages["assert_to_preset:assertToRules:strict-checks"]
+	if !ok {
+		t.Fatalf("expected changed stage for strict preset, got %+v", payload.Diff.ChangedStages)
+	}
+	if stage.FromSource != "preset:strict-checks" {
+		t.Fatalf("unexpected changed stage sources: %+v", stage)
+	}
+}
+
+func TestDiffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileReturnsChangedFields(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionBundles: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionBundle{
+				"core": {Kinds: []string{"expected_value", "groups"}},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionPresets: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionPreset{
+				"groups-strict-exact": {
+					ExpectedValue: `[{"operator":"allOf","rules":["regex:^strict$"]}]`,
+				},
+				"expected-strict-contains": {
+					Rules: []string{"contains:regex:^strict"},
+				},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfile{
+				"audit": {
+					Bundles: []string{"core"},
+					AssertFromPresets: map[string][]string{
+						"groups": {"groups-strict-exact"},
+					},
+				},
+				"relaxed": {
+					Bundles: []string{"core"},
+					AssertFromPresets: map[string][]string{
+						"expected_value": {"expected-strict-contains"},
+					},
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/diff?from_profile=audit&to_profile=relaxed", nil)
+	resp := httptest.NewRecorder()
+	api.diffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfile(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Diff struct {
+			ChangedFields map[string]struct{} `json:"changed_fields"`
+		} `json:"diff"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if len(payload.Diff.ChangedFields) != 3 {
+		t.Fatalf("expected three changed fields, got %+v", payload.Diff.ChangedFields)
+	}
+	if _, ok := payload.Diff.ChangedFields["expectedFromValues"]; !ok {
+		t.Fatalf("expected expectedFromValues diff, got %+v", payload.Diff.ChangedFields)
+	}
+	if _, ok := payload.Diff.ChangedFields["assertFromRules"]; !ok {
+		t.Fatalf("expected assertFromRules diff, got %+v", payload.Diff.ChangedFields)
+	}
+	if _, ok := payload.Diff.ChangedFields["assertFromGroups"]; !ok {
+		t.Fatalf("expected assertFromGroups diff, got %+v", payload.Diff.ChangedFields)
+	}
+}
+
+func TestExplainGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileReturnsPresetStages(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionBundles: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionBundle{
+				"core": {Kinds: []string{"expected_value", "groups"}},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionPresets: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionPreset{
+				"groups-strict-exact": {
+					ExpectedValue: `[{"operator":"allOf","rules":["regex:^strict$"]}]`,
+				},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfile{
+				"audit": {
+					Bundles: []string{"core"},
+					AssertFromPresets: map[string][]string{
+						"groups": {"groups-strict-exact"},
+					},
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain?profile=audit&field=expectedFromValues", nil)
+	resp := httptest.NewRecorder()
+	api.explainGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfile(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Explanation struct {
+			Field      string            `json:"field"`
+			FinalValue map[string]string `json:"final_value"`
+			Stages     []struct {
+				Stage string `json:"stage"`
+			} `json:"stages"`
+		} `json:"explanation"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if payload.Explanation.Field != "expectedFromValues" {
+		t.Fatalf("unexpected explained field: %+v", payload.Explanation)
+	}
+	if payload.Explanation.FinalValue["groups"] != `[{"operator":"allOf","rules":["regex:^strict$"]}]` {
+		t.Fatalf("unexpected final value: %+v", payload.Explanation.FinalValue)
+	}
+	if len(payload.Explanation.Stages) != 1 || payload.Explanation.Stages[0].Stage != "assert_from_preset:groups:groups-strict-exact" {
+		t.Fatalf("unexpected explanation stages: %+v", payload.Explanation.Stages)
+	}
+}
+
+func TestExplainGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileBundleReturnsMultipleFields(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionBundles: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionBundle{
+				"core": {Kinds: []string{"expected_value", "groups"}},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundles: map[string]config.LimitClassDigestExplainBundle{
+				"core": {Fields: []string{"expectedFromValues", "assertFromRules"}},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionPresets: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionPreset{
+				"groups-strict-exact": {
+					ExpectedValue: `[{"operator":"allOf","rules":["regex:^strict$"]}]`,
+				},
+				"expected-strict-contains": {
+					Rules: []string{"contains:regex:^strict"},
+				},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfile{
+				"audit": {
+					Bundles: []string{"core"},
+					AssertFromPresets: map[string][]string{
+						"groups":         {"groups-strict-exact"},
+						"expected_value": {"expected-strict-contains"},
+					},
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain/bundle?profile=audit&bundle=core", nil)
+	resp := httptest.NewRecorder()
+	api.explainGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileBundle(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Bundle struct {
+			Fields       []string `json:"fields"`
+			Explanations map[string]struct {
+				Field string `json:"field"`
+			} `json:"explanations"`
+		} `json:"bundle"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if len(payload.Bundle.Fields) != 2 || payload.Bundle.Fields[0] != "expectedFromValues" || payload.Bundle.Fields[1] != "assertFromRules" {
+		t.Fatalf("unexpected bundle fields: %+v", payload.Bundle.Fields)
+	}
+	if payload.Bundle.Explanations["expectedFromValues"].Field != "expectedFromValues" || payload.Bundle.Explanations["assertFromRules"].Field != "assertFromRules" {
+		t.Fatalf("unexpected bundle explanations: %+v", payload.Bundle.Explanations)
+	}
+}
+
+func TestDiffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplanationBundleReturnsChangedFields(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundles: map[string]config.LimitClassDigestExplainBundle{
+				"core": {Fields: []string{"expectedFromValues", "assertFromRules"}},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionPresets: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionPreset{
+				"groups-strict-exact": {
+					ExpectedValue: `[{"operator":"allOf","rules":["regex:^strict$"]}]`,
+				},
+				"groups-relaxed-exact": {
+					ExpectedValue: `[{"operator":"allOf","rules":["exists"]}]`,
+				},
+				"expected-strict-contains": {
+					Rules: []string{"contains:regex:^strict"},
+				},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfile{
+				"audit": {
+					AssertFromPresets: map[string][]string{
+						"groups": {"groups-strict-exact"},
+					},
+				},
+				"relaxed": {
+					AssertFromPresets: map[string][]string{
+						"groups":         {"groups-relaxed-exact"},
+						"expected_value": {"expected-strict-contains"},
+					},
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain/bundle/diff?from_profile=audit&to_profile=relaxed&bundle=core", nil)
+	resp := httptest.NewRecorder()
+	api.diffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplanationBundle(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Diff struct {
+			Bundles       []string `json:"bundles"`
+			Fields        []string `json:"fields"`
+			ChangedFields []string `json:"changed_fields"`
+		} `json:"diff"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if len(payload.Diff.Bundles) != 1 || payload.Diff.Bundles[0] != "core" {
+		t.Fatalf("unexpected diff bundles: %+v", payload.Diff.Bundles)
+	}
+	if len(payload.Diff.Fields) != 2 || payload.Diff.Fields[0] != "expectedFromValues" || payload.Diff.Fields[1] != "assertFromRules" {
+		t.Fatalf("unexpected diff fields: %+v", payload.Diff.Fields)
+	}
+	if len(payload.Diff.ChangedFields) != 2 {
+		t.Fatalf("expected two changed fields, got %+v", payload.Diff.ChangedFields)
+	}
+}
+
+func TestDiffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplanationBundleSupportsDiffProfiles(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainBundles: map[string]config.LimitClassDigestExplainBundle{
+				"core": {Fields: []string{"expectedFromValues", "assertFromRules"}},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplainDiffProfiles: map[string]config.LimitClassDigestExplainBundleDiffProfile{
+				"audit": {
+					Bundles:              []string{"core"},
+					AllowedChangedFields: []string{"expectedFromValues"},
+					ExpectedFromValues: map[string]string{
+						"expectedFromValues": `{"groups":"expected"}`,
+					},
+					AssertToRules: map[string][]string{
+						"assertFromRules": {"contains:regex:^strict"},
+					},
+				},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionPresets: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionPreset{
+				"groups-strict-exact": {
+					ExpectedValue: `[{"operator":"allOf","rules":["regex:^strict$"]}]`,
+				},
+				"groups-relaxed-exact": {
+					ExpectedValue: `[{"operator":"allOf","rules":["exists"]}]`,
+				},
+				"expected-strict-contains": {
+					Rules: []string{"contains:regex:^strict"},
+				},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfile{
+				"audit": {
+					AssertFromPresets: map[string][]string{
+						"groups": {"groups-strict-exact"},
+					},
+				},
+				"relaxed": {
+					AssertFromPresets: map[string][]string{
+						"groups":         {"groups-relaxed-exact"},
+						"expected_value": {"expected-strict-contains"},
+					},
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain/bundle/diff?from_profile=audit&to_profile=relaxed&diff_profile=audit", nil)
+	resp := httptest.NewRecorder()
+	api.diffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplanationBundle(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Diff struct {
+			DiffProfiles            []string `json:"diff_profiles"`
+			Bundles                 []string `json:"bundles"`
+			Fields                  []string `json:"fields"`
+			ChangedFields           []string `json:"changed_fields"`
+			UnexpectedChangedFields []string `json:"unexpected_changed_fields"`
+			AssertionFailures       []struct {
+				Side  string `json:"side"`
+				Field string `json:"field"`
+				Rule  string `json:"rule"`
+			} `json:"assertion_failures"`
+		} `json:"diff"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if len(payload.Diff.DiffProfiles) != 1 || payload.Diff.DiffProfiles[0] != "audit" {
+		t.Fatalf("unexpected diff profiles: %+v", payload.Diff.DiffProfiles)
+	}
+	if len(payload.Diff.Bundles) != 1 || payload.Diff.Bundles[0] != "core" {
+		t.Fatalf("unexpected diff bundles: %+v", payload.Diff.Bundles)
+	}
+	if len(payload.Diff.Fields) != 2 || payload.Diff.Fields[0] != "expectedFromValues" || payload.Diff.Fields[1] != "assertFromRules" {
+		t.Fatalf("unexpected diff fields: %+v", payload.Diff.Fields)
+	}
+	if len(payload.Diff.ChangedFields) != 2 || payload.Diff.ChangedFields[0] != "expectedFromValues" || payload.Diff.ChangedFields[1] != "assertFromRules" {
+		t.Fatalf("unexpected changed fields: %+v", payload.Diff.ChangedFields)
+	}
+	if len(payload.Diff.UnexpectedChangedFields) != 1 || payload.Diff.UnexpectedChangedFields[0] != "assertFromRules" {
+		t.Fatalf("unexpected unexpected_changed_fields: %+v", payload.Diff.UnexpectedChangedFields)
+	}
+	if len(payload.Diff.AssertionFailures) != 2 {
+		t.Fatalf("expected two assertion failures, got %+v", payload.Diff.AssertionFailures)
+	}
+	if payload.Diff.AssertionFailures[0].Side != "from" || payload.Diff.AssertionFailures[0].Field != "expectedFromValues" {
+		t.Fatalf("unexpected first assertion failure: %+v", payload.Diff.AssertionFailures[0])
+	}
+	if payload.Diff.AssertionFailures[1].Side != "to" || payload.Diff.AssertionFailures[1].Field != "assertFromRules" || payload.Diff.AssertionFailures[1].Rule != "contains:regex:^strict" {
+		t.Fatalf("unexpected second assertion failure: %+v", payload.Diff.AssertionFailures[1])
+	}
+}
+
+func TestDiffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplanationReturnsChangedStages(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionBundles: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionBundle{
+				"core": {Kinds: []string{"expected_value", "groups"}},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionPresets: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionPreset{
+				"groups-strict-exact": {
+					ExpectedValue: `[{"operator":"allOf","rules":["regex:^strict$"]}]`,
+				},
+				"groups-relaxed-exact": {
+					ExpectedValue: `[{"operator":"allOf","rules":["exists"]}]`,
+				},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfiles: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionDiffProfile{
+				"audit": {
+					Bundles: []string{"core"},
+					AssertFromPresets: map[string][]string{
+						"groups": {"groups-strict-exact"},
+					},
+				},
+				"relaxed": {
+					Bundles: []string{"core"},
+					AssertFromPresets: map[string][]string{
+						"groups": {"groups-relaxed-exact"},
+					},
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-diff-profile/explain/diff?from_profile=audit&to_profile=relaxed&field=expectedFromValues", nil)
+	resp := httptest.NewRecorder()
+	api.diffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionDiffProfileExplanation(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Diff struct {
+			Field         string `json:"field"`
+			FinalChanged  bool   `json:"final_changed"`
+			ChangedStages map[string]struct {
+				FromValue map[string]string `json:"from_value"`
+				ToValue   map[string]string `json:"to_value"`
+			} `json:"changed_stages"`
+		} `json:"diff"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if payload.Diff.Field != "expectedFromValues" || !payload.Diff.FinalChanged {
+		t.Fatalf("unexpected explanation diff summary: %+v", payload.Diff)
+	}
+	stage, ok := payload.Diff.ChangedStages["assert_from_preset:groups:groups-strict-exact"]
+	if !ok {
+		t.Fatalf("expected changed stage for strict preset, got %+v", payload.Diff.ChangedStages)
+	}
+	if stage.FromValue["groups"] != `[{"operator":"allOf","rules":["regex:^strict$"]}]` {
+		t.Fatalf("unexpected from stage value: %+v", stage)
+	}
+}
+
+func TestDiffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplanationReturnsChangedStages(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			LimitClassDigestAssertionGroupPresetExplainAssertionPresets: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionPreset{
+				"base-audit": {
+					ExpectedValue: `[{"operator":"allOf","rules":["exists"]}]`,
+				},
+				"strict-audit": {
+					PresetChain:   []string{"base-audit"},
+					ExpectedValue: `[{"operator":"allOf","rules":["regex:^strict$"]}]`,
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/limit-class-digest-assertion-group-preset-explain-assertion-preset/explain/diff?from_preset=strict-audit&to_preset=base-audit&kind=expected_value", nil)
+	resp := httptest.NewRecorder()
+	api.diffGatewayLimitClassDigestAssertionGroupPresetExplainAssertionPresetExplanation(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Diff struct {
+			Kind          string `json:"kind"`
+			FinalChanged  bool   `json:"final_changed"`
+			ChangedStages map[string]struct {
+				FromValue interface{} `json:"from_value"`
+				ToValue   interface{} `json:"to_value"`
+			} `json:"changed_stages"`
+		} `json:"diff"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if payload.Diff.Kind != "expected_value" || !payload.Diff.FinalChanged {
+		t.Fatalf("unexpected assertion explain preset diff: %+v", payload.Diff)
+	}
+	if len(payload.Diff.ChangedStages) != 1 {
+		t.Fatalf("expected one changed stage, got %+v", payload.Diff.ChangedStages)
+	}
+	if _, ok := payload.Diff.ChangedStages["preset:strict-audit"]; !ok {
+		t.Fatalf("expected strict-audit stage change, got %+v", payload.Diff.ChangedStages)
 	}
 }
 
@@ -3806,6 +8461,108 @@ func TestDiffGatewayLimitClassDigestAssertionGroupPresetExplanationBundleReturns
 	}
 	if !payload.Diff.PresetDiffs["base-groups"].FinalChanged || !payload.Diff.PresetDiffs["strict-groups"].FinalChanged {
 		t.Fatalf("unexpected group preset bundle diff detail: %+v", payload.Diff.PresetDiffs)
+	}
+}
+
+func TestDiffGatewayLimitClassDigestAssertionGroupPresetExplanationBundleSupportsDiffProfiles(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			LimitClassDigestAssertionGroupPresets: map[string]config.LimitClassDigestAssertionGroupPreset{
+				"base-groups": {
+					Groups: []config.LimitClassDigestAssertionGroup{{
+						Operator: "allOf",
+						Rules:    []string{"exists"},
+					}},
+				},
+				"strict-groups": {
+					PresetChain: []string{"base-groups"},
+					Groups: []config.LimitClassDigestAssertionGroup{{
+						Operator: "allOf",
+						Rules:    []string{"contains:regex:^strict"},
+					}},
+				},
+			},
+			LimitClassDigestAssertionGroupPresetExplainBundles: map[string]config.LimitClassDigestAssertionGroupPresetExplainBundle{
+				"base":   {Presets: []string{"base-groups"}},
+				"strict": {Presets: []string{"strict-groups"}},
+			},
+			LimitClassDigestAssertionGroupPresetExplainAssertionPresets: map[string]config.LimitClassDigestAssertionGroupPresetExplainAssertionPreset{
+				"base-audit": {
+					Rules: []string{"contains:regex:^strict"},
+				},
+				"strict-audit": {
+					ExpectedValue: `[{"operator":"allOf","rules":["regex:^strict$"]}]`,
+					Groups: []config.LimitClassDigestAssertionGroup{{
+						Operator: "allOf",
+						Rules:    []string{"contains:regex:^strict$"},
+					}},
+				},
+			},
+			LimitClassDigestAssertionGroupPresetExplainDiffProfiles: map[string]config.LimitClassDigestAssertionGroupPresetExplainDiffProfile{
+				"group-audit": {
+					FromBundles:           []string{"base"},
+					ToBundles:             []string{"strict"},
+					AllowedChangedPresets: []string{"strict-groups"},
+					ExpectedToValues: map[string]string{
+						"base-groups": `[{"operator":"allOf","rules":["exists"]}]`,
+					},
+					AssertFromPresets: map[string][]string{
+						"base-groups":   {"base-audit"},
+						"strict-groups": {"strict-audit"},
+					},
+					AssertToRules: map[string][]string{
+						"strict-groups": {"contains:regex:^missing"},
+					},
+					AssertToGroups: map[string][]config.LimitClassDigestAssertionGroup{
+						"base-groups": {{
+							Operator: "allOf",
+							Rules:    []string{"contains:regex:^strict"},
+						}},
+					},
+				},
+			},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/limit-class-digest-assertion-group-preset/explain/bundle/diff?diff_profile=group-audit", nil)
+	resp := httptest.NewRecorder()
+	api.diffGatewayLimitClassDigestAssertionGroupPresetExplanationBundle(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Diff struct {
+			DiffProfiles             []string `json:"diff_profiles"`
+			ChangedPresets           []string `json:"changed_presets"`
+			UnexpectedChangedPresets []string `json:"unexpected_changed_presets"`
+			AssertionFailures        []struct {
+				Side  string `json:"side"`
+				Field string `json:"field"`
+				Rule  string `json:"rule"`
+			} `json:"assertion_failures"`
+		} `json:"diff"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if len(payload.Diff.DiffProfiles) != 1 || payload.Diff.DiffProfiles[0] != "group-audit" {
+		t.Fatalf("unexpected group preset diff profiles: %+v", payload.Diff.DiffProfiles)
+	}
+	if len(payload.Diff.ChangedPresets) != 2 {
+		t.Fatalf("expected two changed presets, got %+v", payload.Diff.ChangedPresets)
+	}
+	if len(payload.Diff.UnexpectedChangedPresets) != 1 || payload.Diff.UnexpectedChangedPresets[0] != "base-groups" {
+		t.Fatalf("unexpected group preset unexpected changes: %+v", payload.Diff.UnexpectedChangedPresets)
+	}
+	if len(payload.Diff.AssertionFailures) != 6 {
+		t.Fatalf("expected six assertion failures, got %+v", payload.Diff.AssertionFailures)
 	}
 }
 
@@ -6485,6 +11242,7 @@ func TestGetGatewayPolicyHitsReturnsAggregatedCounters(t *testing.T) {
 	now := time.Now().UTC()
 	gw.RecordPolicyHitForTest(routes[0], "request_content_policy", now.Add(-2*time.Minute))
 	gw.RecordPolicyHitForTest(routes[0], "request_content_policy", now.Add(-30*time.Second))
+	gw.RecordPolicyHitForTest(routes[0], "geoip_policy_audit", now.Add(-45*time.Second))
 	gw.RecordPolicyHitForTest(routes[1], "tool_allowlist", now.Add(-2*time.Hour))
 
 	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
@@ -6496,43 +11254,207 @@ func TestGetGatewayPolicyHitsReturnsAggregatedCounters(t *testing.T) {
 		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
 	}
 	var payload struct {
-		Total   int `json:"total"`
-		Reasons []struct {
-			Reason string `json:"reason"`
-			Count  int    `json:"count"`
+		Mode          string `json:"mode"`
+		ServiceName   string `json:"service_name"`
+		RoutePath     string `json:"route_path"`
+		Reason        string `json:"reason"`
+		MinCount      int    `json:"min_count"`
+		Total         int    `json:"total"`
+		EnforcedTotal int    `json:"enforced_total"`
+		AuditTotal    int    `json:"audit_total"`
+		Reasons       []struct {
+			Reason      string    `json:"reason"`
+			Count       int       `json:"count"`
+			Audit       bool      `json:"audit"`
+			FirstSeenAt time.Time `json:"first_seen_at"`
+			LastSeenAt  time.Time `json:"last_seen_at"`
 		} `json:"reasons"`
 		Routes []struct {
-			ServiceName string         `json:"service_name"`
-			RoutePath   string         `json:"route_path"`
-			Total       int            `json:"total"`
-			ByReason    map[string]int `json:"by_reason"`
+			ServiceName   string         `json:"service_name"`
+			RoutePath     string         `json:"route_path"`
+			Total         int            `json:"total"`
+			EnforcedTotal int            `json:"enforced_total"`
+			AuditTotal    int            `json:"audit_total"`
+			ByReason      map[string]int `json:"by_reason"`
+			FirstSeenAt   time.Time      `json:"first_seen_at"`
+			LastSeenAt    time.Time      `json:"last_seen_at"`
 		} `json:"routes"`
 		RecentWindow struct {
 			Window        string `json:"window"`
 			WindowSeconds int64  `json:"window_seconds"`
 			Total         int    `json:"total"`
+			EnforcedTotal int    `json:"enforced_total"`
+			AuditTotal    int    `json:"audit_total"`
 			TopReason     string `json:"top_reason"`
 			TopRoutePath  string `json:"top_route_path"`
 			Routes        []struct {
-				RoutePath string `json:"route_path"`
-				Total     int    `json:"total"`
+				RoutePath     string `json:"route_path"`
+				Total         int    `json:"total"`
+				EnforcedTotal int    `json:"enforced_total"`
+				AuditTotal    int    `json:"audit_total"`
 			} `json:"routes"`
 		} `json:"recent_window"`
 	}
 	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("failed to decode response: %v", err)
 	}
-	if payload.Total != 3 {
-		t.Fatalf("expected total 3, got %+v", payload)
+	if payload.Mode != "all" || payload.ServiceName != "" || payload.RoutePath != "" || payload.Reason != "" || payload.MinCount != 1 || payload.Total != 4 || payload.EnforcedTotal != 3 || payload.AuditTotal != 1 {
+		t.Fatalf("expected total 4 with enforced/audit split, got %+v", payload)
 	}
-	if len(payload.Reasons) != 2 || payload.Reasons[0].Reason != "request_content_policy" || payload.Reasons[0].Count != 2 {
+	if len(payload.Reasons) != 3 || payload.Reasons[0].Reason != "request_content_policy" || payload.Reasons[0].Count != 2 {
 		t.Fatalf("unexpected reason payload: %+v", payload.Reasons)
 	}
-	if len(payload.Routes) != 2 || payload.Routes[0].RoutePath != "/ai/chat" || payload.Routes[0].ByReason["request_content_policy"] != 2 {
+	foundAuditReason := false
+	for _, reason := range payload.Reasons {
+		if reason.Reason == "geoip_policy_audit" && reason.Count == 1 && reason.Audit {
+			foundAuditReason = true
+		}
+	}
+	if !foundAuditReason {
+		t.Fatalf("expected audit reason marker, got %+v", payload.Reasons)
+	}
+	if len(payload.Routes) != 2 || payload.Routes[0].RoutePath != "/ai/chat" || payload.Routes[0].ByReason["request_content_policy"] != 2 || payload.Routes[0].EnforcedTotal != 2 || payload.Routes[0].AuditTotal != 1 {
 		t.Fatalf("unexpected route payload: %+v", payload.Routes)
 	}
-	if payload.RecentWindow.Window != "5m" || payload.RecentWindow.Total != 2 || payload.RecentWindow.TopReason != "request_content_policy" || payload.RecentWindow.TopRoutePath != "/ai/chat" {
+	if payload.Routes[0].FirstSeenAt.IsZero() || payload.Routes[0].LastSeenAt.IsZero() || payload.Routes[0].LastSeenAt.Before(payload.Routes[0].FirstSeenAt) {
+		t.Fatalf("unexpected route timestamp payload: %+v", payload.Routes[0])
+	}
+	if payload.RecentWindow.Window != "5m" || payload.RecentWindow.Total != 3 || payload.RecentWindow.EnforcedTotal != 2 || payload.RecentWindow.AuditTotal != 1 || payload.RecentWindow.TopReason != "request_content_policy" || payload.RecentWindow.TopRoutePath != "/ai/chat" {
 		t.Fatalf("unexpected recent window payload: %+v", payload.RecentWindow)
+	}
+
+	minCountReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-hits?window=5m&min_count=2", nil)
+	minCountResp := httptest.NewRecorder()
+	api.getGatewayPolicyHits(minCountResp, minCountReq)
+	if minCountResp.Code != http.StatusOK {
+		t.Fatalf("expected min-count policy-hits 200, got %d: %s", minCountResp.Code, minCountResp.Body.String())
+	}
+	var minCountPayload struct {
+		MinCount      int `json:"min_count"`
+		Total         int `json:"total"`
+		EnforcedTotal int `json:"enforced_total"`
+		AuditTotal    int `json:"audit_total"`
+		Reasons       []struct {
+			Reason string `json:"reason"`
+			Count  int    `json:"count"`
+		} `json:"reasons"`
+		Routes []struct {
+			RoutePath string `json:"route_path"`
+			Total     int    `json:"total"`
+		} `json:"routes"`
+		RecentWindow struct {
+			Total         int `json:"total"`
+			EnforcedTotal int `json:"enforced_total"`
+			AuditTotal    int `json:"audit_total"`
+			Reasons       []struct {
+				Reason string `json:"reason"`
+				Count  int    `json:"count"`
+			} `json:"reasons"`
+			Routes []struct {
+				RoutePath string `json:"route_path"`
+				Total     int    `json:"total"`
+			} `json:"routes"`
+		} `json:"recent_window"`
+	}
+	if err := json.Unmarshal(minCountResp.Body.Bytes(), &minCountPayload); err != nil {
+		t.Fatalf("failed to decode min-count response: %v", err)
+	}
+	if minCountPayload.MinCount != 2 || minCountPayload.Total != 4 || minCountPayload.EnforcedTotal != 3 || minCountPayload.AuditTotal != 1 {
+		t.Fatalf("unexpected min-count totals: %+v", minCountPayload)
+	}
+	if len(minCountPayload.Reasons) != 1 || minCountPayload.Reasons[0].Reason != "request_content_policy" || minCountPayload.Reasons[0].Count != 2 {
+		t.Fatalf("unexpected min-count reasons: %+v", minCountPayload.Reasons)
+	}
+	if len(minCountPayload.Routes) != 1 || minCountPayload.Routes[0].RoutePath != "/ai/chat" || minCountPayload.Routes[0].Total != 3 {
+		t.Fatalf("unexpected min-count routes: %+v", minCountPayload.Routes)
+	}
+	if minCountPayload.RecentWindow.Total != 3 || minCountPayload.RecentWindow.EnforcedTotal != 2 || minCountPayload.RecentWindow.AuditTotal != 1 {
+		t.Fatalf("unexpected min-count recent totals: %+v", minCountPayload.RecentWindow)
+	}
+	if len(minCountPayload.RecentWindow.Reasons) != 1 || minCountPayload.RecentWindow.Reasons[0].Reason != "request_content_policy" || minCountPayload.RecentWindow.Reasons[0].Count != 2 {
+		t.Fatalf("unexpected min-count recent reasons: %+v", minCountPayload.RecentWindow.Reasons)
+	}
+	if len(minCountPayload.RecentWindow.Routes) != 1 || minCountPayload.RecentWindow.Routes[0].RoutePath != "/ai/chat" || minCountPayload.RecentWindow.Routes[0].Total != 3 {
+		t.Fatalf("unexpected min-count recent routes: %+v", minCountPayload.RecentWindow.Routes)
+	}
+
+	auditReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-hits?window=5m&mode=audit", nil)
+	auditResp := httptest.NewRecorder()
+	api.getGatewayPolicyHits(auditResp, auditReq)
+	if auditResp.Code != http.StatusOK {
+		t.Fatalf("expected audit mode 200, got %d: %s", auditResp.Code, auditResp.Body.String())
+	}
+	var auditPayload struct {
+		Mode          string `json:"mode"`
+		Total         int    `json:"total"`
+		EnforcedTotal int    `json:"enforced_total"`
+		AuditTotal    int    `json:"audit_total"`
+		Reasons       []struct {
+			Reason string `json:"reason"`
+			Count  int    `json:"count"`
+			Audit  bool   `json:"audit"`
+		} `json:"reasons"`
+		RecentWindow struct {
+			Total         int `json:"total"`
+			EnforcedTotal int `json:"enforced_total"`
+			AuditTotal    int `json:"audit_total"`
+		} `json:"recent_window"`
+	}
+	if err := json.Unmarshal(auditResp.Body.Bytes(), &auditPayload); err != nil {
+		t.Fatalf("failed to decode audit response: %v", err)
+	}
+	if auditPayload.Mode != "audit" || auditPayload.Total != 1 || auditPayload.EnforcedTotal != 0 || auditPayload.AuditTotal != 1 {
+		t.Fatalf("unexpected audit policy hit payload: %+v", auditPayload)
+	}
+	if len(auditPayload.Reasons) != 1 || auditPayload.Reasons[0].Reason != "geoip_policy_audit" || !auditPayload.Reasons[0].Audit {
+		t.Fatalf("unexpected audit policy hit reasons: %+v", auditPayload.Reasons)
+	}
+	if auditPayload.RecentWindow.Total != 1 || auditPayload.RecentWindow.EnforcedTotal != 0 || auditPayload.RecentWindow.AuditTotal != 1 {
+		t.Fatalf("unexpected audit recent window payload: %+v", auditPayload.RecentWindow)
+	}
+
+	filteredReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-hits?window=5m&service_name=agent&route_path=/ai/chat&reason=geoip_policy_audit", nil)
+	filteredResp := httptest.NewRecorder()
+	api.getGatewayPolicyHits(filteredResp, filteredReq)
+	if filteredResp.Code != http.StatusOK {
+		t.Fatalf("expected filtered policy-hits 200, got %d: %s", filteredResp.Code, filteredResp.Body.String())
+	}
+	var filteredPayload struct {
+		Mode          string `json:"mode"`
+		ServiceName   string `json:"service_name"`
+		RoutePath     string `json:"route_path"`
+		Reason        string `json:"reason"`
+		Total         int    `json:"total"`
+		EnforcedTotal int    `json:"enforced_total"`
+		AuditTotal    int    `json:"audit_total"`
+		Routes        []struct {
+			ServiceName string `json:"service_name"`
+			RoutePath   string `json:"route_path"`
+		} `json:"routes"`
+		RecentWindow struct {
+			Total         int `json:"total"`
+			EnforcedTotal int `json:"enforced_total"`
+			AuditTotal    int `json:"audit_total"`
+		} `json:"recent_window"`
+	}
+	if err := json.Unmarshal(filteredResp.Body.Bytes(), &filteredPayload); err != nil {
+		t.Fatalf("failed to decode filtered response: %v", err)
+	}
+	if filteredPayload.Mode != "all" || filteredPayload.ServiceName != "agent" || filteredPayload.RoutePath != "/ai/chat" || filteredPayload.Reason != "geoip_policy_audit" {
+		t.Fatalf("unexpected filtered policy hit selectors: %+v", filteredPayload)
+	}
+	if filteredPayload.Total != 1 || filteredPayload.EnforcedTotal != 0 || filteredPayload.AuditTotal != 1 || len(filteredPayload.Routes) != 1 {
+		t.Fatalf("unexpected filtered policy hit payload: %+v", filteredPayload)
+	}
+	if filteredPayload.RecentWindow.Total != 1 || filteredPayload.RecentWindow.EnforcedTotal != 0 || filteredPayload.RecentWindow.AuditTotal != 1 {
+		t.Fatalf("unexpected filtered recent window payload: %+v", filteredPayload.RecentWindow)
+	}
+
+	invalidReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-hits?mode=maybe", nil)
+	invalidResp := httptest.NewRecorder()
+	api.getGatewayPolicyHits(invalidResp, invalidReq)
+	if invalidResp.Code != http.StatusBadRequest {
+		t.Fatalf("expected invalid mode 400, got %d: %s", invalidResp.Code, invalidResp.Body.String())
 	}
 }
 
@@ -6653,6 +11575,10 @@ func TestGetGatewayPolicyAlertsReturnsRecentSpikeAlerts(t *testing.T) {
 	gw.RecordPolicyHitForTest(routes[0], "request_content_policy", now.Add(-2*time.Minute))
 	gw.RecordPolicyHitForTest(routes[0], "request_content_policy", now.Add(-1*time.Minute))
 	gw.RecordPolicyHitForTest(routes[1], "tool_allowlist", now.Add(-30*time.Second))
+	gw.RecordPolicyHitForTest(routes[1], "geoip_policy_audit", now.Add(-4*time.Minute))
+	gw.RecordPolicyHitForTest(routes[1], "geoip_policy_audit", now.Add(-3*time.Minute))
+	gw.RecordPolicyHitForTest(routes[1], "geoip_policy_audit", now.Add(-2*time.Minute))
+	gw.RecordPolicyHitForTest(routes[1], "geoip_policy_audit", now.Add(-1*time.Minute))
 
 	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-alerts?window=5m&min_count=3", nil)
@@ -6685,6 +11611,37 @@ func TestGetGatewayPolicyAlertsReturnsRecentSpikeAlerts(t *testing.T) {
 	}
 	if payload.Alerts[0].RoutePath != "/ai/chat" || payload.Alerts[0].Reason != "request_content_policy" || payload.Alerts[0].Count != 4 {
 		t.Fatalf("unexpected alert entry: %+v", payload.Alerts[0])
+	}
+
+	includeReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-alerts?window=5m&min_count=3&include_audit=true", nil)
+	includeResp := httptest.NewRecorder()
+	api.getGatewayPolicyAlerts(includeResp, includeReq)
+
+	if includeResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 with audit alerts included, got %d: %s", includeResp.Code, includeResp.Body.String())
+	}
+	var includePayload struct {
+		TotalAlerts int `json:"total_alerts"`
+		Alerts      []struct {
+			RoutePath string `json:"route_path"`
+			Reason    string `json:"reason"`
+			Count     int    `json:"count"`
+		} `json:"alerts"`
+	}
+	if err := json.Unmarshal(includeResp.Body.Bytes(), &includePayload); err != nil {
+		t.Fatalf("failed to decode include-audit response: %v", err)
+	}
+	if includePayload.TotalAlerts != 2 || len(includePayload.Alerts) != 2 {
+		t.Fatalf("expected enforced and audit alerts when include_audit=true, got %+v", includePayload)
+	}
+	foundAudit := false
+	for _, alert := range includePayload.Alerts {
+		if alert.RoutePath == "/ai/tools" && alert.Reason == "geoip_policy_audit" && alert.Count == 4 {
+			foundAudit = true
+		}
+	}
+	if !foundAudit {
+		t.Fatalf("expected included geoip audit alert, got %+v", includePayload.Alerts)
 	}
 }
 
@@ -7071,6 +12028,2235 @@ func TestNotifyGatewayPolicyAlertsEmitsDigestAndAlertEvents(t *testing.T) {
 	}
 	if len(deliveries) != 2 {
 		t.Fatalf("expected 2 persisted delivery records, got %d", len(deliveries))
+	}
+}
+
+func TestGetGatewayPolicyIncidentsReturnsOpenIncidents(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	base := time.Now().UTC().Add(-20 * time.Minute)
+
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+	api.updateGatewayPolicyAlertIncidentState([]gatewaypkg.PolicyAlert{
+		{
+			Severity:    "critical",
+			ServiceName: "agent",
+			RoutePath:   "/ai/chat",
+			Reason:      "request_content_policy",
+			Count:       12,
+		},
+		{
+			Severity:    "warning",
+			ServiceName: "edge",
+			RoutePath:   "/geo",
+			Reason:      "geoip_policy_audit",
+			Count:       3,
+		},
+	}, base)
+
+	assignedCritical := false
+	api.queueDigestNotifyMu.Lock()
+	for key, state := range api.policyAlertIncidentState {
+		if state.ServiceName == "agent" && state.RoutePath == "/ai/chat" && state.Reason == "request_content_policy" {
+			state.AssignedAt = base
+			state.AssignedTo = "platform-guardrails"
+			state.AssignedBy = "ops-lead"
+			state.AssignmentNote = "triage owner"
+			api.policyAlertIncidentState[key] = state
+			assignedCritical = true
+		}
+	}
+	api.queueDigestNotifyMu.Unlock()
+	if !assignedCritical {
+		t.Fatalf("expected critical policy incident to be assigned for filter test")
+	}
+
+	type incidentListPayload struct {
+		TotalIncidents               int                    `json:"total_incidents"`
+		AttentionAfter               string                 `json:"attention_after"`
+		AttentionAfterSeconds        int                    `json:"attention_after_seconds"`
+		AttentionOnly                bool                   `json:"attention_only"`
+		AttentionCount               int                    `json:"attention_count"`
+		UnassignedAttentionCount     int                    `json:"unassigned_attention_count"`
+		UnacknowledgedAttentionCount int                    `json:"unacknowledged_attention_count"`
+		CriticalAttentionCount       int                    `json:"critical_attention_count"`
+		AttentionByAssignee          map[string]int         `json:"attention_by_assignee"`
+		AttentionByReason            map[string]int         `json:"attention_by_reason"`
+		OldestAttentionIncident      map[string]interface{} `json:"oldest_attention_incident"`
+		AssignedCount                int                    `json:"assigned_count"`
+		UnassignedCount              int                    `json:"unassigned_count"`
+		ByAssignee                   map[string]int         `json:"by_assignee"`
+		Incidents                    []struct {
+			IncidentID         string   `json:"incident_id"`
+			Severity           string   `json:"severity"`
+			ServiceName        string   `json:"service_name"`
+			RoutePath          string   `json:"route_path"`
+			Reason             string   `json:"reason"`
+			Audit              bool     `json:"audit"`
+			Count              int      `json:"count"`
+			Assigned           bool     `json:"assigned"`
+			AssignedTo         string   `json:"assigned_to"`
+			NeedsAttention     bool     `json:"needs_attention"`
+			AttentionReasons   []string `json:"attention_reasons"`
+			Acknowledged       bool     `json:"acknowledged"`
+			Snoozed            bool     `json:"snoozed"`
+			IncidentAgeSeconds float64  `json:"incident_age_seconds"`
+		} `json:"incidents"`
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents?severity=critical&reason=request_content_policy&audit=false", nil)
+	resp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidents(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload incidentListPayload
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if payload.TotalIncidents != 1 || len(payload.Incidents) != 1 {
+		t.Fatalf("expected one filtered policy incident, got %+v", payload)
+	}
+	if payload.AssignedCount != 1 || payload.UnassignedCount != 0 || payload.ByAssignee["platform-guardrails"] != 1 {
+		t.Fatalf("unexpected ownership summary for filtered incident list: %+v", payload)
+	}
+	if payload.AttentionAfter != "15m" || payload.AttentionAfterSeconds != 900 || payload.AttentionOnly || payload.AttentionCount != 1 || payload.CriticalAttentionCount != 1 || payload.UnacknowledgedAttentionCount != 1 || payload.AttentionByAssignee["platform-guardrails"] != 1 || payload.AttentionByReason["critical_unacknowledged"] != 1 || payload.AttentionByReason["unacknowledged_stale"] != 1 {
+		t.Fatalf("unexpected attention summary for filtered incident list: %+v", payload)
+	}
+	incident := payload.Incidents[0]
+	if strings.TrimSpace(incident.IncidentID) == "" || incident.Severity != "critical" || incident.ServiceName != "agent" || incident.RoutePath != "/ai/chat" || incident.Reason != "request_content_policy" || incident.Audit || incident.Count != 12 || !incident.Assigned || incident.AssignedTo != "platform-guardrails" || !incident.NeedsAttention || !strings.Contains(strings.Join(incident.AttentionReasons, ","), "critical_unacknowledged") || incident.Acknowledged || incident.Snoozed || incident.IncidentAgeSeconds < 0 {
+		t.Fatalf("unexpected policy incident payload: %+v", incident)
+	}
+
+	assignedReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents?assigned_to=platform-guardrails", nil)
+	assignedResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidents(assignedResp, assignedReq)
+	if assignedResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for assigned filter, got %d: %s", assignedResp.Code, assignedResp.Body.String())
+	}
+	var assignedPayload incidentListPayload
+	if err := json.Unmarshal(assignedResp.Body.Bytes(), &assignedPayload); err != nil {
+		t.Fatalf("failed to decode assigned filter response: %v", err)
+	}
+	if assignedPayload.TotalIncidents != 1 || len(assignedPayload.Incidents) != 1 || assignedPayload.Incidents[0].RoutePath != "/ai/chat" || assignedPayload.AssignedCount != 1 || assignedPayload.UnassignedCount != 0 {
+		t.Fatalf("unexpected assigned policy incident filter response: %+v", assignedPayload)
+	}
+
+	unassignedReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents?unassigned=true", nil)
+	unassignedResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidents(unassignedResp, unassignedReq)
+	if unassignedResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for unassigned filter, got %d: %s", unassignedResp.Code, unassignedResp.Body.String())
+	}
+	var unassignedPayload incidentListPayload
+	if err := json.Unmarshal(unassignedResp.Body.Bytes(), &unassignedPayload); err != nil {
+		t.Fatalf("failed to decode unassigned filter response: %v", err)
+	}
+	if unassignedPayload.TotalIncidents != 1 || len(unassignedPayload.Incidents) != 1 || unassignedPayload.Incidents[0].RoutePath != "/geo" || unassignedPayload.AssignedCount != 0 || unassignedPayload.UnassignedCount != 1 {
+		t.Fatalf("unexpected unassigned policy incident filter response: %+v", unassignedPayload)
+	}
+
+	attentionReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents?attention_only=true&attention_after=15m", nil)
+	attentionResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidents(attentionResp, attentionReq)
+	if attentionResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for attention filter, got %d: %s", attentionResp.Code, attentionResp.Body.String())
+	}
+	var attentionPayload incidentListPayload
+	if err := json.Unmarshal(attentionResp.Body.Bytes(), &attentionPayload); err != nil {
+		t.Fatalf("failed to decode attention filter response: %v", err)
+	}
+	if !attentionPayload.AttentionOnly || attentionPayload.TotalIncidents != 2 || len(attentionPayload.Incidents) != 2 || attentionPayload.AttentionCount != 2 || attentionPayload.UnassignedAttentionCount != 1 || attentionPayload.UnacknowledgedAttentionCount != 2 || attentionPayload.AttentionByAssignee["platform-guardrails"] != 1 || attentionPayload.AttentionByAssignee["unassigned"] != 1 || attentionPayload.AttentionByReason["unassigned_stale"] != 1 || attentionPayload.AttentionByReason["unacknowledged_stale"] != 2 {
+		t.Fatalf("unexpected attention-only policy incident response: %+v", attentionPayload)
+	}
+	if strings.TrimSpace(fmt.Sprint(attentionPayload.OldestAttentionIncident["incident_id"])) == "" {
+		t.Fatalf("expected oldest attention incident metadata, got %+v", attentionPayload.OldestAttentionIncident)
+	}
+}
+
+func TestNotifyGatewayPolicyIncidentAttentionEmitsDigestAndIncidentEvents(t *testing.T) {
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("failed to get working directory: %v", err)
+	}
+	tempDir := t.TempDir()
+	if err := os.Chdir(tempDir); err != nil {
+		t.Fatalf("failed to chdir temp dir: %v", err)
+	}
+	defer func() {
+		_ = os.Chdir(wd)
+	}()
+
+	type webhookRecord struct {
+		Event          string
+		IncidentID     string
+		AttentionCount int
+		Reasons        []string
+	}
+	received := make([]webhookRecord, 0, 4)
+	server := newNotificationTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		defer r.Body.Close()
+		var payload map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatalf("failed to decode webhook payload: %v", err)
+		}
+		data, _ := payload["data"].(map[string]interface{})
+		received = append(received, webhookRecord{
+			Event:          strings.TrimSpace(fmt.Sprint(payload["event"])),
+			IncidentID:     strings.TrimSpace(fmt.Sprint(data["incident_id"])),
+			AttentionCount: intValue(data["attention_count"]),
+			Reasons:        stringSliceValue(data["attention_reasons"]),
+		})
+		w.WriteHeader(http.StatusOK)
+	})
+	defer server.Close()
+
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			NotificationWebhooks: []config.NotificationWebhook{{
+				URL: server.URL,
+				Events: []string{
+					"gateway.policy_incident_attention_digest",
+					"gateway.policy_incident_attention",
+				},
+			}},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	base := time.Now().UTC().Add(-20 * time.Minute)
+
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+	api.updateGatewayPolicyAlertIncidentState([]gatewaypkg.PolicyAlert{
+		{
+			Severity:    "critical",
+			ServiceName: "agent",
+			RoutePath:   "/ai/chat",
+			Reason:      "request_content_policy",
+			Count:       12,
+		},
+		{
+			Severity:    "warning",
+			ServiceName: "edge",
+			RoutePath:   "/geo",
+			Reason:      "geoip_policy_audit",
+			Count:       3,
+		},
+	}, base)
+
+	api.queueDigestNotifyMu.Lock()
+	for key, state := range api.policyAlertIncidentState {
+		if state.ServiceName == "agent" {
+			state.AssignedTo = "platform-guardrails"
+			state.AssignedBy = "ops-lead"
+			state.AssignedAt = base
+			api.policyAlertIncidentState[key] = state
+		}
+	}
+	api.queueDigestNotifyMu.Unlock()
+
+	dryRunReq := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/policy-incidents/attention/notify?attention_after=15m&dry_run=true", nil)
+	dryRunResp := httptest.NewRecorder()
+	api.notifyGatewayPolicyIncidentAttention(dryRunResp, dryRunReq)
+	if dryRunResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for dry-run attention notify, got %d: %s", dryRunResp.Code, dryRunResp.Body.String())
+	}
+	var dryRunPayload struct {
+		DryRun                  bool   `json:"dry_run"`
+		AttentionNotified       bool   `json:"attention_notified"`
+		AttentionWouldNotify    bool   `json:"attention_would_notify"`
+		AttentionChecksum       string `json:"attention_checksum"`
+		AttentionCount          int    `json:"attention_count"`
+		DigestDeliveries        int    `json:"digest_deliveries"`
+		IncidentDeliveries      int    `json:"incident_deliveries"`
+		WouldDigestEventCount   int    `json:"would_digest_event_count"`
+		WouldIncidentEventCount int    `json:"would_incident_event_count"`
+		NotifiedIncidentCount   int    `json:"notified_incident_count"`
+	}
+	if err := json.Unmarshal(dryRunResp.Body.Bytes(), &dryRunPayload); err != nil {
+		t.Fatalf("failed to decode dry-run attention response: %v", err)
+	}
+	if !dryRunPayload.DryRun || dryRunPayload.AttentionNotified || !dryRunPayload.AttentionWouldNotify || dryRunPayload.AttentionChecksum == "" || dryRunPayload.AttentionCount != 2 || dryRunPayload.DigestDeliveries != 0 || dryRunPayload.IncidentDeliveries != 0 || dryRunPayload.WouldDigestEventCount != 1 || dryRunPayload.WouldIncidentEventCount != 2 || dryRunPayload.NotifiedIncidentCount != 2 {
+		t.Fatalf("unexpected dry-run policy incident attention response: %+v", dryRunPayload)
+	}
+	if len(received) != 0 {
+		t.Fatalf("expected dry-run attention notification to send no webhooks, got %+v", received)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/policy-incidents/attention/notify?attention_after=15m", nil)
+	resp := httptest.NewRecorder()
+	api.notifyGatewayPolicyIncidentAttention(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		AttentionNotified        bool                   `json:"attention_notified"`
+		AttentionWouldNotify     bool                   `json:"attention_would_notify"`
+		AttentionChecksum        string                 `json:"attention_checksum"`
+		OnlyOnChange             bool                   `json:"only_on_change"`
+		Force                    bool                   `json:"force"`
+		Suppressed               bool                   `json:"suppressed"`
+		SuppressedReason         string                 `json:"suppressed_reason"`
+		AttentionCount           int                    `json:"attention_count"`
+		UnassignedAttentionCount int                    `json:"unassigned_attention_count"`
+		CriticalAttentionCount   int                    `json:"critical_attention_count"`
+		AttentionByAssignee      map[string]int         `json:"attention_by_assignee"`
+		AttentionByReason        map[string]int         `json:"attention_by_reason"`
+		DigestDeliveries         int                    `json:"digest_deliveries"`
+		IncidentDeliveries       int                    `json:"incident_deliveries"`
+		MaxIncidents             int                    `json:"max_incidents"`
+		NotifiedIncidentCount    int                    `json:"notified_incident_count"`
+		SkippedIncidentCount     int                    `json:"skipped_incident_count"`
+		IncidentEventsTruncated  bool                   `json:"incident_events_truncated"`
+		OldestAttentionIncident  map[string]interface{} `json:"oldest_attention_incident"`
+		Incidents                []struct {
+			IncidentID       string   `json:"incident_id"`
+			NeedsAttention   bool     `json:"needs_attention"`
+			AttentionReasons []string `json:"attention_reasons"`
+		} `json:"incidents"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if !payload.AttentionNotified || !payload.AttentionWouldNotify || payload.AttentionCount != 2 || len(payload.Incidents) != 2 || payload.DigestDeliveries != 1 || payload.IncidentDeliveries != 2 {
+		t.Fatalf("unexpected policy incident attention notify response: %+v", payload)
+	}
+	if payload.MaxIncidents != 0 || payload.NotifiedIncidentCount != 2 || payload.SkippedIncidentCount != 0 || payload.IncidentEventsTruncated {
+		t.Fatalf("unexpected uncapped policy incident event metadata: %+v", payload)
+	}
+	if payload.Force || payload.Suppressed || payload.SuppressedReason != "" || payload.AttentionChecksum == "" {
+		t.Fatalf("expected first attention notification to be sent with checksum, got %+v", payload)
+	}
+	if payload.UnassignedAttentionCount != 1 || payload.CriticalAttentionCount != 1 || payload.AttentionByAssignee["platform-guardrails"] != 1 || payload.AttentionByAssignee["unassigned"] != 1 || payload.AttentionByReason["unassigned_stale"] != 1 || payload.AttentionByReason["unacknowledged_stale"] != 2 {
+		t.Fatalf("unexpected policy incident attention summary: %+v", payload)
+	}
+	if strings.TrimSpace(fmt.Sprint(payload.OldestAttentionIncident["incident_id"])) == "" {
+		t.Fatalf("expected oldest attention incident metadata, got %+v", payload.OldestAttentionIncident)
+	}
+	for _, incident := range payload.Incidents {
+		if strings.TrimSpace(incident.IncidentID) == "" || !incident.NeedsAttention || len(incident.AttentionReasons) == 0 {
+			t.Fatalf("unexpected attention incident payload: %+v", incident)
+		}
+	}
+
+	eventCounts := map[string]int{}
+	for _, record := range received {
+		eventCounts[record.Event]++
+	}
+	if eventCounts["gateway.policy_incident_attention_digest"] != 1 || eventCounts["gateway.policy_incident_attention"] != 2 {
+		t.Fatalf("unexpected policy incident attention webhook events: %+v", received)
+	}
+	if received[0].AttentionCount != 2 {
+		t.Fatalf("expected digest webhook to include attention count 2, got %+v", received[0])
+	}
+
+	received = received[:0]
+	unchangedReq := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/policy-incidents/attention/notify?attention_after=15m&only_on_change=true", nil)
+	unchangedResp := httptest.NewRecorder()
+	api.notifyGatewayPolicyIncidentAttention(unchangedResp, unchangedReq)
+	if unchangedResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for unchanged attention notify, got %d: %s", unchangedResp.Code, unchangedResp.Body.String())
+	}
+	var unchangedPayload struct {
+		AttentionNotified  bool   `json:"attention_notified"`
+		AttentionChecksum  string `json:"attention_checksum"`
+		OnlyOnChange       bool   `json:"only_on_change"`
+		Suppressed         bool   `json:"suppressed"`
+		SuppressedReason   string `json:"suppressed_reason"`
+		AttentionCount     int    `json:"attention_count"`
+		DigestDeliveries   int    `json:"digest_deliveries"`
+		IncidentDeliveries int    `json:"incident_deliveries"`
+	}
+	if err := json.Unmarshal(unchangedResp.Body.Bytes(), &unchangedPayload); err != nil {
+		t.Fatalf("failed to decode unchanged attention response: %v", err)
+	}
+	if unchangedPayload.AttentionNotified || !unchangedPayload.OnlyOnChange || !unchangedPayload.Suppressed || unchangedPayload.SuppressedReason != "unchanged" || unchangedPayload.AttentionChecksum != payload.AttentionChecksum || unchangedPayload.AttentionCount != 2 || unchangedPayload.DigestDeliveries != 0 || unchangedPayload.IncidentDeliveries != 0 {
+		t.Fatalf("expected unchanged attention notification to be suppressed, got %+v", unchangedPayload)
+	}
+	if len(received) != 0 {
+		t.Fatalf("expected unchanged attention notification to send no webhooks, got %+v", received)
+	}
+
+	minIntervalReq := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/policy-incidents/attention/notify?attention_after=15m&min_interval=1h", nil)
+	minIntervalResp := httptest.NewRecorder()
+	api.notifyGatewayPolicyIncidentAttention(minIntervalResp, minIntervalReq)
+	if minIntervalResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for min-interval attention notify, got %d: %s", minIntervalResp.Code, minIntervalResp.Body.String())
+	}
+	var minIntervalPayload struct {
+		AttentionNotified  bool   `json:"attention_notified"`
+		Suppressed         bool   `json:"suppressed"`
+		SuppressedReason   string `json:"suppressed_reason"`
+		MinInterval        string `json:"min_interval"`
+		MinIntervalSeconds int    `json:"min_interval_seconds"`
+	}
+	if err := json.Unmarshal(minIntervalResp.Body.Bytes(), &minIntervalPayload); err != nil {
+		t.Fatalf("failed to decode min-interval attention response: %v", err)
+	}
+	if minIntervalPayload.AttentionNotified || !minIntervalPayload.Suppressed || minIntervalPayload.SuppressedReason != "min_interval" || minIntervalPayload.MinInterval != "1h" || minIntervalPayload.MinIntervalSeconds != 3600 {
+		t.Fatalf("expected min-interval attention notification to be suppressed, got %+v", minIntervalPayload)
+	}
+
+	forceReq := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/policy-incidents/attention/notify?attention_after=15m&min_interval=1h&force=true", nil)
+	forceResp := httptest.NewRecorder()
+	api.notifyGatewayPolicyIncidentAttention(forceResp, forceReq)
+	if forceResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for forced attention notify, got %d: %s", forceResp.Code, forceResp.Body.String())
+	}
+	var forcePayload struct {
+		AttentionNotified  bool   `json:"attention_notified"`
+		Force              bool   `json:"force"`
+		Suppressed         bool   `json:"suppressed"`
+		SuppressedReason   string `json:"suppressed_reason"`
+		DigestDeliveries   int    `json:"digest_deliveries"`
+		IncidentDeliveries int    `json:"incident_deliveries"`
+	}
+	if err := json.Unmarshal(forceResp.Body.Bytes(), &forcePayload); err != nil {
+		t.Fatalf("failed to decode forced attention response: %v", err)
+	}
+	if !forcePayload.AttentionNotified || !forcePayload.Force || forcePayload.Suppressed || forcePayload.SuppressedReason != "" || forcePayload.DigestDeliveries != 1 || forcePayload.IncidentDeliveries != 2 {
+		t.Fatalf("expected forced attention notification to bypass suppression, got %+v", forcePayload)
+	}
+	eventCounts = map[string]int{}
+	for _, record := range received {
+		eventCounts[record.Event]++
+	}
+	if eventCounts["gateway.policy_incident_attention_digest"] != 1 || eventCounts["gateway.policy_incident_attention"] != 2 {
+		t.Fatalf("unexpected forced attention webhook events: %+v", received)
+	}
+
+	received = received[:0]
+	cappedReq := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/policy-incidents/attention/notify?attention_after=15m&max_incidents=1&force=true", nil)
+	cappedResp := httptest.NewRecorder()
+	api.notifyGatewayPolicyIncidentAttention(cappedResp, cappedReq)
+	if cappedResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for capped attention notify, got %d: %s", cappedResp.Code, cappedResp.Body.String())
+	}
+	var cappedPayload struct {
+		AttentionNotified       bool `json:"attention_notified"`
+		AttentionCount          int  `json:"attention_count"`
+		DigestDeliveries        int  `json:"digest_deliveries"`
+		IncidentDeliveries      int  `json:"incident_deliveries"`
+		MaxIncidents            int  `json:"max_incidents"`
+		NotifiedIncidentCount   int  `json:"notified_incident_count"`
+		SkippedIncidentCount    int  `json:"skipped_incident_count"`
+		IncidentEventsTruncated bool `json:"incident_events_truncated"`
+		Incidents               []struct {
+			IncidentID string `json:"incident_id"`
+		} `json:"incidents"`
+	}
+	if err := json.Unmarshal(cappedResp.Body.Bytes(), &cappedPayload); err != nil {
+		t.Fatalf("failed to decode capped attention response: %v", err)
+	}
+	if !cappedPayload.AttentionNotified || cappedPayload.AttentionCount != 2 || len(cappedPayload.Incidents) != 2 || cappedPayload.DigestDeliveries != 1 || cappedPayload.IncidentDeliveries != 1 || cappedPayload.MaxIncidents != 1 || cappedPayload.NotifiedIncidentCount != 1 || cappedPayload.SkippedIncidentCount != 1 || !cappedPayload.IncidentEventsTruncated {
+		t.Fatalf("expected capped attention notification to limit detailed incident events, got %+v", cappedPayload)
+	}
+	eventCounts = map[string]int{}
+	for _, record := range received {
+		eventCounts[record.Event]++
+	}
+	if eventCounts["gateway.policy_incident_attention_digest"] != 1 || eventCounts["gateway.policy_incident_attention"] != 1 {
+		t.Fatalf("unexpected capped attention webhook events: %+v", received)
+	}
+}
+
+func TestNotifyGatewayPolicyIncidentAttentionLoadsPersistedDedupeState(t *testing.T) {
+	type webhookRecord struct {
+		Event          string
+		AttentionCount int
+	}
+	received := make([]webhookRecord, 0, 4)
+	server := newNotificationTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		defer r.Body.Close()
+		var payload map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatalf("failed to decode webhook payload: %v", err)
+		}
+		data, _ := payload["data"].(map[string]interface{})
+		received = append(received, webhookRecord{
+			Event:          strings.TrimSpace(fmt.Sprint(payload["event"])),
+			AttentionCount: intValue(data["attention_count"]),
+		})
+		w.WriteHeader(http.StatusOK)
+	})
+	defer server.Close()
+
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			NotificationWebhooks: []config.NotificationWebhook{{
+				URL: server.URL,
+				Events: []string{
+					"gateway.policy_incident_attention_digest",
+					"gateway.policy_incident_attention",
+				},
+			}},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+
+	store := FileAdminStore{BaseDir: t.TempDir()}
+	base := time.Now().UTC().Add(-20 * time.Minute)
+	alerts := []gatewaypkg.PolicyAlert{{
+		Severity:    "critical",
+		ServiceName: "agent",
+		RoutePath:   "/ai/chat",
+		Reason:      "request_content_policy",
+		Count:       12,
+	}}
+
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil, WithAdminStore(store), WithBackgroundWorkers(false))
+	api.updateGatewayPolicyAlertIncidentState(alerts, base)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/policy-incidents/attention/notify?attention_after=15m&only_on_change=true", nil)
+	resp := httptest.NewRecorder()
+	api.notifyGatewayPolicyIncidentAttention(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		AttentionNotified       bool   `json:"attention_notified"`
+		AttentionStatePersisted bool   `json:"attention_state_persisted"`
+		AttentionChecksum       string `json:"attention_checksum"`
+		DigestDeliveries        int    `json:"digest_deliveries"`
+		IncidentDeliveries      int    `json:"incident_deliveries"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode attention response: %v", err)
+	}
+	if !payload.AttentionNotified || !payload.AttentionStatePersisted || payload.AttentionChecksum == "" || payload.DigestDeliveries != 1 || payload.IncidentDeliveries != 1 {
+		t.Fatalf("expected first attention notification to send and persist state, got %+v", payload)
+	}
+	records, err := store.ListJSONRecords(AdminCollectionNotificationState)
+	if err != nil {
+		t.Fatalf("failed to list notification state records: %v", err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("expected one persisted notification state record, got %d", len(records))
+	}
+	if len(received) != 2 {
+		t.Fatalf("expected first notification to send digest and incident webhooks, got %+v", received)
+	}
+
+	received = received[:0]
+	restartedAPI := NewManagementAPI(gw, logging.NewLogger(false), nil, WithAdminStore(store), WithBackgroundWorkers(false))
+	restartedAPI.updateGatewayPolicyAlertIncidentState(alerts, base)
+	restartedReq := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/policy-incidents/attention/notify?attention_after=15m&only_on_change=true", nil)
+	restartedResp := httptest.NewRecorder()
+	restartedAPI.notifyGatewayPolicyIncidentAttention(restartedResp, restartedReq)
+	if restartedResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 after restart, got %d: %s", restartedResp.Code, restartedResp.Body.String())
+	}
+	var restartedPayload struct {
+		AttentionNotified  bool   `json:"attention_notified"`
+		AttentionChecksum  string `json:"attention_checksum"`
+		Suppressed         bool   `json:"suppressed"`
+		SuppressedReason   string `json:"suppressed_reason"`
+		DigestDeliveries   int    `json:"digest_deliveries"`
+		IncidentDeliveries int    `json:"incident_deliveries"`
+		LastNotifiedAt     string `json:"last_notified_at"`
+	}
+	if err := json.Unmarshal(restartedResp.Body.Bytes(), &restartedPayload); err != nil {
+		t.Fatalf("failed to decode restarted attention response: %v", err)
+	}
+	if restartedPayload.AttentionNotified || !restartedPayload.Suppressed || restartedPayload.SuppressedReason != "unchanged" || restartedPayload.AttentionChecksum != payload.AttentionChecksum || restartedPayload.DigestDeliveries != 0 || restartedPayload.IncidentDeliveries != 0 || strings.TrimSpace(restartedPayload.LastNotifiedAt) == "" {
+		t.Fatalf("expected restarted attention notification to load persisted dedupe state, got %+v", restartedPayload)
+	}
+	if len(received) != 0 {
+		t.Fatalf("expected persisted dedupe state to suppress restarted webhook sends, got %+v", received)
+	}
+}
+
+func TestRefreshGatewayPolicyIncidentsMaterializesCurrentAlerts(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Services: []config.ServiceConfig{{
+			Version: 1,
+			Services: []config.Service{{
+				Name: "agent",
+				Host: "http://agent-default:8080",
+				Routes: []config.RouterConfig{{
+					Path:    "/ai/chat",
+					Methods: []string{"POST"},
+					Backends: []config.Backend{
+						{URLPattern: "/"},
+					},
+				}},
+			}},
+		}},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	routes := cfg.GetAllRoutesFromServices(logging.NewLogger(false))
+	now := time.Now().UTC()
+	gw.RecordPolicyHitForTest(routes[0], "request_content_policy", now.Add(-3*time.Minute))
+	gw.RecordPolicyHitForTest(routes[0], "request_content_policy", now.Add(-2*time.Minute))
+	gw.RecordPolicyHitForTest(routes[0], "request_content_policy", now.Add(-1*time.Minute))
+
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil, WithAdminStore(FileAdminStore{BaseDir: t.TempDir()}), WithBackgroundWorkers(false))
+	dryRunReq := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/policy-incidents/refresh?window=5m&min_count=3&min_severity=warning&dry_run=true", nil)
+	dryRunResp := httptest.NewRecorder()
+	api.refreshGatewayPolicyIncidents(dryRunResp, dryRunReq)
+	if dryRunResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for dry-run refresh, got %d: %s", dryRunResp.Code, dryRunResp.Body.String())
+	}
+	var dryRunPayload struct {
+		DryRun                             bool `json:"dry_run"`
+		RefreshDryRun                      bool `json:"refresh_dry_run"`
+		Refreshed                          bool `json:"refreshed"`
+		RefreshAlertCount                  int  `json:"refresh_alert_count"`
+		RefreshOpenedCount                 int  `json:"refresh_opened_count"`
+		IncidentStatePersistenceConfigured bool `json:"incident_state_persistence_configured"`
+		IncidentStatePersisted             bool `json:"incident_state_persisted"`
+		IncidentStateSavedCount            int  `json:"incident_state_saved_count"`
+		IncidentStateRemovedCount          int  `json:"incident_state_removed_count"`
+		IncidentStatePersistFailedCount    int  `json:"incident_state_persist_failed_count"`
+		TotalIncidents                     int  `json:"total_incidents"`
+		Incidents                          []struct {
+			IncidentID  string `json:"incident_id"`
+			ServiceName string `json:"service_name"`
+			RoutePath   string `json:"route_path"`
+			Reason      string `json:"reason"`
+		} `json:"incidents"`
+	}
+	if err := json.Unmarshal(dryRunResp.Body.Bytes(), &dryRunPayload); err != nil {
+		t.Fatalf("failed to decode dry-run refresh response: %v", err)
+	}
+	if !dryRunPayload.DryRun || !dryRunPayload.RefreshDryRun || !dryRunPayload.Refreshed || dryRunPayload.RefreshAlertCount != 1 || dryRunPayload.RefreshOpenedCount != 1 || dryRunPayload.TotalIncidents != 1 || len(dryRunPayload.Incidents) != 1 {
+		t.Fatalf("unexpected dry-run refresh payload: %+v", dryRunPayload)
+	}
+	if !dryRunPayload.IncidentStatePersistenceConfigured || dryRunPayload.IncidentStatePersisted || dryRunPayload.IncidentStateSavedCount != 0 || dryRunPayload.IncidentStateRemovedCount != 0 || dryRunPayload.IncidentStatePersistFailedCount != 0 {
+		t.Fatalf("expected dry-run refresh to report configured but unwritten incident persistence, got %+v", dryRunPayload)
+	}
+	api.queueDigestNotifyMu.Lock()
+	stateCount := len(api.policyAlertIncidentState)
+	api.queueDigestNotifyMu.Unlock()
+	if stateCount != 0 {
+		t.Fatalf("expected dry-run refresh not to write incident state, got %d entries", stateCount)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/policy-incidents/refresh?window=5m&min_count=3&min_severity=warning", nil)
+	resp := httptest.NewRecorder()
+	api.refreshGatewayPolicyIncidents(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Refreshed                          bool   `json:"refreshed"`
+		RefreshWindow                      string `json:"refresh_window"`
+		RefreshMinCount                    int    `json:"refresh_min_count"`
+		RefreshAlertCount                  int    `json:"refresh_alert_count"`
+		RefreshOpenedCount                 int    `json:"refresh_opened_count"`
+		IncidentStatePersistenceConfigured bool   `json:"incident_state_persistence_configured"`
+		IncidentStatePersisted             bool   `json:"incident_state_persisted"`
+		IncidentStateSavedCount            int    `json:"incident_state_saved_count"`
+		IncidentStateRemovedCount          int    `json:"incident_state_removed_count"`
+		IncidentStatePersistFailedCount    int    `json:"incident_state_persist_failed_count"`
+		TotalIncidents                     int    `json:"total_incidents"`
+		Incidents                          []struct {
+			IncidentID  string `json:"incident_id"`
+			Severity    string `json:"severity"`
+			ServiceName string `json:"service_name"`
+			RoutePath   string `json:"route_path"`
+			Reason      string `json:"reason"`
+			Count       int    `json:"count"`
+		} `json:"incidents"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if !payload.Refreshed || payload.RefreshWindow != "5m" || payload.RefreshMinCount != 3 || payload.RefreshAlertCount != 1 || payload.RefreshOpenedCount != 1 {
+		t.Fatalf("unexpected refresh metadata: %+v", payload)
+	}
+	if !payload.IncidentStatePersistenceConfigured || !payload.IncidentStatePersisted || payload.IncidentStateSavedCount != 1 || payload.IncidentStateRemovedCount != 0 || payload.IncidentStatePersistFailedCount != 0 {
+		t.Fatalf("unexpected refresh persistence metadata: %+v", payload)
+	}
+	if payload.TotalIncidents != 1 || len(payload.Incidents) != 1 {
+		t.Fatalf("expected one refreshed policy incident, got %+v", payload)
+	}
+	incident := payload.Incidents[0]
+	if strings.TrimSpace(incident.IncidentID) == "" || incident.Severity != "warning" || incident.ServiceName != "agent" || incident.RoutePath != "/ai/chat" || incident.Reason != "request_content_policy" || incident.Count != 3 {
+		t.Fatalf("unexpected refreshed incident payload: %+v", incident)
+	}
+}
+
+func TestNotifyGatewayPolicyIncidentAttentionDryRunRefreshDoesNotMaterializeIncidents(t *testing.T) {
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Services: []config.ServiceConfig{{
+			Version: 1,
+			Services: []config.Service{{
+				Name: "agent",
+				Host: "http://agent-default:8080",
+				Routes: []config.RouterConfig{{
+					Path:    "/ai/chat",
+					Methods: []string{"POST"},
+					Backends: []config.Backend{
+						{URLPattern: "/"},
+					},
+				}},
+			}},
+		}},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	routes := cfg.GetAllRoutesFromServices(logging.NewLogger(false))
+	now := time.Now().UTC()
+	for i := 0; i < 12; i++ {
+		gw.RecordPolicyHitForTest(routes[0], "request_content_policy", now.Add(-time.Duration(i)*time.Second))
+	}
+
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil, WithAdminStore(FileAdminStore{BaseDir: t.TempDir()}), WithBackgroundWorkers(false))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/policy-incidents/attention/notify?refresh=true&window=5m&min_count=3&attention_after=15m&dry_run=true", nil)
+	resp := httptest.NewRecorder()
+	api.notifyGatewayPolicyIncidentAttention(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for dry-run attention notify refresh, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		DryRun                  bool `json:"dry_run"`
+		RefreshDryRun           bool `json:"refresh_dry_run"`
+		RefreshAlertCount       int  `json:"refresh_alert_count"`
+		RefreshOpenedCount      int  `json:"refresh_opened_count"`
+		TotalIncidents          int  `json:"total_incidents"`
+		AttentionCount          int  `json:"attention_count"`
+		AttentionNotified       bool `json:"attention_notified"`
+		AttentionWouldNotify    bool `json:"attention_would_notify"`
+		DigestDeliveries        int  `json:"digest_deliveries"`
+		IncidentDeliveries      int  `json:"incident_deliveries"`
+		WouldDigestEventCount   int  `json:"would_digest_event_count"`
+		WouldIncidentEventCount int  `json:"would_incident_event_count"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode dry-run attention notify refresh response: %v", err)
+	}
+	if !payload.DryRun || !payload.RefreshDryRun || payload.RefreshAlertCount != 1 || payload.RefreshOpenedCount != 1 || payload.TotalIncidents != 1 || payload.AttentionCount != 1 || payload.AttentionNotified || !payload.AttentionWouldNotify || payload.DigestDeliveries != 0 || payload.IncidentDeliveries != 0 || payload.WouldDigestEventCount != 1 || payload.WouldIncidentEventCount != 1 {
+		t.Fatalf("unexpected dry-run attention notify refresh payload: %+v", payload)
+	}
+	api.queueDigestNotifyMu.Lock()
+	stateCount := len(api.policyAlertIncidentState)
+	api.queueDigestNotifyMu.Unlock()
+	if stateCount != 0 {
+		t.Fatalf("expected dry-run attention refresh not to write incident state, got %d entries", stateCount)
+	}
+}
+
+func TestAcknowledgeGatewayPolicyIncidentUpdatesStateAndEmitsEvent(t *testing.T) {
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("failed to get working directory: %v", err)
+	}
+	tempDir := t.TempDir()
+	if err := os.Chdir(tempDir); err != nil {
+		t.Fatalf("failed to chdir temp dir: %v", err)
+	}
+	defer func() {
+		_ = os.Chdir(wd)
+	}()
+
+	type webhookRecord struct {
+		Event          string
+		IncidentID     string
+		AcknowledgedBy string
+		Note           string
+	}
+	received := make([]webhookRecord, 0, 2)
+	server := newNotificationTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		defer r.Body.Close()
+		var payload map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatalf("failed to decode webhook payload: %v", err)
+		}
+		data, _ := payload["data"].(map[string]interface{})
+		received = append(received, webhookRecord{
+			Event:          strings.TrimSpace(fmt.Sprint(payload["event"])),
+			IncidentID:     strings.TrimSpace(fmt.Sprint(data["incident_id"])),
+			AcknowledgedBy: strings.TrimSpace(fmt.Sprint(data["acknowledged_by"])),
+			Note:           strings.TrimSpace(fmt.Sprint(data["acknowledge_note"])),
+		})
+		w.WriteHeader(http.StatusOK)
+	})
+	defer server.Close()
+
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			NotificationWebhooks: []config.NotificationWebhook{{
+				URL:    server.URL,
+				Events: []string{"gateway.policy_alert_acknowledged"},
+			}},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	base := time.Now().UTC()
+
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+	api.updateGatewayPolicyAlertIncidentState([]gatewaypkg.PolicyAlert{{
+		Severity:    "elevated",
+		ServiceName: "agent",
+		RoutePath:   "/ai/chat",
+		Reason:      "request_content_policy",
+		Count:       6,
+	}}, base)
+
+	var incidentID string
+	api.queueDigestNotifyMu.Lock()
+	for _, state := range api.policyAlertIncidentState {
+		incidentID = strings.TrimSpace(state.IncidentID)
+		break
+	}
+	api.queueDigestNotifyMu.Unlock()
+	if incidentID == "" {
+		t.Fatalf("expected a created policy incident id")
+	}
+
+	body := strings.NewReader(`{"reviewer":"policy-owner","note":"accepted during rollout"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/policy-incidents/"+incidentID+"/acknowledge", body)
+	req = mux.SetURLVars(req, map[string]string{"id": incidentID})
+	resp := httptest.NewRecorder()
+	api.acknowledgeGatewayPolicyIncident(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Success bool `json:"success"`
+		Data    struct {
+			IncidentID      string `json:"incident_id"`
+			Acknowledged    bool   `json:"acknowledged"`
+			AcknowledgedBy  string `json:"acknowledged_by"`
+			AcknowledgeNote string `json:"acknowledge_note"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if !payload.Success || payload.Data.IncidentID != incidentID || !payload.Data.Acknowledged || payload.Data.AcknowledgedBy != "policy-owner" || payload.Data.AcknowledgeNote != "accepted during rollout" {
+		t.Fatalf("unexpected acknowledge response payload: %+v", payload)
+	}
+	if len(received) != 1 || received[0].Event != "gateway.policy_alert_acknowledged" || received[0].IncidentID != incidentID || received[0].AcknowledgedBy != "policy-owner" || received[0].Note != "accepted during rollout" {
+		t.Fatalf("unexpected acknowledgement webhook payloads: %+v", received)
+	}
+}
+
+func TestAssignGatewayPolicyIncidentUpdatesStateAndEmitsEvent(t *testing.T) {
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("failed to get working directory: %v", err)
+	}
+	tempDir := t.TempDir()
+	if err := os.Chdir(tempDir); err != nil {
+		t.Fatalf("failed to chdir temp dir: %v", err)
+	}
+	defer func() {
+		_ = os.Chdir(wd)
+	}()
+
+	type webhookRecord struct {
+		Event      string
+		IncidentID string
+		AssignedTo string
+		AssignedBy string
+		Note       string
+	}
+	received := make([]webhookRecord, 0, 2)
+	server := newNotificationTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		defer r.Body.Close()
+		var payload map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatalf("failed to decode webhook payload: %v", err)
+		}
+		data, _ := payload["data"].(map[string]interface{})
+		received = append(received, webhookRecord{
+			Event:      strings.TrimSpace(fmt.Sprint(payload["event"])),
+			IncidentID: strings.TrimSpace(fmt.Sprint(data["incident_id"])),
+			AssignedTo: strings.TrimSpace(fmt.Sprint(data["assigned_to"])),
+			AssignedBy: strings.TrimSpace(fmt.Sprint(data["assigned_by"])),
+			Note:       strings.TrimSpace(fmt.Sprint(data["assignment_note"])),
+		})
+		w.WriteHeader(http.StatusOK)
+	})
+	defer server.Close()
+
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			NotificationWebhooks: []config.NotificationWebhook{{
+				URL:    server.URL,
+				Events: []string{"gateway.policy_alert_assigned"},
+			}},
+		},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	base := time.Now().UTC()
+
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+	api.updateGatewayPolicyAlertIncidentState([]gatewaypkg.PolicyAlert{{
+		Severity:    "critical",
+		ServiceName: "agent",
+		RoutePath:   "/ai/chat",
+		Reason:      "request_content_policy",
+		Count:       12,
+	}}, base)
+
+	var incidentID string
+	api.queueDigestNotifyMu.Lock()
+	for _, state := range api.policyAlertIncidentState {
+		incidentID = strings.TrimSpace(state.IncidentID)
+		break
+	}
+	api.queueDigestNotifyMu.Unlock()
+	if incidentID == "" {
+		t.Fatalf("expected a created policy incident id")
+	}
+
+	body := strings.NewReader(`{"assignee":"platform-guardrails","reviewer":"ops-lead","note":"own this rollout review"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/policy-incidents/"+incidentID+"/assign", body)
+	req = mux.SetURLVars(req, map[string]string{"id": incidentID})
+	resp := httptest.NewRecorder()
+	api.assignGatewayPolicyIncident(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var payload struct {
+		Success bool `json:"success"`
+		Data    struct {
+			IncidentID     string `json:"incident_id"`
+			Assigned       bool   `json:"assigned"`
+			AssignedTo     string `json:"assigned_to"`
+			AssignedBy     string `json:"assigned_by"`
+			AssignmentNote string `json:"assignment_note"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if !payload.Success || payload.Data.IncidentID != incidentID || !payload.Data.Assigned || payload.Data.AssignedTo != "platform-guardrails" || payload.Data.AssignedBy != "ops-lead" || payload.Data.AssignmentNote != "own this rollout review" {
+		t.Fatalf("unexpected assign response payload: %+v", payload)
+	}
+	if len(received) != 1 || received[0].Event != "gateway.policy_alert_assigned" || received[0].IncidentID != incidentID || received[0].AssignedTo != "platform-guardrails" || received[0].AssignedBy != "ops-lead" || received[0].Note != "own this rollout review" {
+		t.Fatalf("unexpected assignment webhook payloads: %+v", received)
+	}
+}
+
+func TestPolicyIncidentStatePersistsAcrossRestart(t *testing.T) {
+	type checkpointWebhookRecord struct {
+		Event                         string
+		Consumer                      string
+		Owner                         string
+		Purpose                       string
+		OwnerFilter                   string
+		PurposeFilter                 string
+		EventID                       string
+		NextEventID                   string
+		AttentionCheckpointCount      int
+		TopAlertPolicyCheckpointCount int
+		TopAttentionCheckpointCount   int
+		TopPendingCheckpointCount     int
+	}
+	receivedCheckpointEvents := make([]checkpointWebhookRecord, 0, 4)
+	server := newNotificationTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		defer r.Body.Close()
+		var payload map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatalf("failed to decode checkpoint webhook payload: %v", err)
+		}
+		data, _ := payload["data"].(map[string]interface{})
+		topAlertPolicyCheckpoints, _ := data["top_alert_policy_checkpoints"].([]interface{})
+		topAttentionCheckpoints, _ := data["top_attention_checkpoints"].([]interface{})
+		topPendingCheckpoints, _ := data["top_pending_checkpoints"].([]interface{})
+		receivedCheckpointEvents = append(receivedCheckpointEvents, checkpointWebhookRecord{
+			Event:                         strings.TrimSpace(fmt.Sprint(payload["event"])),
+			Consumer:                      strings.TrimSpace(fmt.Sprint(data["consumer"])),
+			Owner:                         strings.TrimSpace(fmt.Sprint(data["owner"])),
+			Purpose:                       strings.TrimSpace(fmt.Sprint(data["purpose"])),
+			OwnerFilter:                   strings.TrimSpace(fmt.Sprint(data["owner_filter"])),
+			PurposeFilter:                 strings.TrimSpace(fmt.Sprint(data["purpose_filter"])),
+			EventID:                       strings.TrimSpace(fmt.Sprint(data["event_id"])),
+			NextEventID:                   strings.TrimSpace(fmt.Sprint(data["next_event_id"])),
+			AttentionCheckpointCount:      intValue(data["attention_checkpoint_count"]),
+			TopAlertPolicyCheckpointCount: len(topAlertPolicyCheckpoints),
+			TopAttentionCheckpointCount:   len(topAttentionCheckpoints),
+			TopPendingCheckpointCount:     len(topPendingCheckpoints),
+		})
+		w.WriteHeader(http.StatusOK)
+	})
+	defer server.Close()
+
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			MutationPolicy: config.MutationPolicy{
+				PolicyIncidentHistoryCheckpointAlertPolicies: []config.PolicyIncidentHistoryCheckpointAlertPolicy{{
+					Name:           "platform-incident-sync",
+					Owner:          "platform-guardrails",
+					Purpose:        "incident-sync",
+					Severity:       "critical",
+					MinPending:     1,
+					HeartbeatAfter: "15m",
+				}},
+			},
+			NotificationWebhooks: []config.NotificationWebhook{{
+				URL: server.URL,
+				Events: []string{
+					"gateway.policy_incident_history_checkpoint_attention_digest",
+					"gateway.policy_incident_history_checkpoint_attention",
+				},
+			}},
+		},
+	}
+	collector := metricspkg.NewCollector()
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false), Metrics: collector}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+
+	store := FileAdminStore{BaseDir: t.TempDir()}
+	base := time.Now().UTC().Add(-20 * time.Minute)
+	alerts := []gatewaypkg.PolicyAlert{{
+		Severity:    "critical",
+		ServiceName: "agent",
+		RoutePath:   "/ai/chat",
+		Reason:      "request_content_policy",
+		Count:       12,
+	}}
+
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil, WithAdminStore(store), WithBackgroundWorkers(false))
+	api.updateGatewayPolicyAlertIncidentState(alerts, base)
+
+	var incidentID string
+	api.queueDigestNotifyMu.Lock()
+	for _, state := range api.policyAlertIncidentState {
+		incidentID = strings.TrimSpace(state.IncidentID)
+		break
+	}
+	api.queueDigestNotifyMu.Unlock()
+	if incidentID == "" {
+		t.Fatalf("expected a created policy incident id")
+	}
+	historySince := time.Now().UTC()
+
+	body := strings.NewReader(`{"assignee":"platform-guardrails","reviewer":"ops-lead","note":"persisted owner"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/policy-incidents/"+incidentID+"/assign", body)
+	req = mux.SetURLVars(req, map[string]string{"id": incidentID})
+	resp := httptest.NewRecorder()
+	api.assignGatewayPolicyIncident(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for assignment, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var assignPayload struct {
+		Success bool `json:"success"`
+		Data    struct {
+			IncidentStatePersisted bool `json:"incident_state_persisted"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &assignPayload); err != nil {
+		t.Fatalf("failed to decode assignment response: %v", err)
+	}
+	if !assignPayload.Success || !assignPayload.Data.IncidentStatePersisted {
+		t.Fatalf("expected assignment response to report persisted incident state, got %+v", assignPayload)
+	}
+
+	records, err := store.ListJSONRecords(AdminCollectionPolicyIncidents)
+	if err != nil {
+		t.Fatalf("failed to list persisted policy incident records: %v", err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("expected one persisted policy incident record, got %d", len(records))
+	}
+
+	historyReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/"+incidentID+"/history", nil)
+	historyReq = mux.SetURLVars(historyReq, map[string]string{"id": incidentID})
+	historyResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistory(historyResp, historyReq)
+	if historyResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for incident history, got %d: %s", historyResp.Code, historyResp.Body.String())
+	}
+	var historyPayload struct {
+		HistoryStoreConfigured bool `json:"history_store_configured"`
+		TotalEvents            int  `json:"total_events"`
+		Events                 []struct {
+			EventID    string `json:"event_id"`
+			IncidentID string `json:"incident_id"`
+			Action     string `json:"action"`
+			Event      string `json:"event"`
+			Actor      string `json:"actor"`
+			Assignee   string `json:"assignee"`
+			Note       string `json:"note"`
+		} `json:"events"`
+	}
+	if err := json.Unmarshal(historyResp.Body.Bytes(), &historyPayload); err != nil {
+		t.Fatalf("failed to decode incident history: %v", err)
+	}
+	if !historyPayload.HistoryStoreConfigured || historyPayload.TotalEvents != 2 || len(historyPayload.Events) != 2 {
+		t.Fatalf("expected opened and assigned incident history events, got %+v", historyPayload)
+	}
+	if historyPayload.Events[0].IncidentID != incidentID || historyPayload.Events[0].Action != "opened" || historyPayload.Events[0].Event != "gateway.policy_alert_opened" {
+		t.Fatalf("unexpected opened history event: %+v", historyPayload.Events[0])
+	}
+	if historyPayload.Events[1].IncidentID != incidentID || historyPayload.Events[1].Action != "assigned" || historyPayload.Events[1].Actor != "ops-lead" || historyPayload.Events[1].Assignee != "platform-guardrails" || historyPayload.Events[1].Note != "persisted owner" {
+		t.Fatalf("unexpected assigned history event: %+v", historyPayload.Events[1])
+	}
+	if historyPayload.Events[0].EventID == "" || historyPayload.Events[1].EventID == "" {
+		t.Fatalf("expected durable event ids in incident history, got %+v", historyPayload.Events)
+	}
+	openedEventID := historyPayload.Events[0].EventID
+	assignedEventID := historyPayload.Events[1].EventID
+
+	cursorHistoryReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/"+incidentID+"/history?after_event_id="+url.QueryEscape(openedEventID)+"&limit=1", nil)
+	cursorHistoryReq = mux.SetURLVars(cursorHistoryReq, map[string]string{"id": incidentID})
+	cursorHistoryResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistory(cursorHistoryResp, cursorHistoryReq)
+	if cursorHistoryResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for cursor incident history, got %d: %s", cursorHistoryResp.Code, cursorHistoryResp.Body.String())
+	}
+	var cursorHistoryPayload struct {
+		AfterEventID  string `json:"after_event_id"`
+		CursorFound   bool   `json:"cursor_found"`
+		NextCursor    string `json:"next_cursor"`
+		HasMore       bool   `json:"has_more"`
+		MatchedEvents int    `json:"matched_events"`
+		TotalEvents   int    `json:"total_events"`
+		Events        []struct {
+			EventID string `json:"event_id"`
+			Action  string `json:"action"`
+		} `json:"events"`
+	}
+	if err := json.Unmarshal(cursorHistoryResp.Body.Bytes(), &cursorHistoryPayload); err != nil {
+		t.Fatalf("failed to decode cursor incident history: %v", err)
+	}
+	if cursorHistoryPayload.AfterEventID != openedEventID || !cursorHistoryPayload.CursorFound || cursorHistoryPayload.NextCursor != assignedEventID || cursorHistoryPayload.HasMore || cursorHistoryPayload.MatchedEvents != 1 || cursorHistoryPayload.TotalEvents != 1 || len(cursorHistoryPayload.Events) != 1 || cursorHistoryPayload.Events[0].EventID != assignedEventID || cursorHistoryPayload.Events[0].Action != "assigned" {
+		t.Fatalf("unexpected cursor incident history response: %+v", cursorHistoryPayload)
+	}
+
+	checkpointHistoryReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history?checkpoint=agent-history&advance_checkpoint=true&limit=1", nil)
+	checkpointHistoryResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryIndex(checkpointHistoryResp, checkpointHistoryReq)
+	if checkpointHistoryResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for checkpoint incident history, got %d: %s", checkpointHistoryResp.Code, checkpointHistoryResp.Body.String())
+	}
+	var checkpointHistoryPayload struct {
+		Checkpoint                string `json:"checkpoint"`
+		CheckpointLoaded          bool   `json:"checkpoint_loaded"`
+		CheckpointCursor          string `json:"checkpoint_cursor"`
+		CheckpointStoreConfigured bool   `json:"checkpoint_store_configured"`
+		CheckpointAdvanced        bool   `json:"checkpoint_advanced"`
+		CheckpointPersisted       bool   `json:"checkpoint_persisted"`
+		AfterEventID              string `json:"after_event_id"`
+		NextCursor                string `json:"next_cursor"`
+		HasMore                   bool   `json:"has_more"`
+		MatchedEvents             int    `json:"matched_events"`
+		TotalEvents               int    `json:"total_events"`
+		Events                    []struct {
+			EventID string `json:"event_id"`
+			Action  string `json:"action"`
+		} `json:"events"`
+	}
+	if err := json.Unmarshal(checkpointHistoryResp.Body.Bytes(), &checkpointHistoryPayload); err != nil {
+		t.Fatalf("failed to decode checkpoint incident history: %v", err)
+	}
+	if checkpointHistoryPayload.Checkpoint != "agent-history" || checkpointHistoryPayload.CheckpointLoaded || checkpointHistoryPayload.CheckpointCursor != "" || !checkpointHistoryPayload.CheckpointStoreConfigured || !checkpointHistoryPayload.CheckpointAdvanced || !checkpointHistoryPayload.CheckpointPersisted || checkpointHistoryPayload.AfterEventID != "" || checkpointHistoryPayload.NextCursor != openedEventID || !checkpointHistoryPayload.HasMore || checkpointHistoryPayload.MatchedEvents != 2 || checkpointHistoryPayload.TotalEvents != 1 || len(checkpointHistoryPayload.Events) != 1 || checkpointHistoryPayload.Events[0].EventID != openedEventID || checkpointHistoryPayload.Events[0].Action != "opened" {
+		t.Fatalf("unexpected checkpoint incident history response: %+v", checkpointHistoryPayload)
+	}
+	checkpointRecords, err := store.ListJSONRecords(AdminCollectionPolicyIncidentHistoryCheckpoints)
+	if err != nil {
+		t.Fatalf("failed to list policy incident history checkpoint records: %v", err)
+	}
+	if len(checkpointRecords) != 1 {
+		t.Fatalf("expected one policy incident history checkpoint record, got %d", len(checkpointRecords))
+	}
+
+	checkpointHeartbeatReq := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/policy-incidents/history/checkpoints/heartbeat?checkpoint=agent-history&owner=platform-guardrails&purpose=incident-sync", nil)
+	checkpointHeartbeatResp := httptest.NewRecorder()
+	api.heartbeatGatewayPolicyIncidentHistoryCheckpoint(checkpointHeartbeatResp, checkpointHeartbeatReq)
+	if checkpointHeartbeatResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for checkpoint heartbeat, got %d: %s", checkpointHeartbeatResp.Code, checkpointHeartbeatResp.Body.String())
+	}
+	var checkpointHeartbeatPayload struct {
+		Checkpoint                string    `json:"checkpoint"`
+		CheckpointStoreConfigured bool      `json:"checkpoint_store_configured"`
+		Found                     bool      `json:"found"`
+		Created                   bool      `json:"created"`
+		Updated                   bool      `json:"updated"`
+		Owner                     string    `json:"owner"`
+		Purpose                   string    `json:"purpose"`
+		EventID                   string    `json:"event_id"`
+		UpdatedAt                 time.Time `json:"updated_at"`
+		LastSeenAt                time.Time `json:"last_seen_at"`
+	}
+	if err := json.Unmarshal(checkpointHeartbeatResp.Body.Bytes(), &checkpointHeartbeatPayload); err != nil {
+		t.Fatalf("failed to decode checkpoint heartbeat: %v", err)
+	}
+	if checkpointHeartbeatPayload.Checkpoint != "agent-history" || !checkpointHeartbeatPayload.CheckpointStoreConfigured || !checkpointHeartbeatPayload.Found || checkpointHeartbeatPayload.Created || !checkpointHeartbeatPayload.Updated || checkpointHeartbeatPayload.Owner != "platform-guardrails" || checkpointHeartbeatPayload.Purpose != "incident-sync" || checkpointHeartbeatPayload.EventID != openedEventID || checkpointHeartbeatPayload.UpdatedAt.IsZero() || checkpointHeartbeatPayload.LastSeenAt.IsZero() {
+		t.Fatalf("unexpected checkpoint heartbeat response: %+v", checkpointHeartbeatPayload)
+	}
+
+	checkpointLeaseReq := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/policy-incidents/history/checkpoints/lease?checkpoint=agent-history&lease_owner=worker-a&lease_ttl=5m", nil)
+	checkpointLeaseResp := httptest.NewRecorder()
+	api.leaseGatewayPolicyIncidentHistoryCheckpoint(checkpointLeaseResp, checkpointLeaseReq)
+	if checkpointLeaseResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for checkpoint lease claim before heartbeat renew, got %d: %s", checkpointLeaseResp.Code, checkpointLeaseResp.Body.String())
+	}
+	var checkpointLeasePayload struct {
+		LeaseToken     string `json:"lease_token"`
+		LeaseTokenHash string `json:"lease_token_hash"`
+	}
+	if err := json.Unmarshal(checkpointLeaseResp.Body.Bytes(), &checkpointLeasePayload); err != nil {
+		t.Fatalf("failed to decode checkpoint lease claim before heartbeat renew: %v", err)
+	}
+	if checkpointLeasePayload.LeaseToken == "" || checkpointLeasePayload.LeaseTokenHash == "" {
+		t.Fatalf("expected checkpoint lease claim to return token and hash, got %+v", checkpointLeasePayload)
+	}
+
+	strictHeartbeatWithoutTokenReq := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/policy-incidents/history/checkpoints/heartbeat?checkpoint=agent-history&require_checkpoint_lease=true", nil)
+	strictHeartbeatWithoutTokenResp := httptest.NewRecorder()
+	api.heartbeatGatewayPolicyIncidentHistoryCheckpoint(strictHeartbeatWithoutTokenResp, strictHeartbeatWithoutTokenReq)
+	if strictHeartbeatWithoutTokenResp.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for strict checkpoint heartbeat without lease token, got %d: %s", strictHeartbeatWithoutTokenResp.Code, strictHeartbeatWithoutTokenResp.Body.String())
+	}
+
+	strictHeartbeatReq := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/policy-incidents/history/checkpoints/heartbeat?checkpoint=agent-history&require_checkpoint_lease=true&lease_token="+url.QueryEscape(checkpointLeasePayload.LeaseToken), nil)
+	strictHeartbeatResp := httptest.NewRecorder()
+	api.heartbeatGatewayPolicyIncidentHistoryCheckpoint(strictHeartbeatResp, strictHeartbeatReq)
+	if strictHeartbeatResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for strict checkpoint heartbeat with lease token, got %d: %s", strictHeartbeatResp.Code, strictHeartbeatResp.Body.String())
+	}
+	var strictHeartbeatRaw map[string]interface{}
+	if err := json.Unmarshal(strictHeartbeatResp.Body.Bytes(), &strictHeartbeatRaw); err != nil {
+		t.Fatalf("failed to decode strict checkpoint heartbeat map: %v", err)
+	}
+	if _, ok := strictHeartbeatRaw["lease_token"]; ok {
+		t.Fatalf("strict checkpoint heartbeat response must not expose raw lease_token: %v", strictHeartbeatRaw)
+	}
+	var strictHeartbeatPayload struct {
+		RequireCheckpointLease bool `json:"require_checkpoint_lease"`
+		RenewCheckpointLease   bool `json:"renew_checkpoint_lease"`
+		CheckpointLeaseRenewed bool `json:"checkpoint_lease_renewed"`
+		CheckpointLease        struct {
+			Checkpoint                string `json:"checkpoint"`
+			AdvanceAllowed            bool   `json:"advance_allowed"`
+			LeaseRequired             bool   `json:"lease_required"`
+			LeaseRequirementSatisfied bool   `json:"lease_requirement_satisfied"`
+			LeaseTokenProvided        bool   `json:"lease_token_provided"`
+			LeaseTokenMatches         bool   `json:"lease_token_matches"`
+			LeaseActive               bool   `json:"lease_active"`
+			LeaseRenewRequested       bool   `json:"lease_renew_requested"`
+			LeaseRenewed              bool   `json:"lease_renewed"`
+			LeaseTokenHash            string `json:"lease_token_hash"`
+			BlockedReason             string `json:"blocked_reason"`
+		} `json:"checkpoint_lease"`
+	}
+	if err := json.Unmarshal(strictHeartbeatResp.Body.Bytes(), &strictHeartbeatPayload); err != nil {
+		t.Fatalf("failed to decode strict checkpoint heartbeat: %v", err)
+	}
+	if !strictHeartbeatPayload.RequireCheckpointLease || strictHeartbeatPayload.RenewCheckpointLease || strictHeartbeatPayload.CheckpointLeaseRenewed || strictHeartbeatPayload.CheckpointLease.Checkpoint != "agent-history" || !strictHeartbeatPayload.CheckpointLease.AdvanceAllowed || !strictHeartbeatPayload.CheckpointLease.LeaseRequired || !strictHeartbeatPayload.CheckpointLease.LeaseRequirementSatisfied || !strictHeartbeatPayload.CheckpointLease.LeaseTokenProvided || !strictHeartbeatPayload.CheckpointLease.LeaseTokenMatches || !strictHeartbeatPayload.CheckpointLease.LeaseActive || strictHeartbeatPayload.CheckpointLease.LeaseRenewRequested || strictHeartbeatPayload.CheckpointLease.LeaseRenewed || strictHeartbeatPayload.CheckpointLease.LeaseTokenHash != checkpointLeasePayload.LeaseTokenHash || strictHeartbeatPayload.CheckpointLease.BlockedReason != "" {
+		t.Fatalf("unexpected strict checkpoint heartbeat response: %+v", strictHeartbeatPayload)
+	}
+
+	badHeartbeatRenewReq := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/policy-incidents/history/checkpoints/heartbeat?checkpoint=agent-history&renew_checkpoint_lease=true&renew_lease_ttl=20m&lease_token=wrong", nil)
+	badHeartbeatRenewResp := httptest.NewRecorder()
+	api.heartbeatGatewayPolicyIncidentHistoryCheckpoint(badHeartbeatRenewResp, badHeartbeatRenewReq)
+	if badHeartbeatRenewResp.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for checkpoint heartbeat lease renewal with wrong token, got %d: %s", badHeartbeatRenewResp.Code, badHeartbeatRenewResp.Body.String())
+	}
+
+	heartbeatRenewReq := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/policy-incidents/history/checkpoints/heartbeat?checkpoint=agent-history&renew_checkpoint_lease=true&renew_lease_ttl=20m&renew_within=30m&lease_token="+url.QueryEscape(checkpointLeasePayload.LeaseToken), nil)
+	heartbeatRenewResp := httptest.NewRecorder()
+	api.heartbeatGatewayPolicyIncidentHistoryCheckpoint(heartbeatRenewResp, heartbeatRenewReq)
+	if heartbeatRenewResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for checkpoint heartbeat lease renewal, got %d: %s", heartbeatRenewResp.Code, heartbeatRenewResp.Body.String())
+	}
+	var heartbeatRenewRaw map[string]interface{}
+	if err := json.Unmarshal(heartbeatRenewResp.Body.Bytes(), &heartbeatRenewRaw); err != nil {
+		t.Fatalf("failed to decode checkpoint heartbeat renewal map: %v", err)
+	}
+	if _, ok := heartbeatRenewRaw["lease_token"]; ok {
+		t.Fatalf("checkpoint heartbeat renewal response must not expose raw lease_token: %v", heartbeatRenewRaw)
+	}
+	var heartbeatRenewPayload struct {
+		RenewCheckpointLease   bool `json:"renew_checkpoint_lease"`
+		CheckpointLeaseRenewed bool `json:"checkpoint_lease_renewed"`
+		CheckpointLease        struct {
+			Checkpoint              string `json:"checkpoint"`
+			AdvanceAllowed          bool   `json:"advance_allowed"`
+			LeaseTokenProvided      bool   `json:"lease_token_provided"`
+			LeaseTokenMatches       bool   `json:"lease_token_matches"`
+			LeaseActive             bool   `json:"lease_active"`
+			LeaseRenewalRecommended bool   `json:"lease_renewal_recommended"`
+			LeaseRenewRequested     bool   `json:"lease_renew_requested"`
+			LeaseRenewed            bool   `json:"lease_renewed"`
+			LeaseRenewTTLSeconds    int64  `json:"lease_renew_ttl_seconds"`
+			LeaseExpiresInSeconds   int64  `json:"lease_expires_in_seconds"`
+			LeaseTokenHash          string `json:"lease_token_hash"`
+			BlockedReason           string `json:"blocked_reason"`
+		} `json:"checkpoint_lease"`
+	}
+	if err := json.Unmarshal(heartbeatRenewResp.Body.Bytes(), &heartbeatRenewPayload); err != nil {
+		t.Fatalf("failed to decode checkpoint heartbeat renewal: %v", err)
+	}
+	if !heartbeatRenewPayload.RenewCheckpointLease || !heartbeatRenewPayload.CheckpointLeaseRenewed || heartbeatRenewPayload.CheckpointLease.Checkpoint != "agent-history" || !heartbeatRenewPayload.CheckpointLease.AdvanceAllowed || !heartbeatRenewPayload.CheckpointLease.LeaseTokenProvided || !heartbeatRenewPayload.CheckpointLease.LeaseTokenMatches || !heartbeatRenewPayload.CheckpointLease.LeaseActive || !heartbeatRenewPayload.CheckpointLease.LeaseRenewalRecommended || !heartbeatRenewPayload.CheckpointLease.LeaseRenewRequested || !heartbeatRenewPayload.CheckpointLease.LeaseRenewed || heartbeatRenewPayload.CheckpointLease.LeaseRenewTTLSeconds != int64((20*time.Minute).Seconds()) || heartbeatRenewPayload.CheckpointLease.LeaseExpiresInSeconds <= int64((15*time.Minute).Seconds()) || heartbeatRenewPayload.CheckpointLease.LeaseTokenHash != checkpointLeasePayload.LeaseTokenHash || heartbeatRenewPayload.CheckpointLease.BlockedReason != "" {
+		t.Fatalf("unexpected checkpoint heartbeat renewal response: %+v", heartbeatRenewPayload)
+	}
+
+	releaseHeartbeatLeaseReq := httptest.NewRequest(http.MethodDelete, "/api/v1/gateway/policy-incidents/history/checkpoints/lease?checkpoint=agent-history&lease_token="+url.QueryEscape(checkpointLeasePayload.LeaseToken), nil)
+	releaseHeartbeatLeaseResp := httptest.NewRecorder()
+	api.releaseGatewayPolicyIncidentHistoryCheckpointLease(releaseHeartbeatLeaseResp, releaseHeartbeatLeaseReq)
+	if releaseHeartbeatLeaseResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for releasing checkpoint heartbeat lease fixture, got %d: %s", releaseHeartbeatLeaseResp.Code, releaseHeartbeatLeaseResp.Body.String())
+	}
+
+	checkpointLagReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints?checkpoint=agent-history&pending_only=true&attention_only=true&min_pending=1&status=pending", nil)
+	checkpointLagResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpoints(checkpointLagResp, checkpointLagReq)
+	if checkpointLagResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for checkpoint lag, got %d: %s", checkpointLagResp.Code, checkpointLagResp.Body.String())
+	}
+	var checkpointLagPayload struct {
+		Checkpoint         string `json:"checkpoint"`
+		Status             string `json:"status"`
+		PendingOnly        bool   `json:"pending_only"`
+		AttentionOnly      bool   `json:"attention_only"`
+		MinPending         int    `json:"min_pending"`
+		TotalCheckpoints   int    `json:"total_checkpoints"`
+		MatchedCheckpoints int    `json:"matched_checkpoints"`
+		Summary            struct {
+			TotalCheckpoints      int            `json:"total_checkpoints"`
+			MatchedCheckpoints    int            `json:"matched_checkpoints"`
+			StatusCounts          map[string]int `json:"status_counts"`
+			PendingCheckpoints    int            `json:"pending_checkpoints"`
+			TotalPendingEvents    int            `json:"total_pending_events"`
+			MaxPendingEvents      int            `json:"max_pending_events"`
+			OldestPendingConsumer string         `json:"oldest_pending_consumer"`
+			OldestPendingEventID  string         `json:"oldest_pending_event_id"`
+			AttentionRequired     bool           `json:"attention_required"`
+		} `json:"summary"`
+		Checkpoints []struct {
+			Consumer          string   `json:"consumer"`
+			EventID           string   `json:"event_id"`
+			Status            string   `json:"status"`
+			CursorFound       bool     `json:"cursor_found"`
+			HasPending        bool     `json:"has_pending"`
+			PendingEvents     int      `json:"pending_events"`
+			AttentionRequired bool     `json:"attention_required"`
+			AttentionReasons  []string `json:"attention_reasons"`
+			NextEventID       string   `json:"next_event_id"`
+			LastEventID       string   `json:"last_event_id"`
+		} `json:"checkpoints"`
+	}
+	if err := json.Unmarshal(checkpointLagResp.Body.Bytes(), &checkpointLagPayload); err != nil {
+		t.Fatalf("failed to decode checkpoint lag: %v", err)
+	}
+	if checkpointLagPayload.Checkpoint != "agent-history" || checkpointLagPayload.Status != "pending" || !checkpointLagPayload.PendingOnly || !checkpointLagPayload.AttentionOnly || checkpointLagPayload.MinPending != 1 || checkpointLagPayload.TotalCheckpoints != 1 || checkpointLagPayload.MatchedCheckpoints != 1 || len(checkpointLagPayload.Checkpoints) != 1 || checkpointLagPayload.Checkpoints[0].Consumer != "agent-history" || checkpointLagPayload.Checkpoints[0].EventID != openedEventID || checkpointLagPayload.Checkpoints[0].Status != "pending" || !checkpointLagPayload.Checkpoints[0].CursorFound || !checkpointLagPayload.Checkpoints[0].HasPending || checkpointLagPayload.Checkpoints[0].PendingEvents != 1 || !checkpointLagPayload.Checkpoints[0].AttentionRequired || len(checkpointLagPayload.Checkpoints[0].AttentionReasons) != 2 || checkpointLagPayload.Checkpoints[0].AttentionReasons[0] != "pending_events" || checkpointLagPayload.Checkpoints[0].AttentionReasons[1] != "alert_policy" || checkpointLagPayload.Checkpoints[0].NextEventID != assignedEventID || checkpointLagPayload.Checkpoints[0].LastEventID != assignedEventID {
+		t.Fatalf("unexpected checkpoint lag response: %+v", checkpointLagPayload)
+	}
+	if checkpointLagPayload.Summary.TotalCheckpoints != 1 || checkpointLagPayload.Summary.MatchedCheckpoints != 1 || checkpointLagPayload.Summary.PendingCheckpoints != 1 || checkpointLagPayload.Summary.TotalPendingEvents != 1 || checkpointLagPayload.Summary.MaxPendingEvents != 1 || checkpointLagPayload.Summary.OldestPendingConsumer != "agent-history" || checkpointLagPayload.Summary.OldestPendingEventID != assignedEventID || !checkpointLagPayload.Summary.AttentionRequired || checkpointLagPayload.Summary.StatusCounts["pending"] != 1 {
+		t.Fatalf("unexpected checkpoint lag summary: %+v", checkpointLagPayload.Summary)
+	}
+	checkpointMetricHash := gatewayPolicyIncidentHistoryCheckpointConsumerHash("agent-history")
+	checkpointMetricResp := httptest.NewRecorder()
+	collector.ServeHTTP(checkpointMetricResp, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	checkpointMetricBody := checkpointMetricResp.Body.String()
+	for _, want := range []string{
+		`gateway_policy_incident_history_checkpoint_pending_events{consumer="agent-history",consumer_hash="` + checkpointMetricHash + `"} 1`,
+		`gateway_policy_incident_history_checkpoint_attention_required{consumer="agent-history",consumer_hash="` + checkpointMetricHash + `"} 1`,
+		`gateway_policy_incident_history_checkpoint_status{consumer="agent-history",consumer_hash="` + checkpointMetricHash + `",status="pending"} 1`,
+		`gateway_policy_incident_history_checkpoint_heartbeat_missing{consumer="agent-history",consumer_hash="` + checkpointMetricHash + `"} 0`,
+		`gateway_policy_incident_history_checkpoint_heartbeat_stale{consumer="agent-history",consumer_hash="` + checkpointMetricHash + `"} 0`,
+		`gateway_policy_incident_history_checkpoint_lag_seconds{consumer="agent-history",consumer_hash="` + checkpointMetricHash + `"}`,
+		`gateway_policy_incident_history_checkpoint_last_seen_timestamp_seconds{consumer="agent-history",consumer_hash="` + checkpointMetricHash + `"}`,
+		`gateway_policy_incident_history_checkpoint_last_seen_age_seconds{consumer="agent-history",consumer_hash="` + checkpointMetricHash + `"}`,
+	} {
+		if !strings.Contains(checkpointMetricBody, want) {
+			t.Fatalf("expected checkpoint metrics to contain %s, got:\n%s", want, checkpointMetricBody)
+		}
+	}
+
+	checkpointNotifyReq := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/policy-incidents/history/checkpoints/notify?checkpoint=agent-history&owner=platform-guardrails&purpose=incident-sync&pending_only=true&only_on_change=true&top=1&max_checkpoints=1", nil)
+	checkpointNotifyResp := httptest.NewRecorder()
+	api.notifyGatewayPolicyIncidentHistoryCheckpointAttention(checkpointNotifyResp, checkpointNotifyReq)
+	if checkpointNotifyResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for checkpoint attention notify, got %d: %s", checkpointNotifyResp.Code, checkpointNotifyResp.Body.String())
+	}
+	var checkpointNotifyPayload struct {
+		AttentionCheckpointCount  int    `json:"attention_checkpoint_count"`
+		Owner                     string `json:"owner"`
+		Purpose                   string `json:"purpose"`
+		Top                       int    `json:"top"`
+		DigestDeliveries          int    `json:"digest_deliveries"`
+		CheckpointDeliveries      int    `json:"checkpoint_deliveries"`
+		WouldDigestEventCount     int    `json:"would_digest_event_count"`
+		WouldCheckpointEventCount int    `json:"would_checkpoint_event_count"`
+		MaxCheckpoints            int    `json:"max_checkpoints"`
+		NotifiedCheckpointCount   int    `json:"notified_checkpoint_count"`
+		SkippedCheckpointCount    int    `json:"skipped_checkpoint_count"`
+		AttentionNotified         bool   `json:"attention_notified"`
+		AttentionWouldNotify      bool   `json:"attention_would_notify"`
+		AttentionStatePersisted   bool   `json:"attention_state_persisted"`
+		OnlyOnChange              bool   `json:"only_on_change"`
+		Suppressed                bool   `json:"suppressed"`
+		AttentionChecksum         string `json:"attention_checksum"`
+		TopAlertPolicyCheckpoints []struct {
+			Consumer           string `json:"consumer"`
+			AlertSeverity      string `json:"alert_severity"`
+			AlertPolicyMatches []struct {
+				Name     string   `json:"name"`
+				Severity string   `json:"severity"`
+				Reasons  []string `json:"reasons"`
+			} `json:"alert_policy_matches"`
+		} `json:"top_alert_policy_checkpoints"`
+		TopAttentionCheckpoints []struct {
+			Consumer         string   `json:"consumer"`
+			AttentionReasons []string `json:"attention_reasons"`
+		} `json:"top_attention_checkpoints"`
+		TopPendingCheckpoints []struct {
+			Consumer      string `json:"consumer"`
+			PendingEvents int    `json:"pending_events"`
+		} `json:"top_pending_checkpoints"`
+		TopLaggingCheckpoints []struct {
+			Consumer   string `json:"consumer"`
+			LagSeconds int64  `json:"lag_seconds"`
+		} `json:"top_lagging_checkpoints"`
+		TopHeartbeatCheckpoints []struct {
+			Consumer string `json:"consumer"`
+		} `json:"top_heartbeat_checkpoints"`
+		Checkpoints []struct {
+			Consumer           string   `json:"consumer"`
+			AttentionReasons   []string `json:"attention_reasons"`
+			AlertSeverity      string   `json:"alert_severity"`
+			AlertPolicyMatches []struct {
+				Name     string   `json:"name"`
+				Severity string   `json:"severity"`
+				Reasons  []string `json:"reasons"`
+			} `json:"alert_policy_matches"`
+		} `json:"checkpoints"`
+	}
+	if err := json.Unmarshal(checkpointNotifyResp.Body.Bytes(), &checkpointNotifyPayload); err != nil {
+		t.Fatalf("failed to decode checkpoint attention notify: %v", err)
+	}
+	if checkpointNotifyPayload.AttentionCheckpointCount != 1 || checkpointNotifyPayload.Owner != "platform-guardrails" || checkpointNotifyPayload.Purpose != "incident-sync" || checkpointNotifyPayload.Top != 1 || checkpointNotifyPayload.DigestDeliveries != 1 || checkpointNotifyPayload.CheckpointDeliveries != 1 || checkpointNotifyPayload.WouldDigestEventCount != 1 || checkpointNotifyPayload.WouldCheckpointEventCount != 1 || checkpointNotifyPayload.MaxCheckpoints != 1 || checkpointNotifyPayload.NotifiedCheckpointCount != 1 || checkpointNotifyPayload.SkippedCheckpointCount != 0 || !checkpointNotifyPayload.AttentionNotified || !checkpointNotifyPayload.AttentionWouldNotify || !checkpointNotifyPayload.AttentionStatePersisted || !checkpointNotifyPayload.OnlyOnChange || checkpointNotifyPayload.Suppressed || checkpointNotifyPayload.AttentionChecksum == "" || len(checkpointNotifyPayload.Checkpoints) != 1 || checkpointNotifyPayload.Checkpoints[0].Consumer != "agent-history" || len(checkpointNotifyPayload.Checkpoints[0].AttentionReasons) != 2 || checkpointNotifyPayload.Checkpoints[0].AttentionReasons[0] != "pending_events" || checkpointNotifyPayload.Checkpoints[0].AttentionReasons[1] != "alert_policy" {
+		t.Fatalf("unexpected checkpoint attention notify response: %+v", checkpointNotifyPayload)
+	}
+	if checkpointNotifyPayload.Checkpoints[0].AlertSeverity != "critical" || len(checkpointNotifyPayload.Checkpoints[0].AlertPolicyMatches) != 1 || checkpointNotifyPayload.Checkpoints[0].AlertPolicyMatches[0].Name != "platform-incident-sync" || checkpointNotifyPayload.Checkpoints[0].AlertPolicyMatches[0].Severity != "critical" || len(checkpointNotifyPayload.Checkpoints[0].AlertPolicyMatches[0].Reasons) != 1 || checkpointNotifyPayload.Checkpoints[0].AlertPolicyMatches[0].Reasons[0] != "min_pending" {
+		t.Fatalf("unexpected checkpoint attention notify alert policy matches: %+v", checkpointNotifyPayload.Checkpoints[0])
+	}
+	if len(checkpointNotifyPayload.TopAlertPolicyCheckpoints) != 1 || checkpointNotifyPayload.TopAlertPolicyCheckpoints[0].Consumer != "agent-history" || checkpointNotifyPayload.TopAlertPolicyCheckpoints[0].AlertSeverity != "critical" || len(checkpointNotifyPayload.TopAlertPolicyCheckpoints[0].AlertPolicyMatches) != 1 || checkpointNotifyPayload.TopAlertPolicyCheckpoints[0].AlertPolicyMatches[0].Name != "platform-incident-sync" || checkpointNotifyPayload.TopAlertPolicyCheckpoints[0].AlertPolicyMatches[0].Severity != "critical" || len(checkpointNotifyPayload.TopAlertPolicyCheckpoints[0].AlertPolicyMatches[0].Reasons) != 1 || checkpointNotifyPayload.TopAlertPolicyCheckpoints[0].AlertPolicyMatches[0].Reasons[0] != "min_pending" {
+		t.Fatalf("unexpected checkpoint attention notify top alert policy rows: %+v", checkpointNotifyPayload.TopAlertPolicyCheckpoints)
+	}
+	if len(checkpointNotifyPayload.TopAttentionCheckpoints) != 1 || checkpointNotifyPayload.TopAttentionCheckpoints[0].Consumer != "agent-history" || len(checkpointNotifyPayload.TopAttentionCheckpoints[0].AttentionReasons) != 2 || checkpointNotifyPayload.TopAttentionCheckpoints[0].AttentionReasons[0] != "pending_events" || checkpointNotifyPayload.TopAttentionCheckpoints[0].AttentionReasons[1] != "alert_policy" {
+		t.Fatalf("unexpected checkpoint attention notify top attention rows: %+v", checkpointNotifyPayload.TopAttentionCheckpoints)
+	}
+	if len(checkpointNotifyPayload.TopPendingCheckpoints) != 1 || checkpointNotifyPayload.TopPendingCheckpoints[0].Consumer != "agent-history" || checkpointNotifyPayload.TopPendingCheckpoints[0].PendingEvents != 1 {
+		t.Fatalf("unexpected checkpoint attention notify top pending rows: %+v", checkpointNotifyPayload.TopPendingCheckpoints)
+	}
+	if len(checkpointNotifyPayload.TopLaggingCheckpoints) != 0 {
+		t.Fatalf("expected no checkpoint attention notify top lagging rows, got %+v", checkpointNotifyPayload.TopLaggingCheckpoints)
+	}
+	if len(checkpointNotifyPayload.TopHeartbeatCheckpoints) != 0 {
+		t.Fatalf("expected no checkpoint attention notify top heartbeat rows, got %+v", checkpointNotifyPayload.TopHeartbeatCheckpoints)
+	}
+	if len(receivedCheckpointEvents) != 2 || receivedCheckpointEvents[0].Event != "gateway.policy_incident_history_checkpoint_attention_digest" || receivedCheckpointEvents[0].Owner != "platform-guardrails" || receivedCheckpointEvents[0].Purpose != "incident-sync" || receivedCheckpointEvents[0].AttentionCheckpointCount != 1 || receivedCheckpointEvents[0].TopAlertPolicyCheckpointCount != 1 || receivedCheckpointEvents[0].TopAttentionCheckpointCount != 1 || receivedCheckpointEvents[0].TopPendingCheckpointCount != 1 || receivedCheckpointEvents[1].Event != "gateway.policy_incident_history_checkpoint_attention" || receivedCheckpointEvents[1].Consumer != "agent-history" || receivedCheckpointEvents[1].Owner != "platform-guardrails" || receivedCheckpointEvents[1].Purpose != "incident-sync" || receivedCheckpointEvents[1].OwnerFilter != "platform-guardrails" || receivedCheckpointEvents[1].PurposeFilter != "incident-sync" || receivedCheckpointEvents[1].EventID != openedEventID || receivedCheckpointEvents[1].NextEventID != assignedEventID || receivedCheckpointEvents[1].TopAlertPolicyCheckpointCount != 0 || receivedCheckpointEvents[1].TopAttentionCheckpointCount != 0 || receivedCheckpointEvents[1].TopPendingCheckpointCount != 0 {
+		t.Fatalf("unexpected checkpoint attention webhook payloads: %+v", receivedCheckpointEvents)
+	}
+
+	checkpointNotifyAgainReq := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/policy-incidents/history/checkpoints/notify?checkpoint=agent-history&owner=platform-guardrails&purpose=incident-sync&pending_only=true&only_on_change=true&top=1&max_checkpoints=1", nil)
+	checkpointNotifyAgainResp := httptest.NewRecorder()
+	api.notifyGatewayPolicyIncidentHistoryCheckpointAttention(checkpointNotifyAgainResp, checkpointNotifyAgainReq)
+	if checkpointNotifyAgainResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for repeated checkpoint attention notify, got %d: %s", checkpointNotifyAgainResp.Code, checkpointNotifyAgainResp.Body.String())
+	}
+	var checkpointNotifyAgainPayload struct {
+		DigestDeliveries        int    `json:"digest_deliveries"`
+		CheckpointDeliveries    int    `json:"checkpoint_deliveries"`
+		AttentionNotified       bool   `json:"attention_notified"`
+		AttentionWouldNotify    bool   `json:"attention_would_notify"`
+		Suppressed              bool   `json:"suppressed"`
+		SuppressedReason        string `json:"suppressed_reason"`
+		AttentionStatePersisted bool   `json:"attention_state_persisted"`
+	}
+	if err := json.Unmarshal(checkpointNotifyAgainResp.Body.Bytes(), &checkpointNotifyAgainPayload); err != nil {
+		t.Fatalf("failed to decode repeated checkpoint attention notify: %v", err)
+	}
+	if checkpointNotifyAgainPayload.DigestDeliveries != 0 || checkpointNotifyAgainPayload.CheckpointDeliveries != 0 || checkpointNotifyAgainPayload.AttentionNotified || checkpointNotifyAgainPayload.AttentionWouldNotify || !checkpointNotifyAgainPayload.Suppressed || checkpointNotifyAgainPayload.SuppressedReason != "unchanged" || checkpointNotifyAgainPayload.AttentionStatePersisted {
+		t.Fatalf("unexpected repeated checkpoint attention notify response: %+v", checkpointNotifyAgainPayload)
+	}
+	if len(receivedCheckpointEvents) != 2 {
+		t.Fatalf("expected repeated checkpoint attention notify to suppress webhooks, got %+v", receivedCheckpointEvents)
+	}
+
+	nextCheckpointHistoryReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history?checkpoint=agent-history&advance_checkpoint=true&limit=1", nil)
+	nextCheckpointHistoryResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryIndex(nextCheckpointHistoryResp, nextCheckpointHistoryReq)
+	if nextCheckpointHistoryResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for next checkpoint incident history, got %d: %s", nextCheckpointHistoryResp.Code, nextCheckpointHistoryResp.Body.String())
+	}
+	var nextCheckpointHistoryPayload struct {
+		Checkpoint          string `json:"checkpoint"`
+		CheckpointLoaded    bool   `json:"checkpoint_loaded"`
+		CheckpointCursor    string `json:"checkpoint_cursor"`
+		CheckpointAdvanced  bool   `json:"checkpoint_advanced"`
+		CheckpointPersisted bool   `json:"checkpoint_persisted"`
+		AfterEventID        string `json:"after_event_id"`
+		NextCursor          string `json:"next_cursor"`
+		HasMore             bool   `json:"has_more"`
+		MatchedEvents       int    `json:"matched_events"`
+		TotalEvents         int    `json:"total_events"`
+		Events              []struct {
+			EventID string `json:"event_id"`
+			Action  string `json:"action"`
+		} `json:"events"`
+	}
+	if err := json.Unmarshal(nextCheckpointHistoryResp.Body.Bytes(), &nextCheckpointHistoryPayload); err != nil {
+		t.Fatalf("failed to decode next checkpoint incident history: %v", err)
+	}
+	if nextCheckpointHistoryPayload.Checkpoint != "agent-history" || !nextCheckpointHistoryPayload.CheckpointLoaded || nextCheckpointHistoryPayload.CheckpointCursor != openedEventID || !nextCheckpointHistoryPayload.CheckpointAdvanced || !nextCheckpointHistoryPayload.CheckpointPersisted || nextCheckpointHistoryPayload.AfterEventID != openedEventID || nextCheckpointHistoryPayload.NextCursor != assignedEventID || nextCheckpointHistoryPayload.HasMore || nextCheckpointHistoryPayload.MatchedEvents != 1 || nextCheckpointHistoryPayload.TotalEvents != 1 || len(nextCheckpointHistoryPayload.Events) != 1 || nextCheckpointHistoryPayload.Events[0].EventID != assignedEventID || nextCheckpointHistoryPayload.Events[0].Action != "assigned" {
+		t.Fatalf("unexpected next checkpoint incident history response: %+v", nextCheckpointHistoryPayload)
+	}
+
+	checkpointListReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints", nil)
+	checkpointListResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpoints(checkpointListResp, checkpointListReq)
+	if checkpointListResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for checkpoint list, got %d: %s", checkpointListResp.Code, checkpointListResp.Body.String())
+	}
+	var checkpointListPayload struct {
+		CheckpointStoreConfigured bool `json:"checkpoint_store_configured"`
+		TotalCheckpoints          int  `json:"total_checkpoints"`
+		MatchedCheckpoints        int  `json:"matched_checkpoints"`
+		Summary                   struct {
+			TotalCheckpoints   int            `json:"total_checkpoints"`
+			MatchedCheckpoints int            `json:"matched_checkpoints"`
+			StatusCounts       map[string]int `json:"status_counts"`
+			PendingCheckpoints int            `json:"pending_checkpoints"`
+			TotalPendingEvents int            `json:"total_pending_events"`
+			AttentionRequired  bool           `json:"attention_required"`
+		} `json:"summary"`
+		Checkpoints []struct {
+			Consumer          string    `json:"consumer"`
+			ConsumerHash      string    `json:"consumer_hash"`
+			EventID           string    `json:"event_id"`
+			Owner             string    `json:"owner"`
+			Purpose           string    `json:"purpose"`
+			LastSeenAt        time.Time `json:"last_seen_at"`
+			Status            string    `json:"status"`
+			CursorFound       bool      `json:"cursor_found"`
+			HasPending        bool      `json:"has_pending"`
+			PendingEvents     int       `json:"pending_events"`
+			AttentionRequired bool      `json:"attention_required"`
+			AttentionReasons  []string  `json:"attention_reasons"`
+		} `json:"checkpoints"`
+	}
+	if err := json.Unmarshal(checkpointListResp.Body.Bytes(), &checkpointListPayload); err != nil {
+		t.Fatalf("failed to decode checkpoint list: %v", err)
+	}
+	if !checkpointListPayload.CheckpointStoreConfigured || checkpointListPayload.TotalCheckpoints != 1 || checkpointListPayload.MatchedCheckpoints != 1 || len(checkpointListPayload.Checkpoints) != 1 || checkpointListPayload.Checkpoints[0].Consumer != "agent-history" || checkpointListPayload.Checkpoints[0].ConsumerHash == "" || checkpointListPayload.Checkpoints[0].EventID != assignedEventID || checkpointListPayload.Checkpoints[0].Owner != "platform-guardrails" || checkpointListPayload.Checkpoints[0].Purpose != "incident-sync" || checkpointListPayload.Checkpoints[0].LastSeenAt.IsZero() || checkpointListPayload.Checkpoints[0].Status != "caught_up" || !checkpointListPayload.Checkpoints[0].CursorFound || checkpointListPayload.Checkpoints[0].HasPending || checkpointListPayload.Checkpoints[0].PendingEvents != 0 || checkpointListPayload.Checkpoints[0].AttentionRequired || len(checkpointListPayload.Checkpoints[0].AttentionReasons) != 0 {
+		t.Fatalf("unexpected checkpoint list response: %+v", checkpointListPayload)
+	}
+	if checkpointListPayload.Summary.TotalCheckpoints != 1 || checkpointListPayload.Summary.MatchedCheckpoints != 1 || checkpointListPayload.Summary.PendingCheckpoints != 0 || checkpointListPayload.Summary.TotalPendingEvents != 0 || checkpointListPayload.Summary.AttentionRequired || checkpointListPayload.Summary.StatusCounts["caught_up"] != 1 {
+		t.Fatalf("unexpected checkpoint list summary: %+v", checkpointListPayload.Summary)
+	}
+
+	checkpointOwnerMissReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints?owner=data-platform&purpose=incident-sync", nil)
+	checkpointOwnerMissResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpoints(checkpointOwnerMissResp, checkpointOwnerMissReq)
+	if checkpointOwnerMissResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for checkpoint owner filter miss, got %d: %s", checkpointOwnerMissResp.Code, checkpointOwnerMissResp.Body.String())
+	}
+	var checkpointOwnerMissPayload struct {
+		Owner              string `json:"owner"`
+		Purpose            string `json:"purpose"`
+		TotalCheckpoints   int    `json:"total_checkpoints"`
+		MatchedCheckpoints int    `json:"matched_checkpoints"`
+		Summary            struct {
+			TotalCheckpoints   int  `json:"total_checkpoints"`
+			MatchedCheckpoints int  `json:"matched_checkpoints"`
+			AttentionRequired  bool `json:"attention_required"`
+		} `json:"summary"`
+		Checkpoints []struct {
+			Consumer           string `json:"consumer"`
+			AttentionRequired  bool   `json:"attention_required"`
+			AlertSeverity      string `json:"alert_severity"`
+			AlertPolicyMatches []struct {
+				Name     string   `json:"name"`
+				Severity string   `json:"severity"`
+				Reasons  []string `json:"reasons"`
+			} `json:"alert_policy_matches"`
+		} `json:"checkpoints"`
+	}
+	if err := json.Unmarshal(checkpointOwnerMissResp.Body.Bytes(), &checkpointOwnerMissPayload); err != nil {
+		t.Fatalf("failed to decode checkpoint owner filter miss: %v", err)
+	}
+	if checkpointOwnerMissPayload.Owner != "data-platform" || checkpointOwnerMissPayload.Purpose != "incident-sync" || checkpointOwnerMissPayload.TotalCheckpoints != 1 || checkpointOwnerMissPayload.MatchedCheckpoints != 0 || checkpointOwnerMissPayload.Summary.TotalCheckpoints != 1 || checkpointOwnerMissPayload.Summary.MatchedCheckpoints != 0 || checkpointOwnerMissPayload.Summary.AttentionRequired || len(checkpointOwnerMissPayload.Checkpoints) != 0 {
+		t.Fatalf("unexpected checkpoint owner filter miss response: %+v", checkpointOwnerMissPayload)
+	}
+	checkpointCaughtUpMetricResp := httptest.NewRecorder()
+	collector.ServeHTTP(checkpointCaughtUpMetricResp, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	checkpointCaughtUpMetricBody := checkpointCaughtUpMetricResp.Body.String()
+	for _, want := range []string{
+		`gateway_policy_incident_history_checkpoint_pending_events{consumer="agent-history",consumer_hash="` + checkpointMetricHash + `"} 0`,
+		`gateway_policy_incident_history_checkpoint_attention_required{consumer="agent-history",consumer_hash="` + checkpointMetricHash + `"} 0`,
+		`gateway_policy_incident_history_checkpoint_status{consumer="agent-history",consumer_hash="` + checkpointMetricHash + `",status="caught_up"} 1`,
+		`gateway_policy_incident_history_checkpoint_status{consumer="agent-history",consumer_hash="` + checkpointMetricHash + `",status="pending"} 0`,
+	} {
+		if !strings.Contains(checkpointCaughtUpMetricBody, want) {
+			t.Fatalf("expected caught-up checkpoint metrics to contain %s, got:\n%s", want, checkpointCaughtUpMetricBody)
+		}
+	}
+
+	staleHeartbeatRecord, found := api.loadGatewayPolicyIncidentHistoryCheckpoint("agent-history")
+	if !found {
+		t.Fatalf("expected checkpoint record before stale heartbeat check")
+	}
+	staleHeartbeatRecord.LastSeenAt = time.Now().UTC().Add(-30 * time.Minute)
+	if _, err := api.effectiveAdminStore().WriteJSONRecord(AdminCollectionPolicyIncidentHistoryCheckpoints, gatewayPolicyIncidentHistoryCheckpointRecordID("agent-history"), staleHeartbeatRecord); err != nil {
+		t.Fatalf("failed to persist stale checkpoint heartbeat fixture: %v", err)
+	}
+
+	checkpointHeartbeatAttentionReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints?attention_only=true&owner=platform-guardrails&purpose=incident-sync&heartbeat_after=15m", nil)
+	checkpointHeartbeatAttentionResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpoints(checkpointHeartbeatAttentionResp, checkpointHeartbeatAttentionReq)
+	if checkpointHeartbeatAttentionResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for stale heartbeat checkpoint attention list, got %d: %s", checkpointHeartbeatAttentionResp.Code, checkpointHeartbeatAttentionResp.Body.String())
+	}
+	var checkpointHeartbeatAttentionPayload struct {
+		AttentionOnly      bool   `json:"attention_only"`
+		Owner              string `json:"owner"`
+		Purpose            string `json:"purpose"`
+		HeartbeatAfter     string `json:"heartbeat_after"`
+		TotalCheckpoints   int    `json:"total_checkpoints"`
+		MatchedCheckpoints int    `json:"matched_checkpoints"`
+		Summary            struct {
+			TotalCheckpoints              int            `json:"total_checkpoints"`
+			MatchedCheckpoints            int            `json:"matched_checkpoints"`
+			StatusCounts                  map[string]int `json:"status_counts"`
+			HeartbeatStaleCheckpoints     int            `json:"heartbeat_stale_checkpoints"`
+			HeartbeatAttentionCheckpoints int            `json:"heartbeat_attention_checkpoints"`
+			MaxLastSeenAgeSeconds         int64          `json:"max_last_seen_age_seconds"`
+			OldestHeartbeatConsumer       string         `json:"oldest_heartbeat_consumer"`
+			AttentionRequired             bool           `json:"attention_required"`
+		} `json:"summary"`
+		Checkpoints []struct {
+			Consumer           string   `json:"consumer"`
+			Status             string   `json:"status"`
+			LastSeenAgeSeconds int64    `json:"last_seen_age_seconds"`
+			HeartbeatMissing   bool     `json:"heartbeat_missing"`
+			HeartbeatStale     bool     `json:"heartbeat_stale"`
+			AttentionRequired  bool     `json:"attention_required"`
+			AttentionReasons   []string `json:"attention_reasons"`
+		} `json:"checkpoints"`
+	}
+	if err := json.Unmarshal(checkpointHeartbeatAttentionResp.Body.Bytes(), &checkpointHeartbeatAttentionPayload); err != nil {
+		t.Fatalf("failed to decode stale heartbeat checkpoint attention list: %v", err)
+	}
+	if !checkpointHeartbeatAttentionPayload.AttentionOnly || checkpointHeartbeatAttentionPayload.Owner != "platform-guardrails" || checkpointHeartbeatAttentionPayload.Purpose != "incident-sync" || checkpointHeartbeatAttentionPayload.HeartbeatAfter != "15m" || checkpointHeartbeatAttentionPayload.TotalCheckpoints != 1 || checkpointHeartbeatAttentionPayload.MatchedCheckpoints != 1 || len(checkpointHeartbeatAttentionPayload.Checkpoints) != 1 {
+		t.Fatalf("unexpected stale heartbeat checkpoint attention response: %+v", checkpointHeartbeatAttentionPayload)
+	}
+	if checkpointHeartbeatAttentionPayload.Checkpoints[0].Consumer != "agent-history" || checkpointHeartbeatAttentionPayload.Checkpoints[0].Status != "caught_up" || checkpointHeartbeatAttentionPayload.Checkpoints[0].HeartbeatMissing || !checkpointHeartbeatAttentionPayload.Checkpoints[0].HeartbeatStale || !checkpointHeartbeatAttentionPayload.Checkpoints[0].AttentionRequired || checkpointHeartbeatAttentionPayload.Checkpoints[0].LastSeenAgeSeconds < int64((29*time.Minute).Seconds()) || len(checkpointHeartbeatAttentionPayload.Checkpoints[0].AttentionReasons) != 2 || checkpointHeartbeatAttentionPayload.Checkpoints[0].AttentionReasons[0] != "heartbeat_stale" || checkpointHeartbeatAttentionPayload.Checkpoints[0].AttentionReasons[1] != "alert_policy" {
+		t.Fatalf("unexpected stale heartbeat checkpoint row: %+v", checkpointHeartbeatAttentionPayload.Checkpoints[0])
+	}
+	if checkpointHeartbeatAttentionPayload.Summary.TotalCheckpoints != 1 || checkpointHeartbeatAttentionPayload.Summary.MatchedCheckpoints != 1 || checkpointHeartbeatAttentionPayload.Summary.HeartbeatStaleCheckpoints != 1 || checkpointHeartbeatAttentionPayload.Summary.HeartbeatAttentionCheckpoints != 1 || checkpointHeartbeatAttentionPayload.Summary.OldestHeartbeatConsumer != "agent-history" || checkpointHeartbeatAttentionPayload.Summary.MaxLastSeenAgeSeconds < int64((29*time.Minute).Seconds()) || !checkpointHeartbeatAttentionPayload.Summary.AttentionRequired || checkpointHeartbeatAttentionPayload.Summary.StatusCounts["caught_up"] != 1 {
+		t.Fatalf("unexpected stale heartbeat checkpoint summary: %+v", checkpointHeartbeatAttentionPayload.Summary)
+	}
+	checkpointHeartbeatMetricResp := httptest.NewRecorder()
+	collector.ServeHTTP(checkpointHeartbeatMetricResp, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	checkpointHeartbeatMetricBody := checkpointHeartbeatMetricResp.Body.String()
+	for _, want := range []string{
+		`gateway_policy_incident_history_checkpoint_heartbeat_missing{consumer="agent-history",consumer_hash="` + checkpointMetricHash + `"} 0`,
+		`gateway_policy_incident_history_checkpoint_heartbeat_stale{consumer="agent-history",consumer_hash="` + checkpointMetricHash + `"} 1`,
+		`gateway_policy_incident_history_checkpoint_last_seen_age_seconds{consumer="agent-history",consumer_hash="` + checkpointMetricHash + `"}`,
+		`gateway_policy_incident_history_checkpoint_last_seen_timestamp_seconds{consumer="agent-history",consumer_hash="` + checkpointMetricHash + `"}`,
+	} {
+		if !strings.Contains(checkpointHeartbeatMetricBody, want) {
+			t.Fatalf("expected checkpoint heartbeat metrics to contain %s, got:\n%s", want, checkpointHeartbeatMetricBody)
+		}
+	}
+
+	checkpointFleetSummaryReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints/summary?attention_only=true&owner=platform-guardrails&purpose=incident-sync&heartbeat_after=15m&top=1", nil)
+	checkpointFleetSummaryResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpointSummary(checkpointFleetSummaryResp, checkpointFleetSummaryReq)
+	if checkpointFleetSummaryResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for checkpoint fleet summary, got %d: %s", checkpointFleetSummaryResp.Code, checkpointFleetSummaryResp.Body.String())
+	}
+	var checkpointFleetSummaryPayload struct {
+		AttentionOnly      bool   `json:"attention_only"`
+		Owner              string `json:"owner"`
+		Purpose            string `json:"purpose"`
+		HeartbeatAfter     string `json:"heartbeat_after"`
+		Top                int    `json:"top"`
+		TotalCheckpoints   int    `json:"total_checkpoints"`
+		MatchedCheckpoints int    `json:"matched_checkpoints"`
+		Summary            struct {
+			HeartbeatStaleCheckpoints     int    `json:"heartbeat_stale_checkpoints"`
+			HeartbeatAttentionCheckpoints int    `json:"heartbeat_attention_checkpoints"`
+			OldestHeartbeatConsumer       string `json:"oldest_heartbeat_consumer"`
+			AttentionRequired             bool   `json:"attention_required"`
+			OwnerSummary                  []struct {
+				Value                         string `json:"value"`
+				Checkpoints                   int    `json:"checkpoints"`
+				AttentionCheckpoints          int    `json:"attention_checkpoints"`
+				HeartbeatAttentionCheckpoints int    `json:"heartbeat_attention_checkpoints"`
+			} `json:"owner_summary"`
+			PurposeSummary []struct {
+				Value                         string `json:"value"`
+				Checkpoints                   int    `json:"checkpoints"`
+				AttentionCheckpoints          int    `json:"attention_checkpoints"`
+				HeartbeatAttentionCheckpoints int    `json:"heartbeat_attention_checkpoints"`
+			} `json:"purpose_summary"`
+			AlertPolicyMatches []struct {
+				Name        string   `json:"name"`
+				Severity    string   `json:"severity"`
+				Checkpoints int      `json:"checkpoints"`
+				Reasons     []string `json:"reasons"`
+			} `json:"alert_policy_matches"`
+		} `json:"summary"`
+		TopAlertPolicyCheckpoints []struct {
+			Consumer           string `json:"consumer"`
+			AlertSeverity      string `json:"alert_severity"`
+			AlertPolicyMatches []struct {
+				Name     string   `json:"name"`
+				Severity string   `json:"severity"`
+				Reasons  []string `json:"reasons"`
+			} `json:"alert_policy_matches"`
+		} `json:"top_alert_policy_checkpoints"`
+		TopAttentionCheckpoints []struct {
+			Consumer         string   `json:"consumer"`
+			Status           string   `json:"status"`
+			HeartbeatStale   bool     `json:"heartbeat_stale"`
+			AttentionReasons []string `json:"attention_reasons"`
+		} `json:"top_attention_checkpoints"`
+		TopHeartbeatCheckpoints []struct {
+			Consumer           string `json:"consumer"`
+			HeartbeatStale     bool   `json:"heartbeat_stale"`
+			LastSeenAgeSeconds int64  `json:"last_seen_age_seconds"`
+		} `json:"top_heartbeat_checkpoints"`
+		TopPendingCheckpoints []struct {
+			Consumer string `json:"consumer"`
+		} `json:"top_pending_checkpoints"`
+		TopLaggingCheckpoints []struct {
+			Consumer string `json:"consumer"`
+		} `json:"top_lagging_checkpoints"`
+	}
+	if err := json.Unmarshal(checkpointFleetSummaryResp.Body.Bytes(), &checkpointFleetSummaryPayload); err != nil {
+		t.Fatalf("failed to decode checkpoint fleet summary: %v", err)
+	}
+	if !checkpointFleetSummaryPayload.AttentionOnly || checkpointFleetSummaryPayload.Owner != "platform-guardrails" || checkpointFleetSummaryPayload.Purpose != "incident-sync" || checkpointFleetSummaryPayload.HeartbeatAfter != "15m" || checkpointFleetSummaryPayload.Top != 1 || checkpointFleetSummaryPayload.TotalCheckpoints != 1 || checkpointFleetSummaryPayload.MatchedCheckpoints != 1 {
+		t.Fatalf("unexpected checkpoint fleet summary response: %+v", checkpointFleetSummaryPayload)
+	}
+	if checkpointFleetSummaryPayload.Summary.HeartbeatStaleCheckpoints != 1 || checkpointFleetSummaryPayload.Summary.HeartbeatAttentionCheckpoints != 1 || checkpointFleetSummaryPayload.Summary.OldestHeartbeatConsumer != "agent-history" || !checkpointFleetSummaryPayload.Summary.AttentionRequired {
+		t.Fatalf("unexpected checkpoint fleet summary aggregate: %+v", checkpointFleetSummaryPayload.Summary)
+	}
+	if len(checkpointFleetSummaryPayload.Summary.OwnerSummary) != 1 || checkpointFleetSummaryPayload.Summary.OwnerSummary[0].Value != "platform-guardrails" || checkpointFleetSummaryPayload.Summary.OwnerSummary[0].Checkpoints != 1 || checkpointFleetSummaryPayload.Summary.OwnerSummary[0].AttentionCheckpoints != 1 || checkpointFleetSummaryPayload.Summary.OwnerSummary[0].HeartbeatAttentionCheckpoints != 1 {
+		t.Fatalf("unexpected checkpoint fleet owner summary: %+v", checkpointFleetSummaryPayload.Summary.OwnerSummary)
+	}
+	if len(checkpointFleetSummaryPayload.Summary.PurposeSummary) != 1 || checkpointFleetSummaryPayload.Summary.PurposeSummary[0].Value != "incident-sync" || checkpointFleetSummaryPayload.Summary.PurposeSummary[0].Checkpoints != 1 || checkpointFleetSummaryPayload.Summary.PurposeSummary[0].AttentionCheckpoints != 1 || checkpointFleetSummaryPayload.Summary.PurposeSummary[0].HeartbeatAttentionCheckpoints != 1 {
+		t.Fatalf("unexpected checkpoint fleet purpose summary: %+v", checkpointFleetSummaryPayload.Summary.PurposeSummary)
+	}
+	if len(checkpointFleetSummaryPayload.Summary.AlertPolicyMatches) != 1 || checkpointFleetSummaryPayload.Summary.AlertPolicyMatches[0].Name != "platform-incident-sync" || checkpointFleetSummaryPayload.Summary.AlertPolicyMatches[0].Severity != "critical" || checkpointFleetSummaryPayload.Summary.AlertPolicyMatches[0].Checkpoints != 1 || len(checkpointFleetSummaryPayload.Summary.AlertPolicyMatches[0].Reasons) != 1 || checkpointFleetSummaryPayload.Summary.AlertPolicyMatches[0].Reasons[0] != "heartbeat_after" {
+		t.Fatalf("unexpected checkpoint fleet alert policy summary: %+v", checkpointFleetSummaryPayload.Summary.AlertPolicyMatches)
+	}
+	if len(checkpointFleetSummaryPayload.TopAlertPolicyCheckpoints) != 1 || checkpointFleetSummaryPayload.TopAlertPolicyCheckpoints[0].Consumer != "agent-history" || checkpointFleetSummaryPayload.TopAlertPolicyCheckpoints[0].AlertSeverity != "critical" || len(checkpointFleetSummaryPayload.TopAlertPolicyCheckpoints[0].AlertPolicyMatches) != 1 || checkpointFleetSummaryPayload.TopAlertPolicyCheckpoints[0].AlertPolicyMatches[0].Name != "platform-incident-sync" || checkpointFleetSummaryPayload.TopAlertPolicyCheckpoints[0].AlertPolicyMatches[0].Severity != "critical" || len(checkpointFleetSummaryPayload.TopAlertPolicyCheckpoints[0].AlertPolicyMatches[0].Reasons) != 1 || checkpointFleetSummaryPayload.TopAlertPolicyCheckpoints[0].AlertPolicyMatches[0].Reasons[0] != "heartbeat_after" {
+		t.Fatalf("unexpected checkpoint fleet alert policy top rows: %+v", checkpointFleetSummaryPayload.TopAlertPolicyCheckpoints)
+	}
+	if len(checkpointFleetSummaryPayload.TopAttentionCheckpoints) != 1 || checkpointFleetSummaryPayload.TopAttentionCheckpoints[0].Consumer != "agent-history" || checkpointFleetSummaryPayload.TopAttentionCheckpoints[0].Status != "caught_up" || !checkpointFleetSummaryPayload.TopAttentionCheckpoints[0].HeartbeatStale || len(checkpointFleetSummaryPayload.TopAttentionCheckpoints[0].AttentionReasons) != 2 || checkpointFleetSummaryPayload.TopAttentionCheckpoints[0].AttentionReasons[0] != "heartbeat_stale" || checkpointFleetSummaryPayload.TopAttentionCheckpoints[0].AttentionReasons[1] != "alert_policy" {
+		t.Fatalf("unexpected checkpoint fleet summary attention rows: %+v", checkpointFleetSummaryPayload.TopAttentionCheckpoints)
+	}
+	if len(checkpointFleetSummaryPayload.TopHeartbeatCheckpoints) != 1 || checkpointFleetSummaryPayload.TopHeartbeatCheckpoints[0].Consumer != "agent-history" || !checkpointFleetSummaryPayload.TopHeartbeatCheckpoints[0].HeartbeatStale || checkpointFleetSummaryPayload.TopHeartbeatCheckpoints[0].LastSeenAgeSeconds < int64((29*time.Minute).Seconds()) {
+		t.Fatalf("unexpected checkpoint fleet summary heartbeat rows: %+v", checkpointFleetSummaryPayload.TopHeartbeatCheckpoints)
+	}
+	if len(checkpointFleetSummaryPayload.TopPendingCheckpoints) != 0 || len(checkpointFleetSummaryPayload.TopLaggingCheckpoints) != 0 {
+		t.Fatalf("expected no pending or lagging top rows for heartbeat-only attention, got pending=%+v lagging=%+v", checkpointFleetSummaryPayload.TopPendingCheckpoints, checkpointFleetSummaryPayload.TopLaggingCheckpoints)
+	}
+
+	checkpointAttentionReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints?attention_only=true", nil)
+	checkpointAttentionResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpoints(checkpointAttentionResp, checkpointAttentionReq)
+	if checkpointAttentionResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for checkpoint attention list, got %d: %s", checkpointAttentionResp.Code, checkpointAttentionResp.Body.String())
+	}
+	var checkpointAttentionPayload struct {
+		AttentionOnly      bool `json:"attention_only"`
+		TotalCheckpoints   int  `json:"total_checkpoints"`
+		MatchedCheckpoints int  `json:"matched_checkpoints"`
+		Summary            struct {
+			TotalCheckpoints   int            `json:"total_checkpoints"`
+			MatchedCheckpoints int            `json:"matched_checkpoints"`
+			StatusCounts       map[string]int `json:"status_counts"`
+			AttentionRequired  bool           `json:"attention_required"`
+		} `json:"summary"`
+		Checkpoints []struct {
+			Consumer           string `json:"consumer"`
+			AttentionRequired  bool   `json:"attention_required"`
+			AlertSeverity      string `json:"alert_severity"`
+			AlertPolicyMatches []struct {
+				Name     string   `json:"name"`
+				Severity string   `json:"severity"`
+				Reasons  []string `json:"reasons"`
+			} `json:"alert_policy_matches"`
+		} `json:"checkpoints"`
+	}
+	if err := json.Unmarshal(checkpointAttentionResp.Body.Bytes(), &checkpointAttentionPayload); err != nil {
+		t.Fatalf("failed to decode checkpoint attention list: %v", err)
+	}
+	if !checkpointAttentionPayload.AttentionOnly || checkpointAttentionPayload.TotalCheckpoints != 1 || checkpointAttentionPayload.MatchedCheckpoints != 1 || len(checkpointAttentionPayload.Checkpoints) != 1 || checkpointAttentionPayload.Summary.TotalCheckpoints != 1 || checkpointAttentionPayload.Summary.MatchedCheckpoints != 1 || !checkpointAttentionPayload.Summary.AttentionRequired || checkpointAttentionPayload.Summary.StatusCounts["caught_up"] != 1 {
+		t.Fatalf("unexpected checkpoint attention response: %+v", checkpointAttentionPayload)
+	}
+	if checkpointAttentionPayload.Checkpoints[0].Consumer != "agent-history" || !checkpointAttentionPayload.Checkpoints[0].AttentionRequired || checkpointAttentionPayload.Checkpoints[0].AlertSeverity != "critical" || len(checkpointAttentionPayload.Checkpoints[0].AlertPolicyMatches) != 1 || checkpointAttentionPayload.Checkpoints[0].AlertPolicyMatches[0].Name != "platform-incident-sync" || checkpointAttentionPayload.Checkpoints[0].AlertPolicyMatches[0].Severity != "critical" || len(checkpointAttentionPayload.Checkpoints[0].AlertPolicyMatches[0].Reasons) != 1 || checkpointAttentionPayload.Checkpoints[0].AlertPolicyMatches[0].Reasons[0] != "heartbeat_after" {
+		t.Fatalf("unexpected checkpoint policy attention row: %+v", checkpointAttentionPayload.Checkpoints[0])
+	}
+
+	checkpointShowReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/checkpoints?checkpoint=agent-history", nil)
+	checkpointShowResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryCheckpoints(checkpointShowResp, checkpointShowReq)
+	if checkpointShowResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for checkpoint show, got %d: %s", checkpointShowResp.Code, checkpointShowResp.Body.String())
+	}
+	var checkpointShowPayload struct {
+		Checkpoint       string `json:"checkpoint"`
+		TotalCheckpoints int    `json:"total_checkpoints"`
+		Checkpoints      []struct {
+			Consumer string `json:"consumer"`
+			EventID  string `json:"event_id"`
+		} `json:"checkpoints"`
+	}
+	if err := json.Unmarshal(checkpointShowResp.Body.Bytes(), &checkpointShowPayload); err != nil {
+		t.Fatalf("failed to decode checkpoint show: %v", err)
+	}
+	if checkpointShowPayload.Checkpoint != "agent-history" || checkpointShowPayload.TotalCheckpoints != 1 || len(checkpointShowPayload.Checkpoints) != 1 || checkpointShowPayload.Checkpoints[0].Consumer != "agent-history" || checkpointShowPayload.Checkpoints[0].EventID != assignedEventID {
+		t.Fatalf("unexpected checkpoint show response: %+v", checkpointShowPayload)
+	}
+
+	checkpointResetLeaseReq := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/policy-incidents/history/checkpoints/lease?checkpoint=agent-history&lease_owner=reset-worker&lease_ttl=5m", nil)
+	checkpointResetLeaseResp := httptest.NewRecorder()
+	api.leaseGatewayPolicyIncidentHistoryCheckpoint(checkpointResetLeaseResp, checkpointResetLeaseReq)
+	if checkpointResetLeaseResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for checkpoint reset lease claim, got %d: %s", checkpointResetLeaseResp.Code, checkpointResetLeaseResp.Body.String())
+	}
+	var checkpointResetLeasePayload struct {
+		LeaseToken     string `json:"lease_token"`
+		LeaseTokenHash string `json:"lease_token_hash"`
+	}
+	if err := json.Unmarshal(checkpointResetLeaseResp.Body.Bytes(), &checkpointResetLeasePayload); err != nil {
+		t.Fatalf("failed to decode checkpoint reset lease claim: %v", err)
+	}
+	if checkpointResetLeasePayload.LeaseToken == "" || checkpointResetLeasePayload.LeaseTokenHash == "" {
+		t.Fatalf("expected checkpoint reset lease claim to return token and hash, got %+v", checkpointResetLeasePayload)
+	}
+
+	blockedCheckpointResetReq := httptest.NewRequest(http.MethodDelete, "/api/v1/gateway/policy-incidents/history/checkpoints?checkpoint=agent-history&require_checkpoint_lease=true", nil)
+	blockedCheckpointResetResp := httptest.NewRecorder()
+	api.deleteGatewayPolicyIncidentHistoryCheckpoint(blockedCheckpointResetResp, blockedCheckpointResetReq)
+	if blockedCheckpointResetResp.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for strict checkpoint reset without lease token, got %d: %s", blockedCheckpointResetResp.Code, blockedCheckpointResetResp.Body.String())
+	}
+
+	checkpointResetReq := httptest.NewRequest(http.MethodDelete, "/api/v1/gateway/policy-incidents/history/checkpoints?checkpoint=agent-history&require_checkpoint_lease=true&lease_token="+url.QueryEscape(checkpointResetLeasePayload.LeaseToken), nil)
+	checkpointResetResp := httptest.NewRecorder()
+	api.deleteGatewayPolicyIncidentHistoryCheckpoint(checkpointResetResp, checkpointResetReq)
+	if checkpointResetResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for checkpoint reset, got %d: %s", checkpointResetResp.Code, checkpointResetResp.Body.String())
+	}
+	var checkpointResetRaw map[string]interface{}
+	if err := json.Unmarshal(checkpointResetResp.Body.Bytes(), &checkpointResetRaw); err != nil {
+		t.Fatalf("failed to decode checkpoint reset map: %v", err)
+	}
+	if _, ok := checkpointResetRaw["lease_token"]; ok {
+		t.Fatalf("checkpoint reset response must not expose raw lease_token: %v", checkpointResetRaw)
+	}
+	var checkpointResetPayload struct {
+		Checkpoint             string `json:"checkpoint"`
+		Found                  bool   `json:"found"`
+		Removed                bool   `json:"removed"`
+		RequireCheckpointLease bool   `json:"require_checkpoint_lease"`
+		Force                  bool   `json:"force"`
+		EventID                string `json:"event_id"`
+		CheckpointLease        struct {
+			Checkpoint                string `json:"checkpoint"`
+			AdvanceAllowed            bool   `json:"advance_allowed"`
+			LeaseRequired             bool   `json:"lease_required"`
+			LeaseRequirementSatisfied bool   `json:"lease_requirement_satisfied"`
+			LeaseTokenProvided        bool   `json:"lease_token_provided"`
+			LeaseTokenMatches         bool   `json:"lease_token_matches"`
+			LeaseActive               bool   `json:"lease_active"`
+			LeaseTokenHash            string `json:"lease_token_hash"`
+			BlockedReason             string `json:"blocked_reason"`
+		} `json:"checkpoint_lease"`
+	}
+	if err := json.Unmarshal(checkpointResetResp.Body.Bytes(), &checkpointResetPayload); err != nil {
+		t.Fatalf("failed to decode checkpoint reset: %v", err)
+	}
+	if checkpointResetPayload.Checkpoint != "agent-history" || !checkpointResetPayload.Found || !checkpointResetPayload.Removed || !checkpointResetPayload.RequireCheckpointLease || checkpointResetPayload.Force || checkpointResetPayload.EventID != assignedEventID || checkpointResetPayload.CheckpointLease.Checkpoint != "agent-history" || !checkpointResetPayload.CheckpointLease.AdvanceAllowed || !checkpointResetPayload.CheckpointLease.LeaseRequired || !checkpointResetPayload.CheckpointLease.LeaseRequirementSatisfied || !checkpointResetPayload.CheckpointLease.LeaseTokenProvided || !checkpointResetPayload.CheckpointLease.LeaseTokenMatches || !checkpointResetPayload.CheckpointLease.LeaseActive || checkpointResetPayload.CheckpointLease.LeaseTokenHash != checkpointResetLeasePayload.LeaseTokenHash || checkpointResetPayload.CheckpointLease.BlockedReason != "" {
+		t.Fatalf("unexpected checkpoint reset response: %+v", checkpointResetPayload)
+	}
+	checkpointResetMetricResp := httptest.NewRecorder()
+	collector.ServeHTTP(checkpointResetMetricResp, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if strings.Contains(checkpointResetMetricResp.Body.String(), `gateway_policy_incident_history_checkpoint_pending_events{consumer="agent-history"`) {
+		t.Fatalf("expected checkpoint reset to clear checkpoint metrics, got:\n%s", checkpointResetMetricResp.Body.String())
+	}
+	if strings.Contains(checkpointResetMetricResp.Body.String(), `gateway_policy_incident_history_checkpoint_last_seen_timestamp_seconds{consumer="agent-history"`) {
+		t.Fatalf("expected checkpoint reset to clear checkpoint heartbeat metrics, got:\n%s", checkpointResetMetricResp.Body.String())
+	}
+	checkpointRecords, err = store.ListJSONRecords(AdminCollectionPolicyIncidentHistoryCheckpoints)
+	if err != nil {
+		t.Fatalf("failed to list policy incident history checkpoint records after reset: %v", err)
+	}
+	if len(checkpointRecords) != 0 {
+		t.Fatalf("expected checkpoint records to be removed after reset, got %d", len(checkpointRecords))
+	}
+
+	filteredHistoryValues := url.Values{}
+	filteredHistoryValues.Set("action", "assigned")
+	filteredHistoryValues.Set("actor", "ops-lead")
+	filteredHistoryValues.Set("since", historySince.Format(time.RFC3339Nano))
+	filteredHistoryValues.Set("after_event_id", openedEventID)
+	filteredHistoryReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/"+incidentID+"/history?"+filteredHistoryValues.Encode(), nil)
+	filteredHistoryReq = mux.SetURLVars(filteredHistoryReq, map[string]string{"id": incidentID})
+	filteredHistoryResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistory(filteredHistoryResp, filteredHistoryReq)
+	if filteredHistoryResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for filtered incident history, got %d: %s", filteredHistoryResp.Code, filteredHistoryResp.Body.String())
+	}
+	var filteredHistoryPayload struct {
+		Action        string    `json:"action"`
+		Actor         string    `json:"actor"`
+		AfterEventID  string    `json:"after_event_id"`
+		CursorFound   bool      `json:"cursor_found"`
+		NextCursor    string    `json:"next_cursor"`
+		HasMore       bool      `json:"has_more"`
+		Since         time.Time `json:"since"`
+		MatchedEvents int       `json:"matched_events"`
+		TotalEvents   int       `json:"total_events"`
+		Events        []struct {
+			EventID string `json:"event_id"`
+			Action  string `json:"action"`
+			Actor   string `json:"actor"`
+		} `json:"events"`
+	}
+	if err := json.Unmarshal(filteredHistoryResp.Body.Bytes(), &filteredHistoryPayload); err != nil {
+		t.Fatalf("failed to decode filtered incident history: %v", err)
+	}
+	if filteredHistoryPayload.Action != "assigned" || filteredHistoryPayload.Actor != "ops-lead" || filteredHistoryPayload.AfterEventID != openedEventID || filteredHistoryPayload.CursorFound || filteredHistoryPayload.NextCursor != assignedEventID || filteredHistoryPayload.HasMore || filteredHistoryPayload.Since.IsZero() || filteredHistoryPayload.MatchedEvents != 1 || filteredHistoryPayload.TotalEvents != 1 || len(filteredHistoryPayload.Events) != 1 || filteredHistoryPayload.Events[0].EventID != assignedEventID || filteredHistoryPayload.Events[0].Action != "assigned" || filteredHistoryPayload.Events[0].Actor != "ops-lead" {
+		t.Fatalf("unexpected filtered incident history response: %+v", filteredHistoryPayload)
+	}
+
+	globalHistoryValues := url.Values{}
+	globalHistoryValues.Set("action", "assigned")
+	globalHistoryValues.Set("service_name", "agent")
+	globalHistoryValues.Set("route_path", "/ai/chat")
+	globalHistoryValues.Set("reason", "request_content_policy")
+	globalHistoryValues.Set("assignee", "platform-guardrails")
+	globalHistoryValues.Set("after_event_id", openedEventID)
+	globalHistoryValues.Set("since", historySince.Format(time.RFC3339Nano))
+	globalHistoryReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history?"+globalHistoryValues.Encode(), nil)
+	globalHistoryResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistoryIndex(globalHistoryResp, globalHistoryReq)
+	if globalHistoryResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for global incident history, got %d: %s", globalHistoryResp.Code, globalHistoryResp.Body.String())
+	}
+	var globalHistoryPayload struct {
+		IncidentID    string `json:"incident_id"`
+		Action        string `json:"action"`
+		ServiceName   string `json:"service_name"`
+		RoutePath     string `json:"route_path"`
+		Reason        string `json:"reason"`
+		Assignee      string `json:"assignee"`
+		AfterEventID  string `json:"after_event_id"`
+		CursorFound   bool   `json:"cursor_found"`
+		NextCursor    string `json:"next_cursor"`
+		MatchedEvents int    `json:"matched_events"`
+		TotalEvents   int    `json:"total_events"`
+		Events        []struct {
+			EventID     string `json:"event_id"`
+			IncidentID  string `json:"incident_id"`
+			Action      string `json:"action"`
+			ServiceName string `json:"service_name"`
+			RoutePath   string `json:"route_path"`
+			Reason      string `json:"reason"`
+			Assignee    string `json:"assignee"`
+		} `json:"events"`
+	}
+	if err := json.Unmarshal(globalHistoryResp.Body.Bytes(), &globalHistoryPayload); err != nil {
+		t.Fatalf("failed to decode global incident history: %v", err)
+	}
+	if globalHistoryPayload.IncidentID != "" || globalHistoryPayload.Action != "assigned" || globalHistoryPayload.ServiceName != "agent" || globalHistoryPayload.RoutePath != "/ai/chat" || globalHistoryPayload.Reason != "request_content_policy" || globalHistoryPayload.Assignee != "platform-guardrails" || globalHistoryPayload.AfterEventID != openedEventID || globalHistoryPayload.CursorFound || globalHistoryPayload.NextCursor != assignedEventID || globalHistoryPayload.MatchedEvents != 1 || globalHistoryPayload.TotalEvents != 1 || len(globalHistoryPayload.Events) != 1 {
+		t.Fatalf("unexpected global incident history response: %+v", globalHistoryPayload)
+	}
+	if globalHistoryPayload.Events[0].EventID != assignedEventID || globalHistoryPayload.Events[0].IncidentID != incidentID || globalHistoryPayload.Events[0].Action != "assigned" || globalHistoryPayload.Events[0].ServiceName != "agent" || globalHistoryPayload.Events[0].RoutePath != "/ai/chat" || globalHistoryPayload.Events[0].Reason != "request_content_policy" || globalHistoryPayload.Events[0].Assignee != "platform-guardrails" {
+		t.Fatalf("unexpected global incident history event: %+v", globalHistoryPayload.Events[0])
+	}
+
+	globalHistorySummaryValues := url.Values{}
+	globalHistorySummaryValues.Set("service_name", "agent")
+	globalHistorySummaryValues.Set("assignee", "platform-guardrails")
+	globalHistorySummaryValues.Set("after_event_id", openedEventID)
+	globalHistorySummaryValues.Set("since", historySince.Format(time.RFC3339Nano))
+	globalHistorySummaryReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/history/summary?"+globalHistorySummaryValues.Encode(), nil)
+	globalHistorySummaryResp := httptest.NewRecorder()
+	api.getGatewayPolicyIncidentHistorySummary(globalHistorySummaryResp, globalHistorySummaryReq)
+	if globalHistorySummaryResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for global incident history summary, got %d: %s", globalHistorySummaryResp.Code, globalHistorySummaryResp.Body.String())
+	}
+	var globalHistorySummaryPayload struct {
+		HistoryStoreConfigured bool   `json:"history_store_configured"`
+		ServiceName            string `json:"service_name"`
+		Assignee               string `json:"assignee"`
+		AfterEventID           string `json:"after_event_id"`
+		NextCursor             string `json:"next_cursor"`
+		MatchedEvents          int    `json:"matched_events"`
+		TotalEvents            int    `json:"total_events"`
+		DistinctIncidents      int    `json:"distinct_incidents"`
+		ByAction               []struct {
+			Value string `json:"value"`
+			Count int    `json:"count"`
+		} `json:"by_action"`
+		ByAssignee []struct {
+			Value string `json:"value"`
+			Count int    `json:"count"`
+		} `json:"by_assignee"`
+		Incidents []struct {
+			IncidentID   string `json:"incident_id"`
+			EventCount   int    `json:"event_count"`
+			ServiceName  string `json:"service_name"`
+			RoutePath    string `json:"route_path"`
+			Reason       string `json:"reason"`
+			LastAction   string `json:"last_action"`
+			LastAssignee string `json:"last_assignee"`
+		} `json:"incidents"`
+	}
+	if err := json.Unmarshal(globalHistorySummaryResp.Body.Bytes(), &globalHistorySummaryPayload); err != nil {
+		t.Fatalf("failed to decode global incident history summary: %v", err)
+	}
+	if !globalHistorySummaryPayload.HistoryStoreConfigured || globalHistorySummaryPayload.ServiceName != "agent" || globalHistorySummaryPayload.Assignee != "platform-guardrails" || globalHistorySummaryPayload.AfterEventID != openedEventID || globalHistorySummaryPayload.NextCursor != assignedEventID || globalHistorySummaryPayload.MatchedEvents != 1 || globalHistorySummaryPayload.TotalEvents != 1 || globalHistorySummaryPayload.DistinctIncidents != 1 || len(globalHistorySummaryPayload.Incidents) != 1 {
+		t.Fatalf("unexpected global incident history summary response: %+v", globalHistorySummaryPayload)
+	}
+	if len(globalHistorySummaryPayload.ByAction) != 1 || globalHistorySummaryPayload.ByAction[0].Value != "assigned" || globalHistorySummaryPayload.ByAction[0].Count != 1 {
+		t.Fatalf("unexpected global incident history summary action buckets: %+v", globalHistorySummaryPayload.ByAction)
+	}
+	if len(globalHistorySummaryPayload.ByAssignee) != 1 || globalHistorySummaryPayload.ByAssignee[0].Value != "platform-guardrails" || globalHistorySummaryPayload.ByAssignee[0].Count != 1 {
+		t.Fatalf("unexpected global incident history summary assignee buckets: %+v", globalHistorySummaryPayload.ByAssignee)
+	}
+	if globalHistorySummaryPayload.Incidents[0].IncidentID != incidentID || globalHistorySummaryPayload.Incidents[0].EventCount != 1 || globalHistorySummaryPayload.Incidents[0].ServiceName != "agent" || globalHistorySummaryPayload.Incidents[0].RoutePath != "/ai/chat" || globalHistorySummaryPayload.Incidents[0].Reason != "request_content_policy" || globalHistorySummaryPayload.Incidents[0].LastAction != "assigned" || globalHistorySummaryPayload.Incidents[0].LastAssignee != "platform-guardrails" {
+		t.Fatalf("unexpected global incident history summary incident rollup: %+v", globalHistorySummaryPayload.Incidents[0])
+	}
+
+	restartedAPI := NewManagementAPI(gw, logging.NewLogger(false), nil, WithAdminStore(store), WithBackgroundWorkers(false))
+	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents?assigned_to=platform-guardrails", nil)
+	listResp := httptest.NewRecorder()
+	restartedAPI.getGatewayPolicyIncidents(listResp, listReq)
+	if listResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for restarted incident list, got %d: %s", listResp.Code, listResp.Body.String())
+	}
+	var payload struct {
+		TotalIncidents int `json:"total_incidents"`
+		AssignedCount  int `json:"assigned_count"`
+		Incidents      []struct {
+			IncidentID     string `json:"incident_id"`
+			Assigned       bool   `json:"assigned"`
+			AssignedTo     string `json:"assigned_to"`
+			AssignedBy     string `json:"assigned_by"`
+			AssignmentNote string `json:"assignment_note"`
+		} `json:"incidents"`
+	}
+	if err := json.Unmarshal(listResp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode restarted incident list: %v", err)
+	}
+	if payload.TotalIncidents != 1 || payload.AssignedCount != 1 || len(payload.Incidents) != 1 || payload.Incidents[0].IncidentID != incidentID || !payload.Incidents[0].Assigned || payload.Incidents[0].AssignedTo != "platform-guardrails" || payload.Incidents[0].AssignedBy != "ops-lead" || payload.Incidents[0].AssignmentNote != "persisted owner" {
+		t.Fatalf("expected restarted API to load persisted assigned incident, got %+v", payload)
+	}
+
+	_, _, _, persistence := restartedAPI.updateGatewayPolicyAlertIncidentState(nil, time.Now().UTC())
+	if !persistence.Configured || !persistence.persisted() || persistence.SavedCount != 0 || persistence.RemovedCount != 1 || persistence.FailedCount != 0 {
+		t.Fatalf("expected resolution to report one removed persisted incident, got %+v", persistence)
+	}
+	records, err = store.ListJSONRecords(AdminCollectionPolicyIncidents)
+	if err != nil {
+		t.Fatalf("failed to list policy incident records after resolution: %v", err)
+	}
+	if len(records) != 0 {
+		t.Fatalf("expected resolved policy incident record to be removed, got %d records", len(records))
+	}
+
+	resolvedHistoryReq := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/policy-incidents/"+incidentID+"/history?limit=2", nil)
+	resolvedHistoryReq = mux.SetURLVars(resolvedHistoryReq, map[string]string{"id": incidentID})
+	resolvedHistoryResp := httptest.NewRecorder()
+	restartedAPI.getGatewayPolicyIncidentHistory(resolvedHistoryResp, resolvedHistoryReq)
+	if resolvedHistoryResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for resolved incident history, got %d: %s", resolvedHistoryResp.Code, resolvedHistoryResp.Body.String())
+	}
+	var resolvedHistoryPayload struct {
+		TotalEvents int `json:"total_events"`
+		Limit       int `json:"limit"`
+		Events      []struct {
+			Action string `json:"action"`
+			Event  string `json:"event"`
+		} `json:"events"`
+	}
+	if err := json.Unmarshal(resolvedHistoryResp.Body.Bytes(), &resolvedHistoryPayload); err != nil {
+		t.Fatalf("failed to decode resolved incident history: %v", err)
+	}
+	if resolvedHistoryPayload.Limit != 2 || resolvedHistoryPayload.TotalEvents != 2 || len(resolvedHistoryPayload.Events) != 2 {
+		t.Fatalf("expected limited resolved incident history, got %+v", resolvedHistoryPayload)
+	}
+	if resolvedHistoryPayload.Events[0].Action != "assigned" || resolvedHistoryPayload.Events[1].Action != "resolved" || resolvedHistoryPayload.Events[1].Event != "gateway.policy_alert_resolved" {
+		t.Fatalf("unexpected limited resolved history events: %+v", resolvedHistoryPayload.Events)
+	}
+}
+
+func TestSnoozeGatewayPolicyIncidentUpdatesStateAndSuppressesNotify(t *testing.T) {
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("failed to get working directory: %v", err)
+	}
+	tempDir := t.TempDir()
+	if err := os.Chdir(tempDir); err != nil {
+		t.Fatalf("failed to chdir temp dir: %v", err)
+	}
+	defer func() {
+		_ = os.Chdir(wd)
+	}()
+
+	type webhookRecord struct {
+		Event      string
+		IncidentID string
+		SnoozedBy  string
+	}
+	received := make([]webhookRecord, 0, 4)
+	server := newNotificationTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		defer r.Body.Close()
+		var payload map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatalf("failed to decode webhook payload: %v", err)
+		}
+		data, _ := payload["data"].(map[string]interface{})
+		received = append(received, webhookRecord{
+			Event:      strings.TrimSpace(fmt.Sprint(payload["event"])),
+			IncidentID: strings.TrimSpace(fmt.Sprint(data["incident_id"])),
+			SnoozedBy:  strings.TrimSpace(fmt.Sprint(data["snoozed_by"])),
+		})
+		w.WriteHeader(http.StatusOK)
+	})
+	defer server.Close()
+
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080},
+		Security: config.SecurityConfig{
+			NotificationWebhooks: []config.NotificationWebhook{{
+				URL: server.URL,
+				Events: []string{
+					"gateway.policy_alert_snoozed",
+					"gateway.policy_alert_digest",
+					"gateway.policy_alert",
+				},
+			}},
+		},
+		Services: []config.ServiceConfig{{
+			Version: 1,
+			Services: []config.Service{{
+				Name: "agent",
+				Host: "http://agent-default:8080",
+				Routes: []config.RouterConfig{{
+					Path:    "/ai/chat",
+					Methods: []string{"POST"},
+					Backends: []config.Backend{
+						{URLPattern: "/"},
+					},
+				}},
+			}},
+		}},
+	}
+	gw, err := gatewaypkg.NewGateway(gatewaypkg.Dependencies{Config: cfg, Logger: logging.NewLogger(false)}, "test")
+	if err != nil {
+		t.Fatalf("failed to create gateway: %v", err)
+	}
+	routes := cfg.GetAllRoutesFromServices(logging.NewLogger(false))
+	base := time.Now().UTC()
+	gw.RecordPolicyHitForTest(routes[0], "request_content_policy", base.Add(-30*time.Second))
+	gw.RecordPolicyHitForTest(routes[0], "request_content_policy", base.Add(-20*time.Second))
+	gw.RecordPolicyHitForTest(routes[0], "request_content_policy", base.Add(-10*time.Second))
+
+	api := NewManagementAPI(gw, logging.NewLogger(false), nil)
+	summary := gw.PolicyAlertSummaryAt(base, 5*time.Minute, 3)
+	api.updateGatewayPolicyAlertIncidentState(summary.Alerts, base)
+
+	var incidentID string
+	api.queueDigestNotifyMu.Lock()
+	for _, state := range api.policyAlertIncidentState {
+		incidentID = strings.TrimSpace(state.IncidentID)
+		break
+	}
+	api.queueDigestNotifyMu.Unlock()
+	if incidentID == "" {
+		t.Fatalf("expected a created policy incident id")
+	}
+
+	body := strings.NewReader(`{"reviewer":"policy-owner","duration":"15m","note":"muting while canary is active"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/policy-incidents/"+incidentID+"/snooze", body)
+	req = mux.SetURLVars(req, map[string]string{"id": incidentID})
+	resp := httptest.NewRecorder()
+	api.snoozeGatewayPolicyIncident(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var snoozePayload struct {
+		Success bool `json:"success"`
+		Data    struct {
+			IncidentID string `json:"incident_id"`
+			Snoozed    bool   `json:"snoozed"`
+			SnoozedBy  string `json:"snoozed_by"`
+			SnoozeNote string `json:"snooze_note"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &snoozePayload); err != nil {
+		t.Fatalf("failed to decode snooze response: %v", err)
+	}
+	if !snoozePayload.Success || snoozePayload.Data.IncidentID != incidentID || !snoozePayload.Data.Snoozed || snoozePayload.Data.SnoozedBy != "policy-owner" || snoozePayload.Data.SnoozeNote != "muting while canary is active" {
+		t.Fatalf("unexpected snooze response payload: %+v", snoozePayload)
+	}
+
+	received = received[:0]
+	notifyReq := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/policy-alerts/notify?window=5m&min_count=3", nil)
+	notifyResp := httptest.NewRecorder()
+	api.notifyGatewayPolicyAlerts(notifyResp, notifyReq)
+
+	if notifyResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 from notify, got %d: %s", notifyResp.Code, notifyResp.Body.String())
+	}
+	var notifyPayload struct {
+		TotalAlerts      int `json:"total_alerts"`
+		DigestDeliveries int `json:"digest_deliveries"`
+		AlertDeliveries  int `json:"alert_deliveries"`
+	}
+	if err := json.Unmarshal(notifyResp.Body.Bytes(), &notifyPayload); err != nil {
+		t.Fatalf("failed to decode notify response: %v", err)
+	}
+	if notifyPayload.TotalAlerts != 0 || notifyPayload.DigestDeliveries != 0 || notifyPayload.AlertDeliveries != 0 {
+		t.Fatalf("expected snoozed incident to suppress policy alert notifications, got %+v", notifyPayload)
+	}
+	if len(received) != 0 {
+		t.Fatalf("expected no policy alert webhooks while snoozed, got %+v", received)
 	}
 }
 

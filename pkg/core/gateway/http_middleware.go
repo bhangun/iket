@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/bhangun/iket/pkg/core/authcontext"
@@ -14,10 +15,12 @@ func AccessLogMiddleware(g *Gateway, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rw := &responseWriter{ResponseWriter: w, statusCode: http.StatusOK}
-		clientIP := getIP(r)
-		ctx := withClientIP(r.Context(), clientIP)
+		ctx := g.enrichClientContext(r)
+		req := r.WithContext(ctx)
+		clientIP := GetClientIP(req)
+		geoIP, _ := GetGeoIP(req)
 
-		next.ServeHTTP(rw, r.WithContext(ctx))
+		next.ServeHTTP(rw, req)
 
 		duration := time.Since(start).Seconds()
 		g.logger.Info("HTTP request",
@@ -25,12 +28,40 @@ func AccessLogMiddleware(g *Gateway, next http.Handler) http.Handler {
 			logging.String("path", r.URL.Path),
 			logging.String("remote_addr", r.RemoteAddr),
 			logging.String("client_ip", clientIP),
+			logging.String("geo_country", geoIP.Country),
+			logging.String("geo_region", geoIP.Region),
+			logging.String("geo_source", geoIP.Source),
+			logging.String("agent_action_id", resolvedAgentActionID(r)),
 			logging.String("user_agent", r.UserAgent()),
 			logging.Int("status_code", rw.statusCode),
 			logging.Float64("duration", duration),
 			logging.Int("content_length", rw.length),
 		)
 	})
+}
+
+func (g *Gateway) clientContextMiddleware() func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := g.enrichClientContext(r)
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}
+
+func (g *Gateway) enrichClientContext(r *http.Request) context.Context {
+	ctx := r.Context()
+	if strings.TrimSpace(GetClientIP(r)) == "" {
+		ctx = withClientIP(ctx, getIP(r))
+	}
+
+	enriched := r.WithContext(ctx)
+	if _, ok := GetGeoIP(enriched); !ok {
+		if geoIP, found := g.resolveGeoIP(enriched); found {
+			ctx = withGeoIP(ctx, geoIP)
+		}
+	}
+	return ctx
 }
 
 func (g *Gateway) routeContextMiddleware() func(http.Handler) http.Handler {
@@ -72,6 +103,7 @@ func (g *Gateway) loggingMiddleware() func(http.Handler) http.Handler {
 			start := time.Now()
 			wrapped := &responseWriter{ResponseWriter: w, statusCode: http.StatusOK}
 			clientIP := GetClientIP(r)
+			geoIP, _ := GetGeoIP(r)
 
 			next.ServeHTTP(wrapped, r)
 
@@ -83,7 +115,11 @@ func (g *Gateway) loggingMiddleware() func(http.Handler) http.Handler {
 				logging.String("service_name", serviceNameForLog(g, r)),
 				logging.String("remote_addr", r.RemoteAddr),
 				logging.String("client_ip", clientIP),
+				logging.String("geo_country", geoIP.Country),
+				logging.String("geo_region", geoIP.Region),
+				logging.String("geo_source", geoIP.Source),
 				logging.String("request_id", GetRequestID(r)),
+				logging.String("agent_action_id", resolvedAgentActionID(r)),
 				logging.String("user_agent", r.UserAgent()),
 				logging.Int("status_code", wrapped.statusCode),
 				logging.Duration("duration", duration),

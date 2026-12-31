@@ -9,18 +9,24 @@ import (
 )
 
 type policyHitRuntimeState struct {
-	Total     int
-	ByReason  map[string]int
-	ByRoute   map[string]policyHitRouteRuntimeState
-	Events    []policyHitEvent
-	UpdatedAt time.Time
+	Total             int
+	ByReason          map[string]int
+	ByReasonFirstSeen map[string]time.Time
+	ByReasonLastSeen  map[string]time.Time
+	ByRoute           map[string]policyHitRouteRuntimeState
+	Events            []policyHitEvent
+	UpdatedAt         time.Time
 }
 
 type policyHitRouteRuntimeState struct {
-	ServiceName string
-	RoutePath   string
-	Total       int
-	ByReason    map[string]int
+	ServiceName       string
+	RoutePath         string
+	Total             int
+	ByReason          map[string]int
+	ByReasonFirstSeen map[string]time.Time
+	ByReasonLastSeen  map[string]time.Time
+	FirstSeenAt       time.Time
+	LastSeenAt        time.Time
 }
 
 type policyHitEvent struct {
@@ -31,34 +37,59 @@ type policyHitEvent struct {
 }
 
 type PolicyHitReasonSummary struct {
-	Reason string `json:"reason"`
-	Count  int    `json:"count"`
+	Reason      string    `json:"reason"`
+	Count       int       `json:"count"`
+	Audit       bool      `json:"audit,omitempty"`
+	FirstSeenAt time.Time `json:"first_seen_at,omitempty"`
+	LastSeenAt  time.Time `json:"last_seen_at,omitempty"`
 }
 
 type PolicyHitRouteSummary struct {
-	ServiceName string         `json:"service_name,omitempty"`
-	RoutePath   string         `json:"route_path"`
-	Total       int            `json:"total"`
-	ByReason    map[string]int `json:"by_reason,omitempty"`
+	ServiceName   string         `json:"service_name,omitempty"`
+	RoutePath     string         `json:"route_path"`
+	Total         int            `json:"total"`
+	EnforcedTotal int            `json:"enforced_total"`
+	AuditTotal    int            `json:"audit_total"`
+	ByReason      map[string]int `json:"by_reason,omitempty"`
+	FirstSeenAt   time.Time      `json:"first_seen_at,omitempty"`
+	LastSeenAt    time.Time      `json:"last_seen_at,omitempty"`
 }
 
 type PolicyHitSummary struct {
-	Total     int                      `json:"total"`
-	Reasons   []PolicyHitReasonSummary `json:"reasons,omitempty"`
-	Routes    []PolicyHitRouteSummary  `json:"routes,omitempty"`
-	UpdatedAt time.Time                `json:"updated_at,omitempty"`
+	Total         int                      `json:"total"`
+	EnforcedTotal int                      `json:"enforced_total"`
+	AuditTotal    int                      `json:"audit_total"`
+	Reasons       []PolicyHitReasonSummary `json:"reasons,omitempty"`
+	Routes        []PolicyHitRouteSummary  `json:"routes,omitempty"`
+	UpdatedAt     time.Time                `json:"updated_at,omitempty"`
 }
 
 type PolicyHitWindowSummary struct {
 	Window         string                   `json:"window"`
 	WindowSeconds  int64                    `json:"window_seconds"`
 	Total          int                      `json:"total"`
+	EnforcedTotal  int                      `json:"enforced_total"`
+	AuditTotal     int                      `json:"audit_total"`
 	Reasons        []PolicyHitReasonSummary `json:"reasons,omitempty"`
 	Routes         []PolicyHitRouteSummary  `json:"routes,omitempty"`
 	Since          time.Time                `json:"since,omitempty"`
 	TopReason      string                   `json:"top_reason,omitempty"`
 	TopRoutePath   string                   `json:"top_route_path,omitempty"`
 	TopServiceName string                   `json:"top_service_name,omitempty"`
+}
+
+const (
+	PolicyHitModeAll      = "all"
+	PolicyHitModeEnforced = "enforced"
+	PolicyHitModeAudit    = "audit"
+)
+
+type PolicyHitOptions struct {
+	Mode        string
+	ServiceName string
+	RoutePath   string
+	Reason      string
+	MinCount    int
 }
 
 type PolicyAlert struct {
@@ -77,6 +108,10 @@ type PolicyAlertSummary struct {
 	TotalAlerts   int            `json:"total_alerts"`
 	BySeverity    map[string]int `json:"by_severity,omitempty"`
 	Alerts        []PolicyAlert  `json:"alerts,omitempty"`
+}
+
+type PolicyAlertOptions struct {
+	IncludeAudit bool
 }
 
 func (g *Gateway) RecordPolicyHit(route config.RouterConfig, reason string) {
@@ -101,19 +136,37 @@ func (g *Gateway) recordPolicyHitAt(route config.RouterConfig, reason string, oc
 	if g.policyState.ByReason == nil {
 		g.policyState.ByReason = make(map[string]int)
 	}
+	if g.policyState.ByReasonFirstSeen == nil {
+		g.policyState.ByReasonFirstSeen = make(map[string]time.Time)
+	}
+	if g.policyState.ByReasonLastSeen == nil {
+		g.policyState.ByReasonLastSeen = make(map[string]time.Time)
+	}
 	if g.policyState.ByRoute == nil {
 		g.policyState.ByRoute = make(map[string]policyHitRouteRuntimeState)
 	}
 	g.policyState.Total++
 	g.policyState.ByReason[reason]++
+	g.policyState.ByReasonFirstSeen[reason] = earliestPolicyHitTime(g.policyState.ByReasonFirstSeen[reason], occurredAt)
+	g.policyState.ByReasonLastSeen[reason] = latestPolicyHitTime(g.policyState.ByReasonLastSeen[reason], occurredAt)
 	entry := g.policyState.ByRoute[routeKey]
 	if entry.ByReason == nil {
 		entry.ByReason = make(map[string]int)
+	}
+	if entry.ByReasonFirstSeen == nil {
+		entry.ByReasonFirstSeen = make(map[string]time.Time)
+	}
+	if entry.ByReasonLastSeen == nil {
+		entry.ByReasonLastSeen = make(map[string]time.Time)
 	}
 	entry.ServiceName = serviceName
 	entry.RoutePath = routePath
 	entry.Total++
 	entry.ByReason[reason]++
+	entry.ByReasonFirstSeen[reason] = earliestPolicyHitTime(entry.ByReasonFirstSeen[reason], occurredAt)
+	entry.ByReasonLastSeen[reason] = latestPolicyHitTime(entry.ByReasonLastSeen[reason], occurredAt)
+	entry.FirstSeenAt = earliestPolicyHitTime(entry.FirstSeenAt, occurredAt)
+	entry.LastSeenAt = latestPolicyHitTime(entry.LastSeenAt, occurredAt)
 	g.policyState.ByRoute[routeKey] = entry
 	g.policyState.Events = append(g.policyState.Events, policyHitEvent{
 		ServiceName: serviceName,
@@ -126,17 +179,86 @@ func (g *Gateway) recordPolicyHitAt(route config.RouterConfig, reason string, oc
 }
 
 func (g *Gateway) PolicyHitSummary() PolicyHitSummary {
+	return g.PolicyHitSummaryWithOptions(PolicyHitOptions{})
+}
+
+func (g *Gateway) PolicyHitSummaryWithOptions(options PolicyHitOptions) PolicyHitSummary {
 	g.policyStateMu.RLock()
 	defer g.policyStateMu.RUnlock()
 
+	mode := NormalizePolicyHitMode(options.Mode)
+	serviceNameFilter := strings.TrimSpace(options.ServiceName)
+	routePathFilter := strings.TrimSpace(options.RoutePath)
+	reasonFilter := strings.TrimSpace(options.Reason)
+	minCount := normalizePolicyHitMinCount(options.MinCount)
 	summary := PolicyHitSummary{
-		Total:     g.policyState.Total,
 		UpdatedAt: g.policyState.UpdatedAt,
 	}
-	for reason, count := range g.policyState.ByReason {
+	reasons := make(map[string]int)
+	reasonFirstSeen := make(map[string]time.Time)
+	reasonLastSeen := make(map[string]time.Time)
+	for _, entry := range g.policyState.ByRoute {
+		if !policyHitRouteMatchesFilters(entry, serviceNameFilter, routePathFilter) {
+			continue
+		}
+		copyReasons := make(map[string]int, len(entry.ByReason))
+		routeTotal := 0
+		routeEnforcedTotal := 0
+		routeAuditTotal := 0
+		var routeFirstSeen time.Time
+		var routeLastSeen time.Time
+		for reason, count := range entry.ByReason {
+			if !policyHitReasonMatchesFilters(reason, mode, reasonFilter) {
+				continue
+			}
+			copyReasons[reason] = count
+			reasons[reason] += count
+			firstSeen := entry.ByReasonFirstSeen[reason]
+			lastSeen := entry.ByReasonLastSeen[reason]
+			reasonFirstSeen[reason] = earliestPolicyHitTime(reasonFirstSeen[reason], firstSeen)
+			reasonLastSeen[reason] = latestPolicyHitTime(reasonLastSeen[reason], lastSeen)
+			routeFirstSeen = earliestPolicyHitTime(routeFirstSeen, firstSeen)
+			routeLastSeen = latestPolicyHitTime(routeLastSeen, lastSeen)
+			routeTotal += count
+			if isAuditPolicyHitReason(reason) {
+				routeAuditTotal += count
+			} else {
+				routeEnforcedTotal += count
+			}
+		}
+		if routeTotal == 0 {
+			continue
+		}
+		if routeTotal >= minCount {
+			summary.Routes = append(summary.Routes, PolicyHitRouteSummary{
+				ServiceName:   entry.ServiceName,
+				RoutePath:     entry.RoutePath,
+				Total:         routeTotal,
+				EnforcedTotal: routeEnforcedTotal,
+				AuditTotal:    routeAuditTotal,
+				ByReason:      copyReasons,
+				FirstSeenAt:   routeFirstSeen,
+				LastSeenAt:    routeLastSeen,
+			})
+		}
+	}
+	for reason, count := range reasons {
+		audit := isAuditPolicyHitReason(reason)
+		summary.Total += count
+		if audit {
+			summary.AuditTotal += count
+		} else {
+			summary.EnforcedTotal += count
+		}
+		if count < minCount {
+			continue
+		}
 		summary.Reasons = append(summary.Reasons, PolicyHitReasonSummary{
-			Reason: reason,
-			Count:  count,
+			Reason:      reason,
+			Count:       count,
+			Audit:       audit,
+			FirstSeenAt: reasonFirstSeen[reason],
+			LastSeenAt:  reasonLastSeen[reason],
 		})
 	}
 	sort.Slice(summary.Reasons, func(i, j int) bool {
@@ -145,18 +267,6 @@ func (g *Gateway) PolicyHitSummary() PolicyHitSummary {
 		}
 		return summary.Reasons[i].Count > summary.Reasons[j].Count
 	})
-	for _, entry := range g.policyState.ByRoute {
-		copyReasons := make(map[string]int, len(entry.ByReason))
-		for reason, count := range entry.ByReason {
-			copyReasons[reason] = count
-		}
-		summary.Routes = append(summary.Routes, PolicyHitRouteSummary{
-			ServiceName: entry.ServiceName,
-			RoutePath:   entry.RoutePath,
-			Total:       entry.Total,
-			ByReason:    copyReasons,
-		})
-	}
 	sort.Slice(summary.Routes, func(i, j int) bool {
 		if summary.Routes[i].Total == summary.Routes[j].Total {
 			if summary.Routes[i].ServiceName == summary.Routes[j].ServiceName {
@@ -170,9 +280,18 @@ func (g *Gateway) PolicyHitSummary() PolicyHitSummary {
 }
 
 func (g *Gateway) PolicyHitWindowSummary(window time.Duration) PolicyHitWindowSummary {
+	return g.PolicyHitWindowSummaryWithOptions(window, PolicyHitOptions{})
+}
+
+func (g *Gateway) PolicyHitWindowSummaryWithOptions(window time.Duration, options PolicyHitOptions) PolicyHitWindowSummary {
 	g.policyStateMu.RLock()
 	defer g.policyStateMu.RUnlock()
 
+	mode := NormalizePolicyHitMode(options.Mode)
+	serviceNameFilter := strings.TrimSpace(options.ServiceName)
+	routePathFilter := strings.TrimSpace(options.RoutePath)
+	reasonFilter := strings.TrimSpace(options.Reason)
+	minCount := normalizePolicyHitMinCount(options.MinCount)
 	if window <= 0 {
 		window = 5 * time.Minute
 	}
@@ -184,13 +303,28 @@ func (g *Gateway) PolicyHitWindowSummary(window time.Duration) PolicyHitWindowSu
 		Since:         since,
 	}
 	reasons := make(map[string]int)
+	reasonFirstSeen := make(map[string]time.Time)
+	reasonLastSeen := make(map[string]time.Time)
 	routes := make(map[string]PolicyHitRouteSummary)
 	for _, event := range g.policyState.Events {
 		if event.OccurredAt.Before(since) {
 			continue
 		}
+		if !policyHitEventMatchesFilters(event, serviceNameFilter, routePathFilter) {
+			continue
+		}
+		if !policyHitReasonMatchesFilters(event.Reason, mode, reasonFilter) {
+			continue
+		}
 		summary.Total++
+		if isAuditPolicyHitReason(event.Reason) {
+			summary.AuditTotal++
+		} else {
+			summary.EnforcedTotal++
+		}
 		reasons[event.Reason]++
+		reasonFirstSeen[event.Reason] = earliestPolicyHitTime(reasonFirstSeen[event.Reason], event.OccurredAt)
+		reasonLastSeen[event.Reason] = latestPolicyHitTime(reasonLastSeen[event.Reason], event.OccurredAt)
 		key := event.ServiceName + "|" + event.RoutePath
 		entry := routes[key]
 		if entry.ByReason == nil {
@@ -199,11 +333,27 @@ func (g *Gateway) PolicyHitWindowSummary(window time.Duration) PolicyHitWindowSu
 		entry.ServiceName = event.ServiceName
 		entry.RoutePath = event.RoutePath
 		entry.Total++
+		if isAuditPolicyHitReason(event.Reason) {
+			entry.AuditTotal++
+		} else {
+			entry.EnforcedTotal++
+		}
 		entry.ByReason[event.Reason]++
+		entry.FirstSeenAt = earliestPolicyHitTime(entry.FirstSeenAt, event.OccurredAt)
+		entry.LastSeenAt = latestPolicyHitTime(entry.LastSeenAt, event.OccurredAt)
 		routes[key] = entry
 	}
 	for reason, count := range reasons {
-		summary.Reasons = append(summary.Reasons, PolicyHitReasonSummary{Reason: reason, Count: count})
+		if count < minCount {
+			continue
+		}
+		summary.Reasons = append(summary.Reasons, PolicyHitReasonSummary{
+			Reason:      reason,
+			Count:       count,
+			Audit:       isAuditPolicyHitReason(reason),
+			FirstSeenAt: reasonFirstSeen[reason],
+			LastSeenAt:  reasonLastSeen[reason],
+		})
 	}
 	sort.Slice(summary.Reasons, func(i, j int) bool {
 		if summary.Reasons[i].Count == summary.Reasons[j].Count {
@@ -215,6 +365,9 @@ func (g *Gateway) PolicyHitWindowSummary(window time.Duration) PolicyHitWindowSu
 		summary.TopReason = summary.Reasons[0].Reason
 	}
 	for _, entry := range routes {
+		if entry.Total < minCount {
+			continue
+		}
 		summary.Routes = append(summary.Routes, entry)
 	}
 	sort.Slice(summary.Routes, func(i, j int) bool {
@@ -237,7 +390,15 @@ func (g *Gateway) PolicyAlertSummary(window time.Duration, minCount int) PolicyA
 	return g.PolicyAlertSummaryAt(time.Now().UTC(), window, minCount)
 }
 
+func (g *Gateway) PolicyAlertSummaryWithOptions(window time.Duration, minCount int, options PolicyAlertOptions) PolicyAlertSummary {
+	return g.PolicyAlertSummaryAtWithOptions(time.Now().UTC(), window, minCount, options)
+}
+
 func (g *Gateway) PolicyAlertSummaryAt(now time.Time, window time.Duration, minCount int) PolicyAlertSummary {
+	return g.PolicyAlertSummaryAtWithOptions(now, window, minCount, PolicyAlertOptions{})
+}
+
+func (g *Gateway) PolicyAlertSummaryAtWithOptions(now time.Time, window time.Duration, minCount int, options PolicyAlertOptions) PolicyAlertSummary {
 	g.policyStateMu.RLock()
 	defer g.policyStateMu.RUnlock()
 
@@ -260,6 +421,9 @@ func (g *Gateway) PolicyAlertSummaryAt(now time.Time, window time.Duration, minC
 	grouped := make(map[string]*counter)
 	for _, event := range g.policyState.Events {
 		if event.OccurredAt.Before(since) {
+			continue
+		}
+		if !options.IncludeAudit && isAuditPolicyHitReason(event.Reason) {
 			continue
 		}
 		key := event.ServiceName + "|" + event.RoutePath + "|" + event.Reason
@@ -317,6 +481,88 @@ func (g *Gateway) PolicyAlertSummaryAt(now time.Time, window time.Duration, minC
 	})
 	summary.TotalAlerts = len(summary.Alerts)
 	return summary
+}
+
+func isAuditPolicyHitReason(reason string) bool {
+	return strings.HasSuffix(strings.ToLower(strings.TrimSpace(reason)), "_audit")
+}
+
+func NormalizePolicyHitMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", PolicyHitModeAll:
+		return PolicyHitModeAll
+	case PolicyHitModeEnforced:
+		return PolicyHitModeEnforced
+	case PolicyHitModeAudit:
+		return PolicyHitModeAudit
+	default:
+		return strings.ToLower(strings.TrimSpace(mode))
+	}
+}
+
+func normalizePolicyHitMinCount(minCount int) int {
+	if minCount <= 0 {
+		return 1
+	}
+	return minCount
+}
+
+func policyHitReasonMatchesMode(reason string, mode string) bool {
+	switch NormalizePolicyHitMode(mode) {
+	case PolicyHitModeAudit:
+		return isAuditPolicyHitReason(reason)
+	case PolicyHitModeEnforced:
+		return !isAuditPolicyHitReason(reason)
+	default:
+		return true
+	}
+}
+
+func policyHitReasonMatchesFilters(reason string, mode string, reasonFilter string) bool {
+	if strings.TrimSpace(reasonFilter) != "" && strings.TrimSpace(reason) != strings.TrimSpace(reasonFilter) {
+		return false
+	}
+	return policyHitReasonMatchesMode(reason, mode)
+}
+
+func policyHitRouteMatchesFilters(entry policyHitRouteRuntimeState, serviceNameFilter string, routePathFilter string) bool {
+	if strings.TrimSpace(serviceNameFilter) != "" && strings.TrimSpace(entry.ServiceName) != strings.TrimSpace(serviceNameFilter) {
+		return false
+	}
+	if strings.TrimSpace(routePathFilter) != "" && strings.TrimSpace(entry.RoutePath) != strings.TrimSpace(routePathFilter) {
+		return false
+	}
+	return true
+}
+
+func policyHitEventMatchesFilters(event policyHitEvent, serviceNameFilter string, routePathFilter string) bool {
+	if strings.TrimSpace(serviceNameFilter) != "" && strings.TrimSpace(event.ServiceName) != strings.TrimSpace(serviceNameFilter) {
+		return false
+	}
+	if strings.TrimSpace(routePathFilter) != "" && strings.TrimSpace(event.RoutePath) != strings.TrimSpace(routePathFilter) {
+		return false
+	}
+	return true
+}
+
+func earliestPolicyHitTime(current time.Time, candidate time.Time) time.Time {
+	if candidate.IsZero() {
+		return current
+	}
+	if current.IsZero() || candidate.Before(current) {
+		return candidate
+	}
+	return current
+}
+
+func latestPolicyHitTime(current time.Time, candidate time.Time) time.Time {
+	if candidate.IsZero() {
+		return current
+	}
+	if current.IsZero() || candidate.After(current) {
+		return candidate
+	}
+	return current
 }
 
 func (g *Gateway) trimPolicyHitEventsLocked(now time.Time) {
