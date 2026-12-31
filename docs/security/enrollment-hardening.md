@@ -68,6 +68,21 @@ turning an uncertain issuance into a reusable credential.
 
 ## Storage and high availability
 
+Creating enrollment tokens is also quota-sensitive: the active-token count and
+new record write must be one serialized operation. Iket uses an atomic
+`.quota.lock` directory in the enrollment-token directory to coordinate token
+creators across processes. The lock is held only while listing active records
+and persisting the new record. If the lock cannot be acquired within five
+seconds, creation fails closed rather than bypassing the configured quota.
+
+The lock is deliberately never stolen based on age. If a process is terminated
+while holding it, an operator must first verify that no Iket process is still
+performing the protected operation, then remove the stale `.quota.lock`
+directory. Do not remove a lock merely because it is old. This coordination
+requires a filesystem that provides atomic directory creation for all
+participating processes; validate that property for the actual shared storage
+before using multiple replicas.
+
 Enrollment records are stored under Iket's configured enrollment-token
 directory with restrictive directory and file permissions. The one-time claim
 is durable across process restarts.

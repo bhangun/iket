@@ -16,6 +16,39 @@ import (
 	coreerrors "github.com/bhangun/iket/pkg/core/errors"
 )
 
+const enrollmentTokenQuotaLockWait = 5 * time.Second
+
+// withEnrollmentTokenStoreLock serializes quota-sensitive token operations
+// across processes sharing the same local token directory. The lock is an
+// atomically-created directory; it is never stolen based on age because doing
+// so could allow two writers into the critical section after a pause or clock
+// adjustment. A crashed holder therefore fails closed until an operator
+// verifies the holder is gone and removes the stale .quota.lock directory.
+func withEnrollmentTokenStoreLock(dir string, operation func() error) error {
+	if operation == nil {
+		return fmt.Errorf("enrollment token store operation is nil")
+	}
+	if err := ensurePrivateSnapshotDir(dir); err != nil {
+		return err
+	}
+	lockPath := filepath.Join(dir, ".quota.lock")
+	deadline := time.Now().Add(enrollmentTokenQuotaLockWait)
+	for {
+		err := os.Mkdir(lockPath, 0700)
+		if err == nil {
+			defer os.Remove(lockPath)
+			return operation()
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("acquire enrollment token quota lock: %w", err)
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("enrollment token quota lock is busy; verify no writer is active before removing %s", lockPath)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 type enrollmentTokenRecord struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
