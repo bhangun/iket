@@ -408,3 +408,64 @@ func TestProxyBackendCandidatesWaitForInitialActiveHealthProbe(t *testing.T) {
 		t.Fatalf("healthy backend was not selected: status=%d calls=%d", secondWriter.Code, dataPlaneCalls.Load())
 	}
 }
+
+
+func TestProxyBackendCandidatesSkipsLatencyOutlier(t *testing.T) {
+	var excludedCalls, healthyCalls atomic.Int32
+	excluded := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		excludedCalls.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer excluded.Close()
+	healthy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		healthyCalls.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer healthy.Close()
+
+	plugin := newBackendPoolTestPlugin(t)
+	policy := backendpool.OutlierPolicy{LatencyThreshold: 10*time.Millisecond, ConsecutiveSlowResponses: 1, Cooldown: time.Minute}
+	plugin.outlierPolicy = policy
+	backends := []backendpool.Backend{
+		{ID:"slow-backend", Endpoint:excluded.URL, Weight:100},
+		{ID:"healthy-backend", Endpoint:healthy.URL, Weight:1},
+	}
+	if err := plugin.backendOutliers.Reconcile(backends); err != nil { t.Fatal(err) }
+	if _, err := plugin.backendOutliers.Observe(backends[0], 20*time.Millisecond, policy); err != nil { t.Fatal(err) }
+
+	ctx := engine.NewExecutionContext(context.Background(), "outlier-skip", "", "route")
+	writer := httptest.NewRecorder()
+	selected, err := plugin.proxyBackendCandidates(ctx, writer, httptest.NewRequest(http.MethodGet, "/items", nil), backends)
+	if err != nil { t.Fatalf("proxyBackendCandidates: %v", err) }
+	if selected != healthy.URL || excludedCalls.Load() != 0 || healthyCalls.Load() != 1 {
+		t.Fatalf("selected=%q excluded_calls=%d healthy_calls=%d", selected, excludedCalls.Load(), healthyCalls.Load())
+	}
+}
+
+func TestInitializeConfiguresLatencyOutlierPolicy(t *testing.T) {
+	plugin := NewUpstreamProxyPlugin(logging.NewLogger(false))
+	defer func() { _ = plugin.Close() }()
+	if err := plugin.Initialize(map[string]interface{}{
+		"outlier_latency_threshold":"250ms",
+		"outlier_consecutive_slow_responses":float64(4),
+		"outlier_cooldown":"20s",
+	}); err != nil { t.Fatalf("Initialize: %v", err) }
+	if plugin.outlierPolicy.LatencyThreshold != 250*time.Millisecond ||
+		plugin.outlierPolicy.ConsecutiveSlowResponses != 4 ||
+		plugin.outlierPolicy.Cooldown != 20*time.Second {
+		t.Fatalf("unexpected outlier policy: %#v", plugin.outlierPolicy)
+	}
+}
+
+func TestInitializeRejectsInvalidLatencyOutlierPolicy(t *testing.T) {
+	for _, config := range []map[string]interface{}{
+		{"outlier_latency_threshold":"-1s"},
+		{"outlier_consecutive_slow_responses":float64(0)},
+		{"outlier_cooldown":"0s"},
+	} {
+		plugin := NewUpstreamProxyPlugin(logging.NewLogger(false))
+		err := plugin.Initialize(config)
+		_ = plugin.Close()
+		if err == nil { t.Fatalf("Initialize(%#v) accepted invalid outlier policy", config) }
+	}
+}
