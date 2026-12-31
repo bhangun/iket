@@ -56,7 +56,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: iket-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: dist/iket-${{ matrix.goos }}-${{ matrix.goarch }}*
+          path: |
+            dist/iket-${{ matrix.goos }}-${{ matrix.goarch }}*
+            dist/iket-server-${{ matrix.goos }}-${{ matrix.goarch }}*
 
   create-release:
     name: Create GitHub Release
