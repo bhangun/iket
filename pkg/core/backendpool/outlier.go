@@ -209,10 +209,13 @@ func normalizeOutlierPolicy(policy OutlierPolicy) (OutlierPolicy, error) {
 }
 
 func snapshotOutlier(id string, entry outlierEntry, now time.Time) OutlierSnapshot {
-	var total time.Duration
-	for i:=0; i<entry.sampleCount; i++ { total += entry.samples[i] }
 	average := time.Duration(0)
-	if entry.sampleCount > 0 { average = total / time.Duration(entry.sampleCount) }
+	for i := 0; i < entry.sampleCount; i++ {
+		// Incremental averaging avoids overflowing time.Duration when a
+		// bounded window contains unusually large but valid observations.
+		sample := entry.samples[i]
+		average += (sample - average) / time.Duration(i+1)
+	}
 	return OutlierSnapshot{
 		BackendID:id, Samples:entry.sampleCount, LastLatency:entry.lastLatency,
 		AverageLatency:average, ConsecutiveSlowResponses:entry.consecutiveSlow,
