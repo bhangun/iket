@@ -27,6 +27,31 @@ func (s *http3TransportStub) SetQUICHeaders(h http.Header) error {
 	return nil
 }
 
+func TestGetIPUsesDirectPeerAndIgnoresForwardedHeaders(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "http://gateway.local/api/v1/enroll", nil)
+	req.RemoteAddr = "192.0.2.10:4321"
+	req.Header.Set("X-Forwarded-For", "198.51.100.77")
+	req.Header.Set("X-Real-IP", "203.0.113.8")
+	req.Header.Set("Proxy-Client-IP", "203.0.113.9")
+
+	if got := getIP(req); got != "192.0.2.10" {
+		t.Fatalf("getIP() = %q, want direct peer address 192.0.2.10", got)
+	}
+}
+
+func TestGetIPSupportsIPv6PeerAndUnsplitAddress(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "http://gateway.local/", nil)
+	req.RemoteAddr = "[2001:db8::10]:443"
+	if got := getIP(req); got != "2001:db8::10" {
+		t.Fatalf("IPv6 getIP() = %q, want 2001:db8::10", got)
+	}
+
+	req.RemoteAddr = "not-an-ip-peer"
+	if got := getIP(req); got != "not-an-ip-peer" {
+		t.Fatalf("fallback getIP() = %q, want raw peer value", got)
+	}
+}
+
 func TestWrapHandlerWithHTTP3AdvertisementOnlyAddsAltSvcForTLSRequests(t *testing.T) {
 	wrapped := wrapHandlerWithHTTP3Advertisement(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
