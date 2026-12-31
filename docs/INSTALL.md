@@ -8,7 +8,7 @@ Get up and running in seconds with our ultimate installer:
 
 **Full Gateway Setup:**
 
-The full installer requires an explicit bootstrap password. Generate a unique value and export it before running the installer; the installer rejects missing or weak values and writes the generated server configuration with private file permissions.
+For a new full installation, the installer validates the bootstrap password during preflight—before dependency installation, downloads, or filesystem changes. An existing `~/.iket/config.yaml` is preserved and does not require a new bootstrap password. The full installer requires an explicit bootstrap password. Generate a unique value and export it before running the installer; the installer rejects missing or weak values and writes the generated server configuration with private file permissions.
 
 ```bash
 export IKET_ADMIN_PASSWORD="$(openssl rand -base64 32)"

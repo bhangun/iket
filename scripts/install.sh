@@ -72,6 +72,20 @@ parse_args() {
     done
 }
 
+validate_bootstrap_password() {
+    if [ "${CLI_ONLY}" = true ] || [ -f "$CONFIG_DIR/config.yaml" ]; then
+        return 0
+    fi
+    if [ -z "${IKET_ADMIN_PASSWORD:-}" ]; then
+        print_error "IKET_ADMIN_PASSWORD is required for a new full installation. Export a unique password of at least 16 characters before running the installer."
+        return 1
+    fi
+    if [ "${#IKET_ADMIN_PASSWORD}" -lt 16 ] || [[ "$IKET_ADMIN_PASSWORD" =~ [[:cntrl:]] ]]; then
+        print_error "IKET_ADMIN_PASSWORD must contain at least 16 characters and no control characters."
+        return 1
+    fi
+}
+
 # 1. Detect Platform
 detect_platform() {
     print_step "Detecting Platform"
@@ -93,6 +107,8 @@ detect_platform() {
 
 # 2. Check & Install Prerequisites
 preflight_checks() {
+    # Reject invalid bootstrap input before installing dependencies, downloading binaries, or writing files.
+    validate_bootstrap_password || exit 1
     print_step "Checking Dependencies"
 
     local tools=()
@@ -332,13 +348,8 @@ setup_security() {
     umask 077
     local yaml_admin_password=""
     if [ "$CLI_ONLY" != true ]; then
-        if [ -z "${IKET_ADMIN_PASSWORD:-}" ]; then
-            print_error "IKET_ADMIN_PASSWORD is required for a full installation. Export a unique password of at least 16 characters before running the installer."
-            exit 1
-        fi
-        if [ "${#IKET_ADMIN_PASSWORD}" -lt 16 ] || [[ "$IKET_ADMIN_PASSWORD" =~ [[:cntrl:]] ]]; then
-            print_error "IKET_ADMIN_PASSWORD must contain at least 16 characters and no control characters."
-            exit 1
+        if [ -n "${IKET_ADMIN_PASSWORD:-}" ]; then
+            validate_bootstrap_password || exit 1
         fi
         yaml_admin_password=${IKET_ADMIN_PASSWORD//\\/\\\\}
         yaml_admin_password=${yaml_admin_password//\"/\\\"}
@@ -495,4 +506,6 @@ main() {
     echo -e "${PURPLE}Enjoy your secure gateway!${NC}"
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi
