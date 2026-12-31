@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/bhangun/iket/pkg/core/backendpool"
 	"github.com/bhangun/iket/pkg/core/engine"
@@ -80,8 +81,10 @@ func (p *UpstreamProxyPlugin) proxyBackendCandidates(
 	registry := p.backendHealth
 	checker := p.activeHealth
 	policy := p.healthPolicy
+	outliers := p.backendOutliers
+	outlierPolicy := p.outlierPolicy
 	p.mu.RUnlock()
-	if selector == nil || registry == nil {
+	if selector == nil || registry == nil || outliers == nil {
 		return "", fmt.Errorf("backend selector and health registry must be initialized")
 	}
 	for _, backend := range remaining {
@@ -119,10 +122,13 @@ func (p *UpstreamProxyPlugin) proxyBackendCandidates(
 		requestContext := ctx.Context
 		if requestContext == nil { requestContext = request.Context() }
 		attemptContext := &engine.ExecutionContext{Context: requestContext, RequestID: ctx.RequestID, RouteID: ctx.RouteID}
+		attemptStarted := time.Now()
 		err = p.proxyRequest(attemptContext, w, request, endpoints[selected.ID])
 		statusValue, _ := attemptContext.GetState("upstream_status")
 		status, _ := statusValue.(int)
 		transportFailed, _ := attemptContext.GetState("upstream_transport_error")
+		admissionRejected, _ := attemptContext.GetState("upstream_admission_rejected")
+		p.observeBackendLatency(selected, time.Since(attemptStarted), err, transportFailed == true, admissionRejected == true, outliers, outlierPolicy)
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			_, _ = permit.Release()
 		} else if err != nil || transportFailed == true || status >= http.StatusInternalServerError {
@@ -163,11 +169,13 @@ func (p *UpstreamProxyPlugin) proxyBackendCandidates(
 			RouteID: ctx.RouteID,
 		}
 		buffered := newRetryResponseWriterWithLimit(w, maxBackendFailoverResponseBufferBytes)
+		attemptStarted := time.Now()
 		proxyErr := p.proxyRequest(attemptContext, buffered, request, endpoints[selected.ID])
 		statusValue, _ := attemptContext.GetState("upstream_status")
 		status, _ := statusValue.(int)
 		transportFailed, _ := attemptContext.GetState("upstream_transport_error")
 		admissionRejected, _ := attemptContext.GetState("upstream_admission_rejected")
+		p.observeBackendLatency(selected, time.Since(attemptStarted), proxyErr, transportFailed == true, admissionRejected == true, outliers, outlierPolicy)
 		if proxyErr != nil && status == 0 {
 			http.Error(buffered, http.StatusText(http.StatusBadGateway), http.StatusBadGateway)
 			status = http.StatusBadGateway
@@ -248,8 +256,14 @@ func (p *UpstreamProxyPlugin) acquireSelectedBackend(
 	permits := make(map[string]*backendpool.HealthPermit, len(backends))
 	p.mu.RLock()
 	checker := p.activeHealth
+	outliers := p.backendOutliers
 	p.mu.RUnlock()
 	for _, backend := range backends {
+		if outliers != nil {
+			excluded, err := outliers.IsExcluded(backend)
+			if err != nil { for _, acquired := range permits { _, _ = acquired.Release() }; return backendpool.Backend{}, nil, fmt.Errorf("check latency outlier state for backend %q: %w", backend.ID, err) }
+			if excluded { continue }
+		}
 		if checker != nil && !checker.Healthy(backend.ID) {
 			continue
 		}
@@ -299,4 +313,27 @@ func backendHealthPolicy(defaults backendpool.HealthPolicy, override *backendpoo
 		defaults.RecoverySuccessThreshold = *override.RecoverySuccessThreshold
 	}
 	return defaults
+}
+
+
+// observeBackendLatency records only completed upstream responses. Canceled
+// requests, transport failures, and local admission rejections are excluded.
+func (p *UpstreamProxyPlugin) observeBackendLatency(
+	backend backendpool.Backend,
+	duration time.Duration,
+	requestErr error,
+	transportFailed bool,
+	admissionRejected bool,
+	registry *backendpool.OutlierRegistry,
+	policy backendpool.OutlierPolicy,
+) {
+	if registry == nil || policy.LatencyThreshold <= 0 || requestErr != nil || transportFailed || admissionRejected {
+		return
+	}
+	if _, err := registry.Observe(backend, duration, policy); err != nil {
+		p.logger.Warn("Unable to record upstream backend latency observation",
+			logging.String("backend_id", backend.ID),
+			logging.String("error_code", "outlier_observation_rejected"),
+		)
+	}
 }
