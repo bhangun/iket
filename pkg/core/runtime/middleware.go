@@ -8,7 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bhangun/iket/pkg/core/backendpool"\n\t"github.com/bhangun/iket/pkg/core/clientip"
+	"github.com/bhangun/iket/pkg/core/backendpool"
+	"github.com/bhangun/iket/pkg/core/clientip"
 	"github.com/bhangun/iket/pkg/core/compiler"
 	"github.com/bhangun/iket/pkg/core/engine"
 	"github.com/bhangun/iket/pkg/core/telemetry"
@@ -21,7 +22,8 @@ type HTTPMiddleware struct {
 	engine   *engine.Engine
 	compiler *compiler.Compiler
 	logger    *logging.Logger
-	telemetry *telemetry.Recorder\n\ttrustedProxyCIDRs []string
+	telemetry *telemetry.Recorder
+	trustedProxyCIDRs []string
 }
 
 // NewHTTPMiddleware creates a new HTTP middleware
