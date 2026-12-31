@@ -400,7 +400,10 @@ func (g *Gateway) handleRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Use HTTP middleware to handle the request
-	middleware := NewHTTPMiddleware(g.engine, g.compiler, g.logger, g.telemetry)\n\tif cfg := g.GetConfig(); cfg != nil {\n\t\tmiddleware.SetTrustedProxyCIDRs(cfg.Security.TrustedProxyCIDRs)\n\t}
+	middleware := NewHTTPMiddleware(g.engine, g.compiler, g.logger, g.telemetry)
+	if cfg := g.GetConfig(); cfg != nil {
+		middleware.SetTrustedProxyCIDRs(cfg.Security.TrustedProxyCIDRs)
+	}
 	if err := middleware.HandleRequest(w, r, route); err != nil {
 		g.logger.Error("Request handling failed",
 			err,
@@ -497,7 +500,7 @@ func (g *Gateway) accessLogMiddleware() func(http.Handler) http.Handler {
 				logging.String("request_id", requestID),
 				logging.String("method", r.Method),
 				logging.String("path", r.URL.Path),
-				logging.String("client_ip", GetClientIP(r)),
+				logging.String("client_ip", extractClientIP(r, g.trustedProxyCIDRs())),
 				logging.Int("status", wrapped.statusCode),
 				logging.Duration("duration", duration),
 			)
