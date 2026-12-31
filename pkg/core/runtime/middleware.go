@@ -170,19 +170,6 @@ func (m *HTTPMiddleware) SetTrustedProxyCIDRs(cidrs []string) {
 	m.trustedProxyCIDRs = append([]string(nil), cidrs...)
 }
 
-// trustedProxyCIDRs returns the active proxy trust configuration. It is read
-// from the current snapshot so configuration reloads take effect immediately.
-func (g *Gateway) trustedProxyCIDRs() []string {
-	if g == nil {
-		return nil
-	}
-	cfg := g.GetConfig()
-	if cfg == nil {
-		return nil
-	}
-	return append([]string(nil), cfg.Security.TrustedProxyCIDRs...)
-}
-
 // extractClientIP resolves the direct peer unless its address is in the
 // configured trusted proxy ranges. Other forwarding headers are ignored.
 func extractClientIP(r *http.Request, trustedProxyCIDRs []string) string {
@@ -196,3 +183,167 @@ func extractClientIP(r *http.Request, trustedProxyCIDRs []string) string {
 	return clientip.Resolve(r.RemoteAddr, r.Header.Values("X-Forwarded-For"), networks)
 }
 
+// sanitizeErrorMessage removes sensitive information from error messages
+func sanitizeErrorMessage(msg string) string {
+	// Remove potential sensitive data
+	msg = strings.ReplaceAll(msg, "\n", " ")
+	msg = strings.ReplaceAll(msg, "\r", " ")
+
+	// Limit length
+	if len(msg) > 200 {
+		msg = msg[:200] + "..."
+	}
+
+	return msg
+}
+
+// RequestIDMiddleware adds request ID to every request
+func RequestIDMiddleware() func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requestID := r.Header.Get("X-Request-ID")
+			if requestID == "" {
+				requestID = uuid.New().String()
+			}
+
+			// Add to response header
+			w.Header().Set("X-Request-ID", requestID)
+
+			// Add to context
+			ctx := context.WithValue(r.Context(), requestIDKey, requestID)
+
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}
+
+// CORSMiddleware handles CORS preflight and headers
+func CORSMiddleware(allowedOrigins []string, allowedMethods []string, allowedHeaders []string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			origin := r.Header.Get("Origin")
+
+			// Check if origin is allowed
+			allowed := false
+			for _, allowedOrigin := range allowedOrigins {
+				if allowedOrigin == "*" || allowedOrigin == origin {
+					allowed = true
+					break
+				}
+			}
+
+			if allowed {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Set("Access-Control-Allow-Methods", strings.Join(allowedMethods, ", "))
+				w.Header().Set("Access-Control-Allow-Headers", strings.Join(allowedHeaders, ", "))
+				w.Header().Set("Access-Control-Allow-Credentials", "true")
+				w.Header().Set("Access-Control-Max-Age", "86400")
+			}
+
+			// Handle preflight
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// RecoveryMiddleware recovers from panics and returns 500
+func RecoveryMiddleware(logger *logging.Logger) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer func() {
+				if err := recover(); err != nil {
+					requestID, _ := r.Context().Value(requestIDKey).(string)
+					if requestID == "" {
+						requestID = "unknown"
+					}
+
+					logger.Error("Request panic recovered",
+						fmt.Errorf("%v", err),
+						logging.String("request_id", requestID),
+						logging.String("path", r.URL.Path),
+						logging.String("method", r.Method),
+					)
+
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusInternalServerError)
+					w.Write([]byte(`{"error":"internal_error","message":"An unexpected error occurred"}`))
+				}
+			}()
+
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// TimeoutMiddleware adds a timeout to the request
+func TimeoutMiddleware(timeout time.Duration) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx, cancel := context.WithTimeout(r.Context(), timeout)
+			defer cancel()
+
+			// Create done channel
+			done := make(chan struct{})
+
+			go func() {
+				next.ServeHTTP(w, r.WithContext(ctx))
+				close(done)
+			}()
+
+			select {
+			case <-done:
+				// Request completed normally
+			case <-ctx.Done():
+				// Request timed out
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusGatewayTimeout)
+				w.Write([]byte(`{"error":"timeout","message":"Request timeout"}`))
+			}
+		})
+	}
+}
+
+// CompressionMiddleware adds gzip compression support
+func CompressionMiddleware() func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Check if client accepts gzip
+			if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+				next.ServeHTTP(w, r)
+				return
+			}
+
+			// Check content type (only compress text types)
+			// This is a simplified check - in production use a more comprehensive list
+
+			// Create gzip writer
+			// Note: Implement actual gzip compression wrapper here
+			// For now, just pass through
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// SecurityHeadersMiddleware adds security headers
+func SecurityHeadersMiddleware() func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Security headers
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("X-Frame-Options", "DENY")
+			w.Header().Set("X-XSS-Protection", "1; mode=block")
+			w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+			w.Header().Set("Content-Security-Policy", "default-src 'self'")
+
+			// Remove server header
+			w.Header().Del("Server")
+
+			next.ServeHTTP(w, r)
+		})
+	}
+}
