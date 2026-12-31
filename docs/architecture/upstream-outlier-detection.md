@@ -26,13 +26,13 @@ The threshold defaults to zero, so existing deployments retain their previous se
 
 ## Measurement and selection semantics
 
-- Measurements are taken around an individual backend proxy attempt, not the whole route request.
+- Measurements are taken around an individual backend proxy attempt, not the whole route request. The duration includes response-body transfer, so thresholds should account for payload size and streaming workloads; it is not a pure time-to-first-byte metric.
 - Only completed upstream responses contribute observations. Canceled requests, transport failures, and local admission rejections are excluded.
 - HTTP responses, including server-error responses, are completed response observations; circuit-breaker outcome handling remains separate.
 - The comparison is inclusive: duration equal to the configured threshold is slow.
 - A fast completed response resets the consecutive-slow counter.
 - Reaching the configured consecutive-slow count starts the cooldown. Expired exclusions are cleared lazily during selection or diagnostics; no background timer is required.
-- Protocol upgrades are measured as a single attempt. A long-lived upgraded connection can therefore be considered slow when the upgrade attempt completes; deployments should leave the feature disabled or choose a threshold appropriate for their upgrade traffic.
+- Protocol upgrades are excluded because their proxy call can span the lifetime of a long-lived stream and is not a meaningful request-latency sample.
 
 ## Bounded state and lifecycle
 
