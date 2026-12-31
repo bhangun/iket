@@ -169,3 +169,11 @@ Avoid:
 - Unix-like platforms use advisory `flock`; Windows uses `LockFileEx`. Treat the lock as advisory: external editors and programs that ignore it are not serialized.
 - Preserve atomic temp-file publication and directory syncing inside the transaction. Do not add network, telemetry, or gateway calls to the config lock critical section.
 - Test concurrent updates, symlink rejection, lock permissions, and the complete CLI test suite.
+
+
+## Server scaffold filesystem boundaries
+
+- Validate the selected scaffold root and each managed child directory (config, certs, and logs) with Lstat before applying permissions or writing generated files.
+- Reject symlinked or non-directory managed paths; do not use MkdirAll for managed child directories after the root has been established.
+- Use Lstat for overwrite preflight so dangling symlinks count as existing destinations, and surface filesystem inspection errors other than not-exist.
+- Path-component checks do not eliminate hostile concurrent path-replacement races. Do not claim directory-handle-relative race safety.
