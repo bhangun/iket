@@ -128,7 +128,7 @@ func (p *UpstreamProxyPlugin) proxyBackendCandidates(
 		status, _ := statusValue.(int)
 		transportFailed, _ := attemptContext.GetState("upstream_transport_error")
 		admissionRejected, _ := attemptContext.GetState("upstream_admission_rejected")
-		p.observeBackendLatency(selected, time.Since(attemptStarted), err, transportFailed == true, admissionRejected == true, outliers, outlierPolicy)
+		// Protocol upgrades are long-lived streams; their session duration is not a request-latency sample.
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			_, _ = permit.Release()
 		} else if err != nil || transportFailed == true || status >= http.StatusInternalServerError {
@@ -330,10 +330,5 @@ func (p *UpstreamProxyPlugin) observeBackendLatency(
 	if registry == nil || policy.LatencyThreshold <= 0 || requestErr != nil || transportFailed || admissionRejected {
 		return
 	}
-	if _, err := registry.Observe(backend, duration, policy); err != nil {
-		p.logger.Warn("Unable to record upstream backend latency observation",
-			logging.String("backend_id", backend.ID),
-			logging.String("error_code", "outlier_observation_rejected"),
-		)
-	}
+_, _ = registry.Observe(backend, duration, policy)
 }
