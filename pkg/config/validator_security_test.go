@@ -1944,3 +1944,24 @@ func TestSecurityConfigRuleRequiresStrictNumouJWTTrustProfile(t *testing.T) {
 		})
 	}
 }
+
+
+func TestSecurityConfigRuleValidatesTrustedProxyCIDRs(t *testing.T) {
+	valid := &Config{Server: ServerConfig{Port: 8080}, Security: SecurityConfig{
+		TrustedProxyCIDRs: []string{"10.20.0.0/24", "2001:db8:1234::/48"},
+	}}
+	if err := NewConfigValidator().Validate(valid); err != nil {
+		t.Fatalf("expected trusted proxy CIDRs to validate: %v", err)
+	}
+
+	for _, value := range []string{"", "10.20.0.1", "not-a-cidr"} {
+		t.Run(value, func(t *testing.T) {
+			cfg := &Config{Server: ServerConfig{Port: 8080}, Security: SecurityConfig{
+				TrustedProxyCIDRs: []string{value},
+			}}
+			if err := NewConfigValidator().Validate(cfg); err == nil || !strings.Contains(err.Error(), "trustedProxyCIDRs") {
+				t.Fatalf("expected trustedProxyCIDRs validation error, got %v", err)
+			}
+		})
+	}
+}
