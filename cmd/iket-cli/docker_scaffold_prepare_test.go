@@ -130,3 +130,21 @@ func TestPrepareServerScaffoldTreatsDanglingSymlinkAsExisting(t *testing.T) {
 		t.Fatalf("expected dangling symlink to be treated as existing, got %v", err)
 	}
 }
+
+func TestPrepareServerScaffoldRejectsDanglingRootSymlinkWithoutCreatingTarget(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "deployment")
+	target := filepath.Join(parent, "outside")
+	if err := os.Symlink(target, root); err != nil {
+		t.Fatalf("create dangling root symlink: %v", err)
+	}
+
+	layout := newServerScaffoldLayout(root, "iket.service")
+	err := prepareServerScaffold(layout, "docker", true, false, true)
+	if err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("expected dangling root symlink to be rejected, got %v", err)
+	}
+	if _, statErr := os.Lstat(target); !os.IsNotExist(statErr) {
+		t.Fatalf("dangling symlink target unexpectedly created: %v", statErr)
+	}
+}
