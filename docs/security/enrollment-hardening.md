@@ -17,7 +17,7 @@ not create or trust a second certificate authority.
 5. Iket verifies the secret in constant time, checks expiry and prior use,
    validates and signs the CSR with the configured enrollment CA, then
    atomically claims the token before returning the certificate. Failed token
-   lookups and validation return one generic invalid-token response to avoid
+   lookups and credential-state checks return one generic invalid-token response to avoid
    exposing whether an ID exists or whether a token is expired or consumed.
 6. The token remains visible in the management token inventory as used.
    Administrators can revoke an unused token through
