@@ -89,23 +89,7 @@ func (api *ManagementAPI) createEnrollmentToken(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	existing, err := listEnrollmentTokenRecords()
-	if err != nil {
-		api.writeManagedError(w, managedConfigError("Failed to inspect enrollment tokens", err), http.StatusInternalServerError)
-		return
-	}
-	activeCount := 0
-	now := time.Now().UTC()
-	for _, record := range existing {
-		if isActiveEnrollmentToken(record, now) {
-			activeCount++
-		}
-	}
 	maxActive := tlsCfg.EffectiveEnrollmentMaxActive()
-	if activeCount >= maxActive {
-		api.writeManagedError(w, managedError(coreerrors.CodeEnrollmentTokenLimitReached, fmt.Sprintf("active enrollment token limit reached (%d)", maxActive), nil), http.StatusConflict)
-		return
-	}
 
 	caKey, caCert, caPEM, err := loadEnrollmentCA(tlsCfg)
 	if err != nil {
@@ -136,8 +120,31 @@ func (api *ManagementAPI) createEnrollmentToken(w http.ResponseWriter, r *http.R
 		EnrollURL: strings.TrimSpace(req.EnrollURL),
 		ClientCN:  req.ClientCN,
 	}
-	if err := saveEnrollmentTokenRecord(record); err != nil {
-		api.writeManagedError(w, managedConfigError("Failed to persist enrollment token", err), http.StatusInternalServerError)
+	activeCount := 0
+	quotaReached := false
+	err = withEnrollmentTokenStoreLock(enrollmentTokensDir(), func() error {
+		existing, listErr := listEnrollmentTokenRecords()
+		if listErr != nil {
+			return fmt.Errorf("inspect enrollment tokens: %w", listErr)
+		}
+		now := time.Now().UTC()
+		for _, existingRecord := range existing {
+			if isActiveEnrollmentToken(existingRecord, now) {
+				activeCount++
+			}
+		}
+		if activeCount >= maxActive {
+			quotaReached = true
+			return nil
+		}
+		return saveEnrollmentTokenRecord(record)
+	})
+	if err != nil {
+		api.writeManagedError(w, managedConfigError("Failed to persist enrollment token safely", err), http.StatusInternalServerError)
+		return
+	}
+	if quotaReached {
+		api.writeManagedError(w, managedError(coreerrors.CodeEnrollmentTokenLimitReached, fmt.Sprintf("active enrollment token limit reached (%d)", maxActive), nil), http.StatusConflict)
 		return
 	}
 
