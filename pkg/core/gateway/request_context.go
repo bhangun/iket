@@ -90,9 +90,6 @@ func rolloutBucketKey(r *http.Request) string {
 	if requestID := strings.TrimSpace(r.Header.Get("X-Request-Id")); requestID != "" {
 		return requestID
 	}
-	if forwardedFor := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); forwardedFor != "" {
-		return forwardedFor
-	}
 	if clientIP := strings.TrimSpace(GetClientIP(r)); clientIP != "" {
 		return clientIP
 	}
