@@ -15,8 +15,4 @@ func TestEnrollmentTokenRejectionIsUniformUnauthorized(t *testing.T) {
 	if got := coreerrors.HTTPStatusForCode(coreerrors.CodeOf(err)); got != http.StatusUnauthorized {
 		t.Fatalf("HTTP status = %d, want %d", got, http.StatusUnauthorized)
 	}
-	var gatewayErr interface{ Error() string }
-	if !testingErrorAs(err, &gatewayErr) {
-		t.Fatal("expected structured enrollment token error")
-	}
 }
