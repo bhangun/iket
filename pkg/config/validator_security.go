@@ -4,6 +4,7 @@ package config
 type SecurityConfigRule struct{}
 
 func (r *SecurityConfigRule) Validate(cfg *Config) error {
+	if err := validateTrustedProxyCIDRs(cfg.Security.TrustedProxyCIDRs); err != nil { return err }
 	if err := validateSecurityAuthentication(cfg); err != nil {
 		return err
 	}
