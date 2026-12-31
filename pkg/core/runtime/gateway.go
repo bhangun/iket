@@ -400,7 +400,7 @@ func (g *Gateway) handleRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Use HTTP middleware to handle the request
-	middleware := NewHTTPMiddleware(g.engine, g.compiler, g.logger, g.telemetry)
+	middleware := NewHTTPMiddleware(g.engine, g.compiler, g.logger, g.telemetry)\n\tif cfg := g.GetConfig(); cfg != nil {\n\t\tmiddleware.SetTrustedProxyCIDRs(cfg.Security.TrustedProxyCIDRs)\n\t}
 	if err := middleware.HandleRequest(w, r, route); err != nil {
 		g.logger.Error("Request handling failed",
 			err,
