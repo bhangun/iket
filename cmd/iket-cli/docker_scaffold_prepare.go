@@ -6,11 +6,19 @@ import (
 )
 
 func prepareServerScaffold(layout serverScaffoldLayout, mode string, withEnv, withSystemd, forceOverwrite bool) error {
-	if err := os.MkdirAll(layout.rootDir, 0750); err != nil {
-		return fmt.Errorf("create scaffold root: %w", err)
-	}
-	if err := validateScaffoldDirectory(layout.rootDir); err != nil {
-		return fmt.Errorf("validate scaffold root: %w", err)
+	if _, err := os.Lstat(layout.rootDir); err == nil {
+		if err := validateScaffoldDirectory(layout.rootDir); err != nil {
+			return fmt.Errorf("validate scaffold root: %w", err)
+		}
+	} else if os.IsNotExist(err) {
+		if err := os.MkdirAll(layout.rootDir, 0750); err != nil {
+			return fmt.Errorf("create scaffold root: %w", err)
+		}
+		if err := validateScaffoldDirectory(layout.rootDir); err != nil {
+			return fmt.Errorf("validate scaffold root: %w", err)
+		}
+	} else {
+		return fmt.Errorf("inspect scaffold root: %w", err)
 	}
 
 	for _, dir := range []struct {
