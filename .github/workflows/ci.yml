@@ -16,6 +16,8 @@ jobs:
       uses: actions/setup-go@v5
       with:
         go-version: '1.26.0'
+    - name: Verify Go module metadata
+      run: go mod tidy -diff
     - name: Validate installer shell syntax
       run: bash -n scripts/install.sh
     - name: Test installer preflight validation
