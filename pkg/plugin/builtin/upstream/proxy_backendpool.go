@@ -128,7 +128,9 @@ func (p *UpstreamProxyPlugin) proxyBackendCandidates(
 		transportFailed, _ := attemptContext.GetState("upstream_transport_error")
 		admissionRejected, _ := attemptContext.GetState("upstream_admission_rejected")
 		// Protocol upgrades are long-lived streams; their session duration is not a request-latency sample.
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		// Local admission rejection is not an upstream health failure; release
+		// the permit so it does not affect the backend circuit-breaker state.
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || admissionRejected == true {
 			_, _ = permit.Release()
 		} else if err != nil || transportFailed == true || status >= http.StatusInternalServerError {
 			_, _ = permit.Failure()
